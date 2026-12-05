@@ -1,0 +1,91 @@
+"""Deterministic AEO/GEO readiness audit for a site's homepage."""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import httpx
+import trafilatura
+
+
+def analyze_html(url: str, html_text: str) -> dict[str, Any]:
+    title_match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.I | re.S)
+    meta_desc = re.search(
+        r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',
+        html_text, re.I | re.S,
+    )
+    canonical = re.search(r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\'](.*?)["\']', html_text, re.I)
+    noindex = bool(re.search(r'<meta[^>]+name=["\']robots["\'][^>]+content=["\'][^"\']*noindex', html_text, re.I))
+    h1_count = len(re.findall(r"<h1\b", html_text, re.I))
+    h2_count = len(re.findall(r"<h2\b", html_text, re.I))
+
+    ld_blocks = re.findall(
+        r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+        html_text, re.I | re.S,
+    )
+    schema_types: list[str] = []
+    for raw in ld_blocks:
+        try:
+            data = json.loads(raw.strip())
+            items = data if isinstance(data, list) else [data]
+            for obj in items:
+                if isinstance(obj, dict) and "@type" in obj:
+                    t = obj["@type"]
+                    schema_types.extend(t if isinstance(t, list) else [str(t)])
+        except ValueError:
+            continue
+
+    extracted = trafilatura.extract(html_text) or ""
+    word_count = len(extracted.split())
+    has_faq_schema = any(t.lower() == "faqpage" for t in schema_types)
+    has_org_schema = any(t.lower() in ("organization", "localbusiness", "store") for t in schema_types)
+
+    issues: list[str] = []
+    score = 100
+    if noindex:
+        issues.append("CRITICAL: Homepage has noindex directive")
+        score -= 40
+    if not title_match or not title_match.group(1).strip():
+        issues.append("Missing <title> tag")
+        score -= 10
+    if not meta_desc or not meta_desc.group(1).strip():
+        issues.append("Missing meta description")
+        score -= 10
+    if not canonical:
+        issues.append("Missing canonical link tag")
+        score -= 5
+    if h1_count != 1:
+        issues.append(f"Expected 1 H1 tag, found {h1_count}")
+        score -= 10
+    if not schema_types:
+        issues.append("No JSON-LD structured data found (hurts GEO/AEO)")
+        score -= 15
+    elif not has_org_schema:
+        issues.append("Missing Organization/Store JSON-LD entity schema")
+        score -= 5
+    if word_count < 250:
+        issues.append(f"Thin extracted content ({word_count} words)")
+        score -= 10
+
+    return {
+        "url": url,
+        "aeo_score": max(0, score),
+        "word_count": word_count,
+        "h1_count": h1_count,
+        "h2_count": h2_count,
+        "schema_types": sorted(set(schema_types)),
+        "has_faq_schema": has_faq_schema,
+        "has_canonical": bool(canonical),
+        "noindex": noindex,
+        "issues": issues,
+    }
+
+
+def run_aeo_audit(domain: str, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
+    url = f"https://{domain}"
+    with httpx.Client(timeout=20.0, follow_redirects=False, transport=transport) as client:
+        resp = client.get(url, headers={"User-Agent": "BoostRank-AuditBot/1.0"})
+        if resp.status_code not in (200, 301, 302):
+            raise RuntimeError(f"Homepage returned HTTP {resp.status_code}")
+        return analyze_html(url, resp.text)
