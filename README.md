@@ -1,4 +1,4 @@
-# Boost&Rank â€” Multi-Tenant SEO, GEO & AEO Automation Platform
+# Boost&Rank — Multi-Tenant SEO, GEO & AEO Automation Platform
 
 Self-hosted, multi-tenant **Search Engine Optimization (SEO)**, **Generative Engine Optimization (GEO)**, and **Answer Engine Optimization (AEO)** automation engine built for Docker/Coolify (`2 OCPU / 12 GB ARM64`), orchestrated via **n8n** and backed by **PostgreSQL**.
 
@@ -9,32 +9,32 @@ Zero paid SEO SaaS dependencies (no Ahrefs, SEMrush, DataForSEO, or Majestic API
 ## System Architecture
 
 ```text
-â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-â”‚                           Caddy Reverse Proxy (TLS)                         â”‚
-â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-                                â”‚
-        â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¼â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-        â–¼                       â–¼                       â–¼
-â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”       â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”       â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-â”‚      n8n      â”‚â—„â”€â”€â”€â”€â”€â–ºâ”‚  PostgreSQL   â”‚â—„â”€â”€â”€â”€â”€â–ºâ”‚    Skills     â”‚
-â”‚ (WF 01 â€“ 99)  â”‚       â”‚ (Tenant Vault â”‚       â”‚  Sync Engine  â”‚
-â””â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”˜       â”‚  & State DB)  â”‚       â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-        â”‚               â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-        â”œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-        â–¼                  â–¼                  â–¼                  â–¼
-â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”  â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”  â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”  â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-â”‚    SearXNG    â”‚  â”‚   FreeCrawl   â”‚  â”‚   Extractor   â”‚  â”‚   PSI v5 /    â”‚
-â”‚ (SERP / GEO)  â”‚  â”‚ (Site Crawl)  â”‚  â”‚ & WebP Media  â”‚  â”‚ GSC / GA4     â”‚
-â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜  â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜  â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜  â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-        â”‚
-        â”œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-        â–¼                                     â–¼
-â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”           â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-â”‚   Human-in-the-Loop   â”‚           â”‚   Target Storefronts  â”‚
-â”‚ â€¢ Google Docs Drafts  â”‚           â”‚ â€¢ Shopify / Vondera   â”‚
-â”‚ â€¢ Telegram Approvals  â”‚           â”‚ â€¢ WordPress / Salla   â”‚
-â”‚ â€¢ RBAC Site Brain Chatâ”‚           â”‚ â€¢ Zid / Custom (Fallback)
-â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜           â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           Caddy Reverse Proxy (TLS)                         │
+└───────────────────────────────┬─────────────────────────────────────────────┘
+                                │
+        ┌───────────────────────┼───────────────────────┐
+        ▼                       ▼                       ▼
+┌───────────────┐       ┌───────────────┐       ┌───────────────┐
+│      n8n      │◄─────►│  PostgreSQL   │◄─────►│    Skills     │
+│ (WF 01 – 99)  │       │ (Tenant Vault │       │  Sync Engine  │
+└───────┬───────┘       │  & State DB)  │       └───────────────┘
+        │               └───────────────┘
+        ├──────────────────┬──────────────────┬──────────────────┐
+        ▼                  ▼                  ▼                  ▼
+┌───────────────┐  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐
+│    SearXNG    │  │   FreeCrawl   │  │   Extractor   │  │   PSI v5 /    │
+│ (SERP / GEO)  │  │ (Site Crawl)  │  │ & WebP Media  │  │ GSC / GA4     │
+└───────────────┘  └───────────────┘  └───────────────┘  └───────────────┘
+        │
+        ├─────────────────────────────────────┐
+        ▼                                     ▼
+┌───────────────────────┐           ┌───────────────────────┐
+│   Human-in-the-Loop   │           │   Target Storefronts  │
+│ • Google Docs Drafts  │           │ • Shopify / Vondera   │
+│ • Telegram Approvals  │           │ • WordPress / Salla   │
+│ • RBAC Site Brain Chat│           │ • Zid / Custom (Fallback)
+└───────────────────────┘           └───────────────────────┘
 
 ```
 
@@ -56,51 +56,51 @@ Zero paid SEO SaaS dependencies (no Ahrefs, SEMrush, DataForSEO, or Majestic API
 
 ```text
 seo-geo-aeo-platform/
-â”œâ”€â”€ docs/
-â”‚   â””â”€â”€ SEO_Automation_Master_Spec_v2_3.html   # Master technical & operational specification
-â”œâ”€â”€ infra/
-â”‚   â”œâ”€â”€ docker-compose.yml                     # Full production stack (n8n, Postgres, SearXNG, FreeCrawl, Caddy)
-â”‚   â”œâ”€â”€ Caddyfile                              # Reverse proxy & TLS routing rules
-â”‚   â”œâ”€â”€ .env.example                           # Environment variable template
-â”‚   â””â”€â”€ backups/
-â”‚       â””â”€â”€ backup-offserver.sh                # Automated off-server database backup script
-â”œâ”€â”€ db/
-â”‚   â”œâ”€â”€ schema.sql                             # Core multi-tenant tables, indexes, and constraints
-â”‚   â”œâ”€â”€ seed_alert_profiles.sql                # Default monitoring & alert threshold profiles
-â”‚   â””â”€â”€ migrations/                            # Incremental schema migrations
-â”œâ”€â”€ skills/
-â”‚   â”œâ”€â”€ skill_seo_keyword_cluster.md           # Intent-driven keyword clustering SOP
-â”‚   â”œâ”€â”€ skill_aeo_answer_blocks.md             # Direct-answer & FAQ schema block generation
-â”‚   â”œâ”€â”€ skill_geo_citation_readiness.md        # Entity density, statistics & LLM citation optimization
-â”‚   â”œâ”€â”€ skill_ar_native_editorial.md           # Native Arabic editorial & RTL content standards
-â”‚   â”œâ”€â”€ skill_ctr_snippet_rewriter.md          # Title/meta CTR optimization from GSC impressions
-â”‚   â””â”€â”€ skill_ecommerce_pdp_cro.md             # Product detail page (PDP) SEO + conversion copy
-â”œâ”€â”€ n8n-workflows/
-â”‚   â”œâ”€â”€ 01_add_provision_site.json             # Tenant onboarding, credential storage & initial setup
-â”‚   â”œâ”€â”€ 02_sync_site_brain.json                # Catalog/page sync & knowledge base refresh
-â”‚   â”œâ”€â”€ 03_weekly_audit_cwv_geo_aeo.json       # Weekly technical, CWV, GEO & AEO health audit
-â”‚   â”œâ”€â”€ 04_daily_alerts_site_guard.json        # Daily uptime, indexing, and ranking anomaly guard
-â”‚   â”œâ”€â”€ 05_monthly_client_report.json          # Automated monthly executive performance report
-â”‚   â”œâ”€â”€ 06_high_volume_blog_pipeline.json      # End-to-end research -> draft -> Docs/Telegram approval -> publish
-â”‚   â”œâ”€â”€ 07_research_calendar_decay.json        # Content decay detection & editorial calendar refresh
-â”‚   â”œâ”€â”€ 08_onpage_pdp_meta_refresh.json        # Automated PDP metadata & schema refresh pipeline
-â”‚   â”œâ”€â”€ 09_telegram_site_brain_chat.json       # Conversational RBAC-scoped Telegram assistant per tenant
-â”‚   â””â”€â”€ 99_global_error_handler.json           # Centralized workflow failure capture & Telegram alerting
-â”œâ”€â”€ adapters/
-â”‚   â”œâ”€â”€ shared/
-â”‚   â”‚   â”œâ”€â”€ extractor_client.py                # Content extraction client
-â”‚   â”‚   â”œâ”€â”€ gsc_url_inspection.py              # Google Search Console URL Inspection API helper
-â”‚   â”‚   â”œâ”€â”€ snapshot_rollback.py               # Pre-publish state snapshots & one-click rollback
-â”‚   â”‚   â””â”€â”€ webp_media.py                      # Image conversion & compression pipeline
-â”‚   â”œâ”€â”€ shopify/                               # sync.py, publish.py
-â”‚   â”œâ”€â”€ vondera/                               # sync.py, publish_mcp.py
-â”‚   â”œâ”€â”€ wordpress/                             # sync.py, publish.py
-â”‚   â”œâ”€â”€ salla/                                 # sync.py, publish.py
-â”‚   â”œâ”€â”€ zid/                                   # sync.py, publish.py
-â”‚   â””â”€â”€ custom/                                # sync_freecrawl.py, package_fallback.py (copy-ready output)
-â””â”€â”€ scripts/
-    â”œâ”€â”€ sync_skills_to_pg.py                   # Syncs Markdown skills to PostgreSQL with paid-tool guardrails
-    â””â”€â”€ offboard_site.py                       # Clean tenant offboarding & credential/data purge
+├── docs/
+│   └── SEO_Automation_Master_Spec_v2_3.html   # Master technical & operational specification
+├── infra/
+│   ├── docker-compose.yml                     # Full production stack (n8n, Postgres, SearXNG, FreeCrawl, Caddy)
+│   ├── Caddyfile                              # Reverse proxy & TLS routing rules
+│   ├── .env.example                           # Environment variable template
+│   └── backups/
+│       └── backup-offserver.sh                # Automated off-server database backup script
+├── db/
+│   ├── schema.sql                             # Core multi-tenant tables, indexes, and constraints
+│   ├── seed_alert_profiles.sql                # Default monitoring & alert threshold profiles
+│   └── migrations/                            # Incremental schema migrations
+├── skills/
+│   ├── skill_seo_keyword_cluster.md           # Intent-driven keyword clustering SOP
+│   ├── skill_aeo_answer_blocks.md             # Direct-answer & FAQ schema block generation
+│   ├── skill_geo_citation_readiness.md        # Entity density, statistics & LLM citation optimization
+│   ├── skill_ar_native_editorial.md           # Native Arabic editorial & RTL content standards
+│   ├── skill_ctr_snippet_rewriter.md          # Title/meta CTR optimization from GSC impressions
+│   └── skill_ecommerce_pdp_cro.md             # Product detail page (PDP) SEO + conversion copy
+├── n8n-workflows/
+│   ├── 01_add_provision_site.json             # Tenant onboarding, credential storage & initial setup
+│   ├── 02_sync_site_brain.json                # Catalog/page sync & knowledge base refresh
+│   ├── 03_weekly_audit_cwv_geo_aeo.json       # Weekly technical, CWV, GEO & AEO health audit
+│   ├── 04_daily_alerts_site_guard.json        # Daily uptime, indexing, and ranking anomaly guard
+│   ├── 05_monthly_client_report.json          # Automated monthly executive performance report
+│   ├── 06_high_volume_blog_pipeline.json      # End-to-end research -> draft -> Docs/Telegram approval -> publish
+│   ├── 07_research_calendar_decay.json        # Content decay detection & editorial calendar refresh
+│   ├── 08_onpage_pdp_meta_refresh.json        # Automated PDP metadata & schema refresh pipeline
+│   ├── 09_telegram_site_brain_chat.json       # Conversational RBAC-scoped Telegram assistant per tenant
+│   └── 99_global_error_handler.json           # Centralized workflow failure capture & Telegram alerting
+├── adapters/
+│   ├── shared/
+│   │   ├── extractor_client.py                # Content extraction client
+│   │   ├── gsc_url_inspection.py              # Google Search Console URL Inspection API helper
+│   │   ├── snapshot_rollback.py               # Pre-publish state snapshots & one-click rollback
+│   │   └── webp_media.py                      # Image conversion & compression pipeline
+│   ├── shopify/                               # sync.py, publish.py
+│   ├── vondera/                               # sync.py, publish_mcp.py
+│   ├── wordpress/                             # sync.py, publish.py
+│   ├── salla/                                 # sync.py, publish.py
+│   ├── zid/                                   # sync.py, publish.py
+│   └── custom/                                # sync_freecrawl.py, package_fallback.py (copy-ready output)
+└── scripts/
+    ├── sync_skills_to_pg.py                   # Syncs Markdown skills to PostgreSQL with paid-tool guardrails
+    └── offboard_site.py                       # Clean tenant offboarding & credential/data purge
 
 ```
 
