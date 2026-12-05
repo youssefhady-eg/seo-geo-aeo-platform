@@ -1,4 +1,4 @@
-"""WordPress adapter: posts and pages over /wp-json/wp/v2 with an application password."""
+"""WordPress adapter: sync, snapshot, publish, and undo over /wp-json/wp/v2."""
 from __future__ import annotations
 
 import html
@@ -10,7 +10,7 @@ import httpx
 from adapters.base import Adapter, Capabilities, ContentItem, PlatformError
 
 PER_PAGE = 100
-MAX_PAGES = 200  # safety stop: 20,000 items per type
+MAX_PAGES = 200
 ARABIC = re.compile(r"[؀-ۿ]")
 LATIN = re.compile(r"[A-Za-z]")
 
@@ -24,16 +24,25 @@ def _rendered(row: dict[str, Any], key: str) -> str:
     return (row.get(key) or {}).get("rendered") or ""
 
 
+def _parse_wp_id(external_id: str) -> tuple[str, int]:
+    """Parses 'wp_posts_42' -> ('posts', 42). Defaults raw digits to 'posts'."""
+    if external_id.isdigit():
+        return "posts", int(external_id)
+    match = re.fullmatch(r"wp_(posts|pages)_(\d+)", external_id)
+    if not match:
+        raise PlatformError(f"Invalid WordPress external_id: {external_id}")
+    return match.group(1), int(match.group(2))
+
+
 class WordPressAdapter(Adapter):
     platform = "wordpress"
-    capabilities = Capabilities(sync=True)
+    capabilities = Capabilities(sync=True, snapshot=True, publish=True, undo=True)
     external_id_prefix = "wp_"
 
     def __init__(self, domain: str, credentials: dict[str, Any], transport: httpx.BaseTransport | None = None):
         user, password = credentials.get("app_user"), credentials.get("app_password")
         if not user or not password:
             raise PlatformError("WordPress credentials need app_user and app_password")
-        # The password is only ever sent over HTTPS to the registered domain; redirects are not followed.
         self._client_args: dict[str, Any] = {
             "base_url": f"https://{domain}", "auth": (user, password), "timeout": 25.0,
             "follow_redirects": False, "transport": transport,
@@ -44,8 +53,10 @@ class WordPressAdapter(Adapter):
         page, total = 1, 1
         while page <= total:
             try:
-                resp = client.get(f"/wp-json/wp/v2/{endpoint}",
-                                  params={"per_page": PER_PAGE, "page": page, "status": "publish"})
+                resp = client.get(
+                    f"/wp-json/wp/v2/{endpoint}",
+                    params={"per_page": PER_PAGE, "page": page, "status": "publish"},
+                )
             except httpx.HTTPError as exc:
                 raise PlatformError(f"WordPress {endpoint}: {type(exc).__name__}") from exc
             if resp.status_code != 200:
@@ -83,3 +94,75 @@ class WordPressAdapter(Adapter):
                         body_text=body,
                     ))
         return items
+
+    def snapshot(self, external_id: str) -> dict[str, Any]:
+        endpoint, post_id = _parse_wp_id(external_id)
+        with httpx.Client(**self._client_args) as client:
+            try:
+                resp = client.get(f"/wp-json/wp/v2/{endpoint}/{post_id}", params={"context": "edit"})
+            except httpx.HTTPError as exc:
+                raise PlatformError(f"WordPress snapshot: {type(exc).__name__}") from exc
+            if resp.status_code != 200:
+                raise PlatformError(f"WordPress snapshot {external_id}: HTTP {resp.status_code}")
+            row = resp.json()
+        return {
+            "external_id": external_id,
+            "action_type": "update",
+            "url": row.get("link", ""),
+            "slug": row.get("slug", ""),
+            "prior_title": (row.get("title") or {}).get("raw") or _rendered(row, "title"),
+            "prior_body_html": (row.get("content") or {}).get("raw") or _rendered(row, "content"),
+            "prior_meta_title": None,
+            "prior_meta_description": None,
+        }
+
+    def publish(self, draft: dict[str, Any]) -> dict[str, Any]:
+        slug = draft["slug"]
+        payload: dict[str, Any] = {
+            "title": draft["title"],
+            "slug": slug,
+            "content": draft["body_html"],
+            "status": "publish",
+        }
+        existing_ext_id = draft.get("existing_external_id")
+        with httpx.Client(**self._client_args) as client:
+            if existing_ext_id:
+                endpoint, post_id = _parse_wp_id(existing_ext_id)
+                resp = client.post(f"/wp-json/wp/v2/{endpoint}/{post_id}", json=payload)
+                action = "update"
+            else:
+                check = client.get("/wp-json/wp/v2/posts", params={"slug": slug, "status": "any"})
+                if check.status_code != 200:
+                    raise PlatformError(f"WordPress slug check: HTTP {check.status_code}")
+                if check.json():
+                    raise PlatformError(f"Slug '{slug}' already exists in WordPress; refusing to overwrite.")
+                resp = client.post("/wp-json/wp/v2/posts", json=payload)
+                action = "create"
+            if resp.status_code not in (200, 201):
+                raise PlatformError(f"WordPress publish: HTTP {resp.status_code}")
+            data = resp.json()
+        return {
+            "external_id": f"wp_posts_{data['id']}",
+            "published_url": data.get("link", ""),
+            "action_type": action,
+        }
+
+    def undo(self, snapshot: dict[str, Any]) -> None:
+        external_id = snapshot.get("external_id")
+        if not external_id:
+            raise PlatformError("Snapshot is missing external_id")
+        endpoint, post_id = _parse_wp_id(external_id)
+        with httpx.Client(**self._client_args) as client:
+            if snapshot.get("action_type") == "create":
+                resp = client.delete(f"/wp-json/wp/v2/{endpoint}/{post_id}")
+            else:
+                resp = client.post(
+                    f"/wp-json/wp/v2/{endpoint}/{post_id}",
+                    json={
+                        "title": snapshot.get("prior_title") or "",
+                        "slug": snapshot.get("slug") or "",
+                        "content": snapshot.get("prior_body_html") or "",
+                    },
+                )
+            if resp.status_code not in (200, 204):
+                raise PlatformError(f"WordPress undo {external_id}: HTTP {resp.status_code}")

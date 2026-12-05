@@ -56,9 +56,10 @@ def test_failure_on_a_later_page_returns_nothing():
 
 def test_unbuilt_actions_say_so():
     adapter = wordpress(paged)
-    assert not (adapter.capabilities.publish or adapter.capabilities.undo)
-    with pytest.raises(NotSupported):
-        adapter.publish({})
+    assert adapter.capabilities.sync
+    assert adapter.capabilities.snapshot
+    assert adapter.capabilities.publish
+    assert adapter.capabilities.undo
     with pytest.raises(NotSupported):
         get_adapter("shopify", "x.example", {})
 

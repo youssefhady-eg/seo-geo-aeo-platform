@@ -1,0 +1,57 @@
+import httpx
+import pytest
+from adapters.base import PlatformError
+from adapters.wordpress.adapter import WordPressAdapter
+
+CREDS = {"app_user": "u", "app_password": "p"}
+
+
+def wp(handler):
+    return WordPressAdapter("shop.example", CREDS, transport=httpx.MockTransport(handler))
+
+
+def test_publish_new_post_and_undo_trashes_it():
+    calls = []
+    def handler(req):
+        calls.append((req.method, req.url.path))
+        if req.method == "GET":
+            return httpx.Response(200, json=[])
+        if req.method == "POST":
+            return httpx.Response(201, json={"id": 42, "link": "https://shop.example/new-post"})
+        if req.method == "DELETE":
+            return httpx.Response(200, json={"deleted": True})
+        return httpx.Response(404)
+
+    adapter = wp(handler)
+    res = adapter.publish({"title": "New Post", "slug": "new-post", "body_html": "<p>Hi</p>"})
+    assert res["external_id"] == "wp_posts_42"
+    assert res["action_type"] == "create"
+
+    adapter.undo({"external_id": res["external_id"], "action_type": "create"})
+    assert ("DELETE", "/wp-json/wp/v2/posts/42") in calls
+
+
+def test_publish_refuses_to_overwrite_existing_slug():
+    adapter = wp(lambda req: httpx.Response(200, json=[{"id": 99}]))
+    with pytest.raises(PlatformError, match="already exists"):
+        adapter.publish({"title": "Dup", "slug": "taken", "body_html": "<p>X</p>"})
+
+
+def test_snapshot_and_undo_restores_prior_content():
+    saved = {}
+    def handler(req):
+        if req.method == "GET":
+            return httpx.Response(200, json={
+                "id": 7, "link": "https://shop.example/old", "slug": "old",
+                "title": {"raw": "Old Title"}, "content": {"raw": "<p>Old</p>"},
+            })
+        if req.method == "POST":
+            saved["body"] = req.read().decode()
+            return httpx.Response(200, json={"id": 7})
+        return httpx.Response(404)
+
+    adapter = wp(handler)
+    snap = adapter.snapshot("wp_posts_7")
+    assert snap["prior_title"] == "Old Title"
+    adapter.undo(snap)
+    assert "Old Title" in saved["body"]

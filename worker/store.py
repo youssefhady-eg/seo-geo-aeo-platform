@@ -66,3 +66,57 @@ def save_items(site_id: str, prefix: str, items: list[ContentItem]) -> dict[str,
                 f"INSERT INTO site_brain_items ({names}) VALUES ({values}) "
                 f"ON CONFLICT (site_id, url) DO UPDATE SET {updates}, last_synced_at = NOW()", rows)
     return {"synced": len(rows), "removed": removed}
+
+def load_calendar_item(calendar_id: str) -> dict[str, Any] | None:
+    with transaction() as cur:
+        cur.execute(
+            "SELECT calendar_id, site_id, target_slug, draft_title, draft_meta_title, "
+            "draft_meta_description, draft_body_html, published_external_id, status "
+            "FROM content_calendar WHERE calendar_id = %s",
+            (calendar_id,),
+        )
+        row = cur.fetchone()
+    return dict(row) if row else None
+
+
+def save_snapshot(site_id: str, calendar_id: str, snap: dict[str, Any]) -> str:
+    with transaction() as cur:
+        cur.execute(
+            "INSERT INTO pre_edit_snapshot "
+            "(site_id, calendar_id, external_id, action_type, url, slug, prior_title, "
+            "prior_meta_title, prior_meta_description, prior_body_html) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING snapshot_id",
+            (
+                site_id, calendar_id, snap.get("external_id"), snap.get("action_type", "update"),
+                snap.get("url", ""), snap.get("slug", ""), snap.get("prior_title"),
+                snap.get("prior_meta_title"), snap.get("prior_meta_description"), snap.get("prior_body_html"),
+            ),
+        )
+        return str(cur.fetchone()["snapshot_id"])
+
+
+def mark_published(calendar_id: str, external_id: str, published_url: str) -> None:
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE content_calendar SET status = 'published', published_external_id = %s, "
+            "published_url = %s, updated_at = NOW() WHERE calendar_id = %s",
+            (external_id, published_url, calendar_id),
+        )
+
+
+def load_snapshot(snapshot_id: str) -> dict[str, Any] | None:
+    with transaction() as cur:
+        cur.execute("SELECT * FROM pre_edit_snapshot WHERE snapshot_id = %s", (snapshot_id,))
+        row = cur.fetchone()
+    return dict(row) if row else None
+
+
+def mark_rolled_back(calendar_id: str | None) -> None:
+    if not calendar_id:
+        return
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE content_calendar SET status = 'awaiting_approval', updated_at = NOW() "
+            "WHERE calendar_id = %s",
+            (calendar_id,),
+        )

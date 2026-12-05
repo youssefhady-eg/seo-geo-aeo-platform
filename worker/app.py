@@ -51,3 +51,75 @@ def sync(req: SyncRequest) -> dict:
         log.warning("sync failed for site %s: %s", site_id, exc)
         raise HTTPException(502, str(exc)) from exc
     return {"site_id": site_id, **store.save_items(site_id, adapter.external_id_prefix, items)}
+
+class PublishRequest(BaseModel):
+    calendar_id: UUID
+
+
+class RollbackRequest(BaseModel):
+    snapshot_id: UUID
+
+
+@app.post("/publish", dependencies=[Depends(require_token)])
+def publish(req: PublishRequest) -> dict:
+    calendar_id = str(req.calendar_id)
+    item = store.load_calendar_item(calendar_id)
+    if item is None:
+        raise HTTPException(404, "Calendar item not found")
+    if not item.get("draft_title") or not item.get("draft_body_html"):
+        raise HTTPException(409, "Calendar item has no draft content to publish")
+    site_id = str(item["site_id"])
+    site = store.load_site(site_id)
+    if site is None or not site["credentials"]:
+        raise HTTPException(409, "Site inactive or missing credentials")
+    try:
+        adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"])
+        prior_snap = adapter.snapshot(item["published_external_id"]) if item.get("published_external_id") else None
+        result = adapter.publish({
+            "title": item["draft_title"],
+            "slug": item["target_slug"],
+            "body_html": item["draft_body_html"],
+            "existing_external_id": item.get("published_external_id"),
+        })
+    except NotSupported as exc:
+        raise HTTPException(501, str(exc)) from exc
+    except PlatformError as exc:
+        log.warning("publish failed for %s: %s", calendar_id, exc)
+        raise HTTPException(502, str(exc)) from exc
+
+    snap_payload = prior_snap or {
+        "external_id": result["external_id"],
+        "action_type": "create",
+        "url": result["published_url"],
+        "slug": item["target_slug"],
+    }
+    snapshot_id = store.save_snapshot(site_id, calendar_id, snap_payload)
+    store.mark_published(calendar_id, result["external_id"], result["published_url"])
+    return {
+        "status": "published",
+        "calendar_id": calendar_id,
+        "external_id": result["external_id"],
+        "published_url": result["published_url"],
+        "snapshot_id": snapshot_id,
+    }
+
+
+@app.post("/rollback", dependencies=[Depends(require_token)])
+def rollback(req: RollbackRequest) -> dict:
+    snapshot_id = str(req.snapshot_id)
+    snap = store.load_snapshot(snapshot_id)
+    if snap is None:
+        raise HTTPException(404, "Snapshot not found")
+    site = store.load_site(str(snap["site_id"]))
+    if site is None or not site["credentials"]:
+        raise HTTPException(409, "Site inactive or missing credentials")
+    try:
+        adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"])
+        adapter.undo(snap)
+    except NotSupported as exc:
+        raise HTTPException(501, str(exc)) from exc
+    except PlatformError as exc:
+        log.warning("rollback failed for %s: %s", snapshot_id, exc)
+        raise HTTPException(502, str(exc)) from exc
+    store.mark_rolled_back(str(snap["calendar_id"]) if snap.get("calendar_id") else None)
+    return {"status": "rolled_back", "snapshot_id": snapshot_id}
