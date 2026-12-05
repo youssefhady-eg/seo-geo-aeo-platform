@@ -3,24 +3,37 @@
   "nodes": [
     {
       "parameters": {
-        "rule": { "interval": [{ "field": "hours", "hoursInterval": 6 }] }
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
       },
       "id": "w02_cron",
       "name": "Every 6 Hours Trigger",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [220, 300]
+      "position": [
+        220,
+        300
+      ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT site_id, tenant_id, domain, platform_adapter, ar_dialect FROM sites WHERE is_active = TRUE;"
+        "query": "SELECT site_id, domain FROM sites WHERE is_active = TRUE AND platform_adapter = 'wordpress';"
       },
       "id": "w02_sites",
       "name": "Load Active Sites",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [460, 300],
+      "position": [
+        460,
+        300
+      ],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -30,23 +43,90 @@
     },
     {
       "parameters": {
-        "jsCode": "const items = $input.all();\nreturn items.map(({json}) => ({\n  json: {\n    ...json,\n    sync_script: `/opt/seo-platform/adapters/${json.platform_adapter}/sync.py`\n  }\n}));"
+        "method": "POST",
+        "url": "http://worker:8000/sync",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ site_id: $json.site_id }) }}",
+        "options": {
+          "timeout": 300000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          }
+        }
       },
-      "id": "w02_route",
-      "name": "Resolve Adapter Module",
+      "id": "w02_sync",
+      "name": "Sync Site via Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const failed = $input.all().filter(i => i.json.error);\nif (failed.length) {\n  throw new Error(`${failed.length} site sync(s) failed: ${failed.map(i => i.json.error.message || i.json.error).join(' | ')}`.slice(0, 900));\n}\nreturn $input.all();"
+      },
+      "id": "w02_check",
+      "name": "Report Failed Syncs",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [700, 300]
+      "position": [
+        940,
+        300
+      ]
     }
   ],
   "connections": {
     "Every 6 Hours Trigger": {
-      "main": [[{"node": "Load Active Sites", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Load Active Sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Load Active Sites": {
-      "main": [[{"node": "Resolve Adapter Module", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Sync Site via Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync Site via Worker": {
+      "main": [
+        [
+          {
+            "node": "Report Failed Syncs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" }
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

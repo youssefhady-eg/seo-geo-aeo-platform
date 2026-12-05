@@ -116,7 +116,7 @@ seo-geo-aeo-platform/
 | --- | --- | --- | --- |
 | **Shopify** | Storefront / Admin API (`shopify/sync.py`) | Admin API (`shopify/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Vondera** | Store sync (`vondera/sync.py`) | MCP / API (`vondera/publish_mcp.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
-| **WordPress / WooCommerce** | REST API (`wordpress/sync.py`) | REST API (`wordpress/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
+| **WordPress / WooCommerce** | REST API (`wordpress/adapter.py`) | REST API (`wordpress/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Salla** | Merchant API (`salla/sync.py`) | Merchant API (`salla/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Zid** | Merchant API (`zid/sync.py`) | Merchant API (`zid/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Custom / Read-Only** | FreeCrawl (`custom/sync_freecrawl.py`) | Copy-ready package (`custom/package_fallback.py`) | N/A (manual operator apply) |
@@ -145,6 +145,12 @@ docker compose --env-file .env up -d
 ### 3. Database
 
 On first boot, Compose loads the schema and alert profiles and creates the non-superuser `seo_app` role. No manual step is needed. These init files do not re-run on an existing volume.
+
+### Worker and site sync
+
+Compose builds an internal `worker` service. Set `WORKER_TOKEN` in `infra/.env`. In n8n, create a Header Auth credential named `Worker Auth` (name `Authorization`, value `Bearer <WORKER_TOKEN>`) for workflow 02.
+
+Sync currently works for WordPress posts and pages only. Store credentials at onboarding as `{"app_user": "...", "app_password": "..."}`. Snapshot, publish and undo are not built yet. Run tests with `pip install -r requirements-dev.txt && pytest`.
 
 ### 4. Sync Agent Skills to PostgreSQL
 

@@ -64,6 +64,28 @@ services:
     networks:
       - seo_net
 
+  worker:
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    container_name: seo_worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: seo_app
+      PGPASSWORD: ${APP_DB_PASSWORD}
+      WORKER_TOKEN: ${WORKER_TOKEN:?set WORKER_TOKEN}
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks:
+      - seo_net
+
   searxng:
     image: searxng/searxng:latest
     container_name: seo_searxng
