@@ -3,23 +3,39 @@
   "nodes": [
     {
       "parameters": {
-        "rule": { "interval": [{ "field": "cronExpression", "expression": "0 6 1 * *" }] }
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 1 * *"
+            }
+          ]
+        }
       },
       "id": "w07_cron",
       "name": "Monthly Research Trigger",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [220, 300]
+      "position": [
+        220,
+        300
+      ]
     },
     {
       "parameters": {
         "method": "GET",
-        "url": "={{$env.SEARXNG_URL + '/search'}}",
+        "url": "http://searxng:8080/search",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
-            { "name": "q", "value": "={{$json.seed_query}}" },
-            { "name": "format", "value": "json" }
+            {
+              "name": "q",
+              "value": "={{$json.seed_query}}"
+            },
+            {
+              "name": "format",
+              "value": "json"
+            }
           ]
         }
       },
@@ -27,17 +43,26 @@
       "name": "Query Self-Hosted SearXNG",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [480, 300]
+      "position": [
+        480,
+        300
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.EXTRACTOR_URL + '/extract'}}",
+        "url": "http://extractor:8000/extract",
         "sendBody": true,
         "bodyParameters": {
           "parameters": [
-            { "name": "url", "value": "={{$json.top_competitor_url}}" },
-            { "name": "max_chars", "value": "12000" }
+            {
+              "name": "url",
+              "value": "={{$json.top_competitor_url}}"
+            },
+            {
+              "name": "max_chars",
+              "value": "12000"
+            }
           ]
         }
       },
@@ -45,17 +70,38 @@
       "name": "Clean Competitor Content Extractor",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [720, 300]
+      "position": [
+        720,
+        300
+      ]
     }
   ],
   "connections": {
     "Monthly Research Trigger": {
-      "main": [[{"node": "Query Self-Hosted SearXNG", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Query Self-Hosted SearXNG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Query Self-Hosted SearXNG": {
-      "main": [[{"node": "Clean Competitor Content Extractor", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Clean Competitor Content Extractor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" }
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

@@ -1,5 +1,9 @@
 # Boost&Rank — Multi-Tenant SEO, GEO & AEO Automation Platform
 
+> **Status: early scaffold, not production ready.** Drafting, Google Docs, approvals, publishing from workflows, rollback, alert rules and reports are not built yet. The sections below describe the target design.
+>
+> n8n setup: in the "PostgreSQL Site Brain" credential use user `seo_app` with `APP_DB_PASSWORD`. Create a Header Auth credential for the webhooks, a Query Auth credential (name `key`) for PageSpeed, and put your admin chat ID in workflow 99.
+
 Self-hosted, multi-tenant **Search Engine Optimization (SEO)**, **Generative Engine Optimization (GEO)**, and **Answer Engine Optimization (AEO)** automation engine built for Docker/Coolify (`2 OCPU / 12 GB ARM64`), orchestrated via **n8n** and backed by **PostgreSQL**.
 
 Zero paid SEO SaaS dependencies (no Ahrefs, SEMrush, DataForSEO, or Majestic APIs). All search discovery, crawling, extraction, auditing, content generation, approval routing, and CMS publishing run on self-hosted services and open-source LLM skills.
@@ -138,22 +142,20 @@ docker compose --env-file .env up -d
 
 ```
 
-### 3. Initialize Database & Seed Alert Profiles
+### 3. Database
 
-```bash
-docker exec -i $(docker compose ps -q postgres) psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < ../db/schema.sql
-docker exec -i $(docker compose ps -q postgres) psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < ../db/seed_alert_profiles.sql
-
-```
+On first boot, Compose loads the schema and alert profiles and creates the non-superuser `seo_app` role. No manual step is needed. These init files do not re-run on an existing volume.
 
 ### 4. Sync Agent Skills to PostgreSQL
 
 ```bash
+pip install -r requirements.txt
+set -a; source infra/.env; set +a
 python3 scripts/sync_skills_to_pg.py
 
 ```
 
-`sync_skills_to_pg.py` validates YAML frontmatter, normalizes third-party `SKILL.md` files, strips/blocks paid SEO tool calls, and upserts all skills into the `agent_skills` table.
+`sync_skills_to_pg.py` validates YAML frontmatter, normalizes third-party `SKILL.md` files, appends an override note to skills that mention paid SEO tools, and upserts all skills into the `agent_skills` table.
 
 ### 5. Import & Wire n8n Workflows
 
@@ -169,17 +171,3 @@ python3 scripts/sync_skills_to_pg.py
 * **Update Skills:** Edit or add `.md` files in `skills/` and re-run `python3 scripts/sync_skills_to_pg.py`.
 * **Offboard a Tenant:** Run `python3 scripts/offboard_site.py --site-id <uuid>` to revoke credentials and clean tenant records safely.
 * **Off-Server Backups:** Schedule `infra/backups/backup-offserver.sh` via cron on the host to ship encrypted PostgreSQL dumps off-box.
-
-```
-
-To apply and push it from PowerShell:
-
-```powershell
-Set-Content -Path README.md -Encoding UTF8 -Value @'
-# Paste the Markdown above here
-'@
-git add README.md
-git commit -m "docs: replace placeholder README with full architecture and setup guide"
-git push origin main
-
-```

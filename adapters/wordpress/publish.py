@@ -12,6 +12,7 @@ def publish_wp_post(
     content_html: str,
     meta_title: str | None = None,
     meta_description: str | None = None,
+    allow_update_post_id: int | None = None,
 ) -> dict[str, Any]:
     """Creates or updates a WordPress post idempotently by slug."""
     base = wp_base_url.rstrip("/")
@@ -32,6 +33,8 @@ def publish_wp_post(
         matches = existing.json()
         if matches:
             post_id = matches[0]["id"]
+            if post_id != allow_update_post_id:
+                raise ValueError(f"Slug '{slug}' already belongs to post {post_id}; refusing to overwrite it.")
             res = client.post(f"{base}/wp-json/wp/v2/posts/{post_id}", json=payload)
         else:
             res = client.post(f"{base}/wp-json/wp/v2/posts", json=payload)

@@ -3,13 +3,23 @@
   "nodes": [
     {
       "parameters": {
-        "rule": { "interval": [{ "field": "cronExpression", "expression": "0 7 * * 1" }] }
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1"
+            }
+          ]
+        }
       },
       "id": "w03_cron",
       "name": "Weekly Monday 07:00 Trigger",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [220, 300]
+      "position": [
+        220,
+        300
+      ]
     },
     {
       "parameters": {
@@ -20,7 +30,10 @@
       "name": "Load Sites & GEO Skill",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [460, 300],
+      "position": [
+        460,
+        300
+      ],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -35,27 +48,61 @@
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
-            { "name": "url", "value": "={{'https://' + $json.domain}}" },
-            { "name": "strategy", "value": "mobile" },
-            { "name": "key", "value": "={{$env.PAGESPEED_API_KEY}}" }
+            {
+              "name": "url",
+              "value": "={{'https://' + $json.domain}}"
+            },
+            {
+              "name": "strategy",
+              "value": "mobile"
+            }
           ]
-        }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth"
       },
       "id": "w03_psi",
       "name": "PageSpeed Insights v5 Check",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [700, 300]
+      "position": [
+        700,
+        300
+      ],
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "<PAGESPEED_CREDENTIAL_ID>",
+          "name": "PageSpeed API Key (query name: key)"
+        }
+      }
     }
   ],
   "connections": {
     "Weekly Monday 07:00 Trigger": {
-      "main": [[{"node": "Load Sites & GEO Skill", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Load Sites & GEO Skill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Load Sites & GEO Skill": {
-      "main": [[{"node": "PageSpeed Insights v5 Check", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "PageSpeed Insights v5 Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" }
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

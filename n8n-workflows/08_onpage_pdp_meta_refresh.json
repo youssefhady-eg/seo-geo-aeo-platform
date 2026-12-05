@@ -5,24 +5,40 @@
       "parameters": {
         "httpMethod": "POST",
         "path": "onpage-optimize",
-        "responseMode": "lastNode"
+        "responseMode": "lastNode",
+        "authentication": "headerAuth"
       },
       "id": "w08_webhook",
       "name": "Webhook On-Page Task",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [220, 300]
+      "position": [
+        220,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
+          "name": "Webhook Header Auth"
+        }
+      }
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO pre_edit_snapshot (site_id, calendar_id, url, slug, prior_title, prior_meta_title, prior_meta_description, prior_body_html) SELECT site_id, '{{$json.body.calendar_id || null}}'::uuid, url, slug, title, meta_title, meta_description, body_text FROM site_brain_items WHERE site_id = '{{$json.body.site_id}}'::uuid AND url = '{{$json.body.url}}' LIMIT 1 RETURNING snapshot_id, url, slug;"
+        "query": "WITH snap AS (\n  INSERT INTO pre_edit_snapshot (site_id, calendar_id, url, slug, prior_title, prior_meta_title, prior_meta_description, prior_body_html, prior_json_ld)\n  SELECT site_id, NULLIF($1, '')::uuid, url, slug, title, meta_title, meta_description, body_text, json_ld FROM site_brain_items WHERE site_id = $2::uuid AND url = $3\n  RETURNING snapshot_id, url, slug\n)\nSELECT snap.*, 1 / (SELECT COUNT(*) FROM snap)::int AS found FROM (SELECT 1) one LEFT JOIN snap ON TRUE;",
+        "options": {
+          "queryReplacement": "={{ [$json.body.calendar_id || '', $json.body.site_id, $json.body.url] }}"
+        }
       },
       "id": "w08_snapshot",
       "name": "Save Pre-Edit Rollback Snapshot",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [480, 300],
+      "position": [
+        480,
+        300
+      ],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -33,9 +49,19 @@
   ],
   "connections": {
     "Webhook On-Page Task": {
-      "main": [[{"node": "Save Pre-Edit Rollback Snapshot", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Save Pre-Edit Rollback Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" }
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

@@ -2,8 +2,8 @@
 skill_id: skill_geo_citation_readiness
 agent_step: content
 language: all
-asset_type: all
-version: 1.0.0
+asset_type: blog_post,pdp_rewrite,collection_intro,content_refresh,geo_aeo_patch,retro_link
+version: 1.1.0
 is_active: true
 ---
 

@@ -3,13 +3,13 @@ skill_id: skill_ctr_snippet_rewriter
 agent_step: content
 language: all
 asset_type: meta_ctr
-version: 1.0.0
+version: 1.1.0
 is_active: true
 ---
 
 # High-CTR Meta Title & Description Rewriter
 
-Rewrite meta titles and meta descriptions for URLs ranking in GSC positions 1–12 with high impressions and below-benchmark CTR.
+Rewrite meta titles and meta descriptions for URLs ranking in GSC positions 1–8 with high impressions and below-benchmark CTR.
 
 ## Constraints
 1. **Meta Title Length:**

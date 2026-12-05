@@ -74,7 +74,12 @@ def normalize_skill(path: Path) -> dict[str, object]:
 
     asset_type = meta.get("asset_type", "all").lower()
     version = meta.get("version", "1.0.0")
-    is_active = meta.get("is_active", "true").lower() == "true"
+    flag = meta.get("is_active", "true").lower()
+    if flag not in ("true", "false", "yes", "no"):
+        raise SystemExit(f"{path}: is_active must be true or false, got '{flag}'")
+    is_active = flag in ("true", "yes")
+    if agent_step not in ("research", "audit", "content"):
+        raise SystemExit(f"{path}: unknown agent_step '{agent_step}'")
 
     # Lint for paid SEO tool references in imported third-party skills
     paid_hits = sorted({m.group(0) for m in PAID_TOOL_PATTERN.finditer(body)})
@@ -105,6 +110,14 @@ def main() -> None:
         print("No Markdown skill files found in skills/.")
         return
 
+    # Validate every file before touching the database
+    skills: dict[str, tuple[Path, dict[str, object]]] = {}
+    for path in skill_files:
+        skill = normalize_skill(path)
+        if skill["skill_id"] in skills:
+            raise SystemExit(f"Duplicate skill_id {skill['skill_id']}: {skills[skill['skill_id']][0]} and {path}")
+        skills[skill["skill_id"]] = (path, skill)
+
     conn = psycopg2.connect(
         host=os.getenv("POSTGRES_HOST", "localhost"),
         port=int(os.getenv("POSTGRES_PORT", "5432")),
@@ -114,8 +127,7 @@ def main() -> None:
     )
 
     with conn, conn.cursor() as cur:
-        for path in skill_files:
-            skill = normalize_skill(path)
+        for _, skill in skills.values():
             cur.execute(
                 """
                 INSERT INTO agent_skills (
@@ -146,6 +158,13 @@ def main() -> None:
                 f"Synced: {skill['skill_id']} "
                 f"(v{skill['version']}, step={skill['agent_step']}, lang={skill['language']}, asset={skill['asset_type']})"
             )
+
+        cur.execute(
+            "UPDATE agent_skills SET is_active = FALSE, updated_at = NOW() "
+            "WHERE is_active AND NOT (skill_id = ANY(%s));",
+            (list(skills),),
+        )
+        print(f"Deactivated {cur.rowcount} skill(s) with no source file.")
 
     conn.close()
 

@@ -2,8 +2,8 @@
 skill_id: skill_ecommerce_pdp_cro
 agent_step: content
 language: all
-asset_type: pdp_rewrite
-version: 1.0.0
+asset_type: pdp_rewrite,collection_intro
+version: 1.1.0
 is_active: true
 ---
 

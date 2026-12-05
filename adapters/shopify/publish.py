@@ -68,9 +68,12 @@ def publish_shopify_article(
             )
         resp.raise_for_status()
         art = resp.json().get("article", {})
+        blog = client.get(f"https://{shop_domain.strip()}/admin/api/{api_version}/blogs/{blog_id}.json")
+        blog.raise_for_status()
+        blog_handle = blog.json()["blog"]["handle"]
 
     return {
         "status": "published",
         "external_id": str(art.get("id", existing_id or "")),
-        "published_url": f"https://{shop_domain.strip()}/blogs/{handle}",
+        "published_url": f"https://{shop_domain.strip()}/blogs/{blog_handle}/{art.get('handle', handle)}",
     }

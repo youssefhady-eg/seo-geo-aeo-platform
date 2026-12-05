@@ -1,0 +1,8 @@
+# secret_key comes from the SEARXNG_SECRET environment variable
+use_default_settings: true
+search:
+  formats:
+    - html
+    - json
+server:
+  limiter: false

@@ -4,6 +4,18 @@ from typing import Any
 import httpx
 
 
+def _get_all(client: httpx.Client, url: str, key: str) -> list[dict[str, Any]]:
+    """Follows Shopify's cursor pagination (Link header, rel="next")."""
+    rows: list[dict[str, Any]] = []
+    next_url, params = url, {"limit": 250}
+    while next_url:
+        resp = client.get(next_url, params=params)
+        resp.raise_for_status()
+        rows.extend(resp.json().get(key, []))
+        next_url, params = resp.links.get("next", {}).get("url"), None
+    return rows
+
+
 def fetch_shopify_items(
     shop_domain: str,
     admin_access_token: str,
@@ -19,9 +31,7 @@ def fetch_shopify_items(
 
     with httpx.Client(timeout=30.0, headers=headers) as client:
         # Products
-        prod_resp = client.get(f"{base_url}/products.json", params={"limit": 250})
-        prod_resp.raise_for_status()
-        for p in prod_resp.json().get("products", []):
+        for p in _get_all(client, f"{base_url}/products.json", "products"):
             variants = p.get("variants", [])
             in_stock = any((v.get("inventory_quantity") or 0) > 0 or v.get("inventory_policy") == "continue" for v in variants)
             img = (p.get("image") or {}).get("src")
@@ -42,9 +52,7 @@ def fetch_shopify_items(
 
         # Custom & Smart Collections
         for endpoint, kind in (("custom_collections.json", "custom"), ("smart_collections.json", "smart")):
-            col_resp = client.get(f"{base_url}/{endpoint}", params={"limit": 250})
-            col_resp.raise_for_status()
-            for c in col_resp.json().get(endpoint.replace(".json", ""), []):
+            for c in _get_all(client, f"{base_url}/{endpoint}", endpoint.replace(".json", "")):
                 img = (c.get("image") or {}).get("src")
                 items.append({
                     "external_id": f"shopify_{kind}_col_{c['id']}",
@@ -62,9 +70,7 @@ def fetch_shopify_items(
                 })
 
         # Pages
-        page_resp = client.get(f"{base_url}/pages.json", params={"limit": 250})
-        page_resp.raise_for_status()
-        for pg in page_resp.json().get("pages", []):
+        for pg in _get_all(client, f"{base_url}/pages.json", "pages"):
             items.append({
                 "external_id": f"shopify_page_{pg['id']}",
                 "asset_type": "page",
@@ -79,5 +85,24 @@ def fetch_shopify_items(
                 "featured_image_url": None,
                 "featured_image_alt": None,
             })
+
+        # Blog articles
+        for blog in _get_all(client, f"{base_url}/blogs.json", "blogs"):
+            for a in _get_all(client, f"{base_url}/blogs/{blog['id']}/articles.json", "articles"):
+                img = a.get("image") or {}
+                items.append({
+                    "external_id": f"shopify_article_{a['id']}",
+                    "asset_type": "blog_post",
+                    "language": "en",
+                    "url": f"https://{shop_domain}/blogs/{blog['handle']}/{a['handle']}",
+                    "slug": a["handle"],
+                    "title": a.get("title"),
+                    "meta_title": a.get("title"),
+                    "meta_description": None,
+                    "body_text": a.get("body_html") or "",
+                    "in_stock": True,
+                    "featured_image_url": img.get("src"),
+                    "featured_image_alt": img.get("alt"),
+                })
 
     return items

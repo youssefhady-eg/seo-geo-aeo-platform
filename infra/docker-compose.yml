@@ -9,10 +9,15 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD}
+      VAULT_KEY: ${VAULT_KEY:?set VAULT_KEY}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ../db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
       - ../db/seed_alert_profiles.sql:/docker-entrypoint-initdb.d/02_seed_alert_profiles.sql:ro
+      - ../db/init_app_role.sh:/docker-entrypoint-initdb.d/03_app_role.sh:ro
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
@@ -26,7 +31,7 @@ services:
       - seo_net
 
   n8n:
-    image: n8nio/n8n:latest
+    image: n8nio/n8n:2.50.7
     container_name: seo_n8n
     restart: unless-stopped
     depends_on:
@@ -36,9 +41,9 @@ services:
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: postgres
       DB_POSTGRESDB_PORT: 5432
-      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB}
-      DB_POSTGRESDB_USER: ${POSTGRES_USER}
-      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: seo_app
+      DB_POSTGRESDB_PASSWORD: ${APP_DB_PASSWORD}
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
       N8N_HOST: ${N8N_HOST}
       N8N_PROTOCOL: ${N8N_PROTOCOL}
@@ -67,6 +72,7 @@ services:
       SEARXNG_SECRET: ${SEARXNG_SECRET}
     volumes:
       - searxng_data:/etc/searxng
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
     deploy:
       resources:
         limits:
