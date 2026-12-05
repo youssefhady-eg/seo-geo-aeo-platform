@@ -1,0 +1,65 @@
+{
+  "name": "09 - Telegram Site Brain LLM Chat (RBAC Scoped)",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message", "callback_query"]
+      },
+      "id": "w09_tg_trigger",
+      "name": "Telegram Chat & Callback Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [220, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT u.user_id, u.tenant_id, u.role, usa.site_id, s.domain, s.monthly_token_cap, s.tokens_used_current_month FROM users u JOIN user_site_access usa ON u.user_id = usa.user_id JOIN sites s ON usa.site_id = s.site_id WHERE u.telegram_user_id = {{$json.message?.from?.id || $json.callback_query?.from?.id || 0}} AND u.is_active = TRUE AND usa.can_chat = TRUE AND s.is_active = TRUE;"
+      },
+      "id": "w09_rbac",
+      "name": "Enforce RBAC & Token Cap Scope",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{$node[\"Telegram Chat & Callback Trigger\"].json.message?.chat?.id || $node[\"Telegram Chat & Callback Trigger\"].json.callback_query?.message?.chat?.id}}",
+        "text": "🤖 Site Brain ({{$json.domain}}): Ready. Permitted sites checked under RBAC."
+      },
+      "id": "w09_reply",
+      "name": "Reply in Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [740, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Chat & Callback Trigger": {
+      "main": [[{"node": "Enforce RBAC & Token Cap Scope", "type": "main", "index": 0}]]
+    },
+    "Enforce RBAC & Token Cap Scope": {
+      "main": [[{"node": "Reply in Telegram", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

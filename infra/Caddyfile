@@ -1,0 +1,24 @@
+{
+    email {$ACME_EMAIL}
+}
+
+{$DOMAIN_N8N} {
+    encode gzip zstd
+
+    # Public Telegram & CMS webhook endpoints
+    @webhooks path /webhook/* /webhook-test/*
+    handle @webhooks {
+        reverse_proxy n8n:5678
+    }
+
+    # n8n editor UI
+    handle {
+        reverse_proxy n8n:5678
+    }
+}
+
+{$DOMAIN_PREVIEW} {
+    encode gzip zstd
+    root * /srv/docs
+    file_server
+}

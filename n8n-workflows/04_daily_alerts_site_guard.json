@@ -1,0 +1,54 @@
+{
+  "name": "04 - Daily Alerts & Site Guard (5 Profiles)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "cronExpression", "expression": "0 8 * * *" }] }
+      },
+      "id": "w04_cron",
+      "name": "Daily 08:00 Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.site_id, s.domain, s.telegram_approval_chat_id, s.alert_profile_id, COALESCE(s.custom_alert_rules, ap.rules_json) AS effective_rules FROM sites s JOIN alert_profiles ap ON s.alert_profile_id = ap.alert_profile_id WHERE s.is_active = TRUE;"
+      },
+      "id": "w04_profiles",
+      "name": "Load Site Alert Profiles (1-5)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{'https://' + $json.domain + '/robots.txt'}}",
+        "options": { "response": { "response": { "neverError": true } } }
+      },
+      "id": "w04_robots",
+      "name": "Check Live robots.txt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 300]
+    }
+  ],
+  "connections": {
+    "Daily 08:00 Trigger": {
+      "main": [[{"node": "Load Site Alert Profiles (1-5)", "type": "main", "index": 0}]]
+    },
+    "Load Site Alert Profiles (1-5)": {
+      "main": [[{"node": "Check Live robots.txt", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

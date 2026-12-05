@@ -1,0 +1,59 @@
+{
+  "name": "05 - Monthly Client Report (Internal Review Gate)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "cronExpression", "expression": "0 9 1 * *" }] }
+      },
+      "id": "w05_cron",
+      "name": "Monthly 1st at 09:00 Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.site_id, s.domain, s.report_mode, s.telegram_approval_chat_id, COUNT(*) FILTER (WHERE cc.status = 'published') AS published_count FROM sites s LEFT JOIN content_calendar cc ON cc.site_id = s.site_id AND cc.published_at >= NOW() - INTERVAL '30 days' WHERE s.is_active = TRUE GROUP BY s.site_id;"
+      },
+      "id": "w05_agg",
+      "name": "Aggregate Monthly Outcomes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{$json.telegram_approval_chat_id}}",
+        "text": "📊 Monthly Report Ready for Internal Review ({{$json.domain}})\nPublished items (30d): {{$json.published_count}}\nMode: {{$json.report_mode}} — Approve in Telegram before releasing to client."
+      },
+      "id": "w05_tg_review",
+      "name": "Send Internal Review Notice to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [740, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Monthly 1st at 09:00 Trigger": {
+      "main": [[{"node": "Aggregate Monthly Outcomes", "type": "main", "index": 0}]]
+    },
+    "Aggregate Monthly Outcomes": {
+      "main": [[{"node": "Send Internal Review Notice to Telegram", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

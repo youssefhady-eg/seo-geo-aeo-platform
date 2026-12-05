@@ -1,0 +1,61 @@
+{
+  "name": "03 - Weekly Audit, CWV & GEO/AEO Readiness",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "cronExpression", "expression": "0 7 * * 1" }] }
+      },
+      "id": "w03_cron",
+      "name": "Weekly Monday 07:00 Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.site_id, s.domain, s.telegram_approval_chat_id, (SELECT instructions_md FROM agent_skills WHERE skill_id = 'skill_geo_citation_readiness' AND is_active = TRUE LIMIT 1) AS geo_skill FROM sites s WHERE s.is_active = TRUE;"
+      },
+      "id": "w03_query",
+      "name": "Load Sites & GEO Skill",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/pagespeedonline/v5/runPagespeed",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "url", "value": "={{'https://' + $json.domain}}" },
+            { "name": "strategy", "value": "mobile" },
+            { "name": "key", "value": "={{$env.PAGESPEED_API_KEY}}" }
+          ]
+        }
+      },
+      "id": "w03_psi",
+      "name": "PageSpeed Insights v5 Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 300]
+    }
+  ],
+  "connections": {
+    "Weekly Monday 07:00 Trigger": {
+      "main": [[{"node": "Load Sites & GEO Skill", "type": "main", "index": 0}]]
+    },
+    "Load Sites & GEO Skill": {
+      "main": [[{"node": "PageSpeed Insights v5 Check", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

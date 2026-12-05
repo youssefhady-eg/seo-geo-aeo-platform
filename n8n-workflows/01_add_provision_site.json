@@ -1,0 +1,61 @@
+{
+  "name": "01 - Add & Provision Site (RBAC + Vault + Initial Sync)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "provision-site",
+        "responseMode": "lastNode"
+      },
+      "id": "w01_webhook",
+      "name": "Webhook Provision Site",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO sites (tenant_id, domain, platform_adapter, niche, gsc_property, ga4_property_id, alert_profile_id, report_mode, telegram_approval_chat_id, monthly_post_quota, monthly_token_cap, en_enabled, ar_enabled, ar_dialect) VALUES ('{{$json.body.tenant_id}}'::uuid, '{{$json.body.domain}}', '{{$json.body.platform_adapter}}', '{{$json.body.niche || \"\"}}', '{{$json.body.gsc_property || \"\"}}', '{{$json.body.ga4_property_id || \"\"}}', '{{$json.body.alert_profile_id || \"02_conservative\"}}', '{{$json.body.report_mode || \"internal_review\"}}', {{$json.body.telegram_approval_chat_id}}, {{$json.body.monthly_post_quota || 10}}, {{$json.body.monthly_token_cap || 2500000}}, {{$json.body.en_enabled !== false}}, {{$json.body.ar_enabled !== false}}, '{{$json.body.ar_dialect || \"msa\"}}') ON CONFLICT (domain) DO UPDATE SET platform_adapter = EXCLUDED.platform_adapter, monthly_post_quota = EXCLUDED.monthly_post_quota, alert_profile_id = EXCLUDED.alert_profile_id, ar_dialect = EXCLUDED.ar_dialect, updated_at = NOW() RETURNING site_id, domain, platform_adapter, monthly_post_quota;"
+      },
+      "id": "w01_pg_site",
+      "name": "Upsert Site in PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [500, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO site_credentials (site_id, encrypted_payload, has_cms_write, has_gsc_read, has_ga4_read) VALUES ('{{$json.site_id}}'::uuid, pgp_sym_encrypt('{{JSON.stringify($node[\"Webhook Provision Site\"].json.body.credentials || {})}}', '{{$env.N8N_ENCRYPTION_KEY}}'), true, true, true) ON CONFLICT (site_id) DO UPDATE SET encrypted_payload = EXCLUDED.encrypted_payload, rotated_at = NOW() RETURNING site_id, has_cms_write;"
+      },
+      "id": "w01_pg_vault",
+      "name": "Encrypt Secrets into Vault",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [760, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Provision Site": {
+      "main": [[{"node": "Upsert Site in PostgreSQL", "type": "main", "index": 0}]]
+    },
+    "Upsert Site in PostgreSQL": {
+      "main": [[{"node": "Encrypt Secrets into Vault", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

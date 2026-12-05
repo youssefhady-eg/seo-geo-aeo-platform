@@ -1,0 +1,89 @@
+{
+  "name": "06 - High-Volume Blog Pipeline (50+ Posts/Mo · EN/AR · Docs + Telegram)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "minutes", "minutesInterval": 30 }] }
+      },
+      "id": "w06_cron",
+      "name": "Queue Batch Poller (Every 30m)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT cc.calendar_id, cc.site_id, s.domain, s.platform_adapter, s.ar_dialect, s.telegram_approval_chat_id, cc.language, cc.asset_type, cc.target_keyword, cc.target_slug, cc.draft_version FROM content_calendar cc JOIN sites s ON cc.site_id = s.site_id WHERE s.is_active = TRUE AND cc.status = 'queued' AND cc.scheduled_date <= CURRENT_DATE AND s.tokens_used_current_month < s.monthly_token_cap ORDER BY cc.scheduled_date ASC LIMIT 5;"
+      },
+      "id": "w06_dequeue",
+      "name": "Dequeue Throttled Calendar Batch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT string_agg(instructions_md, E'\\n\\n---\\n\\n') AS combined_skills FROM agent_skills WHERE is_active = TRUE AND agent_step = 'content' AND (language = 'all' OR language = '{{$json.language}}') AND (asset_type = 'all' OR asset_type = '{{$json.asset_type}}');"
+      },
+      "id": "w06_skills",
+      "name": "Load Matching Markdown Skills",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [700, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{$node[\"Dequeue Throttled Calendar Batch\"].json.telegram_approval_chat_id}}",
+        "text": "📝 Draft v{{$node[\"Dequeue Throttled Calendar Batch\"].json.draft_version}} Ready ({{$node[\"Dequeue Throttled Calendar Batch\"].json.language.toUpperCase()}})\nSite: {{$node[\"Dequeue Throttled Calendar Batch\"].json.domain}}\nKeyword: {{$node[\"Dequeue Throttled Calendar Batch\"].json.target_keyword}}\nReview formatted draft in Google Docs, then approve/edit/reject here.",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            [
+              { "text": "✅ Approve v{{$node[\"Dequeue Throttled Calendar Batch\"].json.draft_version}}", "callbackData": "approve:{{$node[\"Dequeue Throttled Calendar Batch\"].json.calendar_id}}:v{{$node[\"Dequeue Throttled Calendar Batch\"].json.draft_version}}" },
+              { "text": "✏️ Request Changes", "callbackData": "edit:{{$node[\"Dequeue Throttled Calendar Batch\"].json.calendar_id}}:v{{$node[\"Dequeue Throttled Calendar Batch\"].json.draft_version}}" },
+              { "text": "❌ Reject", "callbackData": "reject:{{$node[\"Dequeue Throttled Calendar Batch\"].json.calendar_id}}:v{{$node[\"Dequeue Throttled Calendar Batch\"].json.draft_version}}" }
+            ]
+          ]
+        }
+      },
+      "id": "w06_tg_approval",
+      "name": "Send Version-Locked Telegram Approval",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [940, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Queue Batch Poller (Every 30m)": {
+      "main": [[{"node": "Dequeue Throttled Calendar Batch", "type": "main", "index": 0}]]
+    },
+    "Dequeue Throttled Calendar Batch": {
+      "main": [[{"node": "Load Matching Markdown Skills", "type": "main", "index": 0}]]
+    },
+    "Load Matching Markdown Skills": {
+      "main": [[{"node": "Send Version-Locked Telegram Approval", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

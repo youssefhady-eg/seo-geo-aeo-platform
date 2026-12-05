@@ -1,0 +1,33 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+credentials/
+secrets/
+
+# Backups & Local Data
+backups/*.sql
+backups/*.sql.gz
+backups/*.gpg
+backups/*.tar.gz
+pgdata/
+n8n_data/
+searxng_data/
+caddy_data/
+caddy_config/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

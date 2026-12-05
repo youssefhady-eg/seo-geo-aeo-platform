@@ -1,0 +1,37 @@
+{
+  "name": "99 - Global Error Handler (Admin Alert)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "w99_err_trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "={{$env.TELEGRAM_ADMIN_CHAT_ID}}",
+        "text": "🚨 n8n Workflow Error\nWorkflow: {{$json.workflow.name}}\nNode: {{$json.execution.lastNodeExecuted}}\nError: {{$json.execution.error.message}}"
+      },
+      "id": "w99_tg_alert",
+      "name": "Alert Admin in Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [520, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [[{"node": "Alert Admin in Telegram", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

@@ -1,0 +1,141 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: seo_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ../db/seed_alert_profiles.sql:/docker-entrypoint-initdb.d/02_seed_alert_profiles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+    networks:
+      - seo_net
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: seo_n8n
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_HOST: ${N8N_HOST}
+      N8N_PROTOCOL: ${N8N_PROTOCOL}
+      WEBHOOK_URL: ${WEBHOOK_URL}
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE}
+      EXECUTIONS_DATA_PRUNE: ${EXECUTIONS_DATA_PRUNE}
+      EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_DATA_MAX_AGE}
+      NODE_OPTIONS: "--max-old-space-size=2560"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ../skills:/opt/seo-platform/skills:ro
+      - ../adapters:/opt/seo-platform/adapters:ro
+      - ../scripts:/opt/seo-platform/scripts:ro
+    deploy:
+      resources:
+        limits:
+          memory: 3G
+    networks:
+      - seo_net
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: seo_searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET}
+    volumes:
+      - searxng_data:/etc/searxng
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    networks:
+      - seo_net
+
+  freecrawl:
+    image: ghcr.io/freecrawl/freecrawl:latest
+    container_name: seo_freecrawl
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      MAX_CONCURRENCY: ${FREECRAWL_MAX_CONCURRENCY:-2}
+      HEADLESS: "true"
+    deploy:
+      resources:
+        limits:
+          memory: 3G
+    networks:
+      - seo_net
+
+  extractor:
+    image: python:3.12-slim
+    container_name: seo_extractor
+    restart: unless-stopped
+    working_dir: /app
+    command: >
+      sh -c "pip install --no-cache-dir fastapi uvicorn trafilatura httpx beautifulsoup4 pillow &&
+             uvicorn adapters.shared.extractor_client:app --host 0.0.0.0 --port 8000"
+    volumes:
+      - ../adapters:/app/adapters:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    networks:
+      - seo_net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: seo_caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN_N8N: ${DOMAIN_N8N}
+      DOMAIN_PREVIEW: ${DOMAIN_PREVIEW}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../docs:/srv/docs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    networks:
+      - seo_net
+
+volumes:
+  pgdata:
+  n8n_data:
+  searxng_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  seo_net:
+    driver: bridge

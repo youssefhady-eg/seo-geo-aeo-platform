@@ -1,0 +1,52 @@
+{
+  "name": "02 - Keep Site Brain Current (Scheduled Sync)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "hours", "hoursInterval": 6 }] }
+      },
+      "id": "w02_cron",
+      "name": "Every 6 Hours Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT site_id, tenant_id, domain, platform_adapter, ar_dialect FROM sites WHERE is_active = TRUE;"
+      },
+      "id": "w02_sites",
+      "name": "Load Active Sites",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nreturn items.map(({json}) => ({\n  json: {\n    ...json,\n    sync_script: `/opt/seo-platform/adapters/${json.platform_adapter}/sync.py`\n  }\n}));"
+      },
+      "id": "w02_route",
+      "name": "Resolve Adapter Module",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    }
+  ],
+  "connections": {
+    "Every 6 Hours Trigger": {
+      "main": [[{"node": "Load Active Sites", "type": "main", "index": 0}]]
+    },
+    "Load Active Sites": {
+      "main": [[{"node": "Resolve Adapter Module", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

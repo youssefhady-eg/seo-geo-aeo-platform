@@ -1,0 +1,41 @@
+{
+  "name": "08 - On-Page, PDP, Meta, GEO/AEO & Content Refresh",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "onpage-optimize",
+        "responseMode": "lastNode"
+      },
+      "id": "w08_webhook",
+      "name": "Webhook On-Page Task",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO pre_edit_snapshot (site_id, calendar_id, url, slug, prior_title, prior_meta_title, prior_meta_description, prior_body_html) SELECT site_id, '{{$json.body.calendar_id || null}}'::uuid, url, slug, title, meta_title, meta_description, body_text FROM site_brain_items WHERE site_id = '{{$json.body.site_id}}'::uuid AND url = '{{$json.body.url}}' LIMIT 1 RETURNING snapshot_id, url, slug;"
+      },
+      "id": "w08_snapshot",
+      "name": "Save Pre-Edit Rollback Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook On-Page Task": {
+      "main": [[{"node": "Save Pre-Edit Rollback Snapshot", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}
