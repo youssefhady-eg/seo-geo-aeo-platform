@@ -12,6 +12,8 @@ from pydantic import BaseModel
 from adapters.base import NotSupported, PlatformError
 from adapters.registry import get_adapter
 from worker import store
+from worker import store
+from worker.audit import run_aeo_audit
 
 log = logging.getLogger("worker")
 app = FastAPI(title="SEO Worker", docs_url=None, redoc_url=None, openapi_url=None)
@@ -123,3 +125,20 @@ def rollback(req: RollbackRequest) -> dict:
         raise HTTPException(502, str(exc)) from exc
     store.mark_rolled_back(str(snap["calendar_id"]) if snap.get("calendar_id") else None)
     return {"status": "rolled_back", "snapshot_id": snapshot_id}
+
+class AuditRequest(BaseModel):
+    site_id: UUID
+
+
+@app.post("/audit/aeo", dependencies=[Depends(require_token)])
+def audit_aeo(req: AuditRequest) -> dict:
+    site_id = str(req.site_id)
+    site = store.load_site(site_id)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    try:
+        report = run_aeo_audit(site["domain"])
+    except Exception as exc:
+        log.warning("audit failed for site %s: %s", site_id, exc)
+        raise HTTPException(502, f"Audit fetch failed: {type(exc).__name__}") from exc
+    return {"site_id": site_id, "domain": site["domain"], **report}
