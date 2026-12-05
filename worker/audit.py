@@ -82,10 +82,27 @@ def analyze_html(url: str, html_text: str) -> dict[str, Any]:
     }
 
 
+from urllib.parse import urljoin, urlparse
+
+
 def run_aeo_audit(domain: str, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
+    bare = domain.lower().removeprefix("www.")
+    allowed_hosts = {bare, f"www.{bare}"}
     url = f"https://{domain}"
     with httpx.Client(timeout=20.0, follow_redirects=False, transport=transport) as client:
-        resp = client.get(url, headers={"User-Agent": "BoostRank-AuditBot/1.0"})
-        if resp.status_code not in (200, 301, 302):
-            raise RuntimeError(f"Homepage returned HTTP {resp.status_code}")
-        return analyze_html(url, resp.text)
+        for _ in range(4):
+            resp = client.get(url, headers={"User-Agent": "BoostRank-AuditBot/1.0"})
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = resp.headers.get("location")
+                if not loc:
+                    raise RuntimeError(f"Redirect HTTP {resp.status_code} without Location header")
+                next_url = urljoin(url, loc)
+                parsed = urlparse(next_url)
+                if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in allowed_hosts:
+                    raise RuntimeError(f"Refusing cross-host redirect to {next_url}")
+                url = next_url
+                continue
+            if resp.status_code != 200:
+                raise RuntimeError(f"Homepage returned HTTP {resp.status_code}")
+            return analyze_html(url, resp.text)
+    raise RuntimeError("Too many redirects")

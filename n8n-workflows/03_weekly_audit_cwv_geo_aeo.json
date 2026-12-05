@@ -1,39 +1,28 @@
 {
-  "name": "03 - Weekly Audit, CWV & GEO/AEO Readiness",
+  "name": "03 - Weekly CWV, GEO & AEO Audit",
   "nodes": [
     {
       "parameters": {
         "rule": {
-          "interval": [
-            {
-              "field": "cronExpression",
-              "expression": "0 7 * * 1"
-            }
-          ]
+          "interval": [{ "field": "cronExpression", "expression": "0 7 * * 1" }]
         }
       },
       "id": "w03_cron",
       "name": "Weekly Monday 07:00 Trigger",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [
-        220,
-        300
-      ]
+      "position": [200, 300]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT s.site_id, s.domain, s.telegram_approval_chat_id, (SELECT instructions_md FROM agent_skills WHERE skill_id = 'skill_geo_citation_readiness' AND is_active = TRUE LIMIT 1) AS geo_skill FROM sites s WHERE s.is_active = TRUE;"
+        "query": "SELECT site_id, domain, telegram_approval_chat_id FROM sites WHERE is_active = TRUE;"
       },
-      "id": "w03_query",
-      "name": "Load Sites & GEO Skill",
+      "id": "w03_sites",
+      "name": "Load Active Sites",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [
-        460,
-        300
-      ],
+      "position": [420, 300],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -45,64 +34,109 @@
       "parameters": {
         "method": "GET",
         "url": "https://www.googleapis.com/pagespeedonline/v5/runPagespeed",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
-            {
-              "name": "url",
-              "value": "={{'https://' + $json.domain}}"
-            },
-            {
-              "name": "strategy",
-              "value": "mobile"
-            }
+            { "name": "url", "value": "={{ 'https://' + $json.domain }}" },
+            { "name": "strategy", "value": "mobile" }
           ]
         },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpQueryAuth"
+        "options": { "timeout": 60000 }
       },
       "id": "w03_psi",
       "name": "PageSpeed Insights v5 Check",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [
-        700,
-        300
-      ],
+      "position": [640, 300],
+      "onError": "continueRegularOutput",
       "credentials": {
         "httpQueryAuth": {
           "id": "<PAGESPEED_CREDENTIAL_ID>",
           "name": "PageSpeed API Key (query name: key)"
         }
       }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/audit/aeo",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ site_id: $('Load Active Sites').item.json.site_id }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "w03_aeo",
+      "name": "Run Worker AEO/GEO Audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [860, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const site = $('Load Active Sites').item.json;\nconst psi = $('PageSpeed Insights v5 Check').item.json || {};\nconst aeo = $json;\nconst lh = psi.lighthouseResult || {};\nconst perf = lh.categories?.performance?.score != null ? Math.round(lh.categories.performance.score * 100) : null;\nconst lcp = lh.audits?.['largest-contentful-paint']?.numericValue != null ? Math.round(lh.audits['largest-contentful-paint'].numericValue) : null;\nconst cls = lh.audits?.['cumulative-layout-shift']?.numericValue != null ? Number(lh.audits['cumulative-layout-shift'].numericValue.toFixed(4)) : null;\nconst issueLines = (aeo.issues || []).length ? aeo.issues.map(i => '- ' + i).join('\\n') : 'None';\nreturn [{ json: { site_id: site.site_id, domain: site.domain, chat_id: site.telegram_approval_chat_id, perf, lcp, cls, aeo_score: aeo.aeo_score ?? 0, findings: JSON.stringify(aeo), issueLines } }];"
+      },
+      "id": "w03_merge",
+      "name": "Merge CWV & AEO Findings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1080, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO weekly_audit_reports (site_id, cwv_performance_score, cwv_lcp_ms, cwv_cls, aeo_score, findings) VALUES ($1::uuid, $2::int, $3::int, $4::numeric, $5::int, $6::jsonb) RETURNING audit_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.site_id, $json.perf, $json.lcp, $json.cls, $json.aeo_score, $json.findings] }}"
+        }
+      },
+      "id": "w03_save",
+      "name": "Save Weekly Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1300, 300],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Merge CWV & AEO Findings').item.json.chat_id }}",
+        "text": "=📊 Weekly SEO/AEO Audit — {{ $('Merge CWV & AEO Findings').item.json.domain }}\nCWV Mobile: {{ $('Merge CWV & AEO Findings').item.json.perf ?? 'N/A' }}/100 (LCP: {{ $('Merge CWV & AEO Findings').item.json.lcp ?? 'N/A' }}ms, CLS: {{ $('Merge CWV & AEO Findings').item.json.cls ?? 'N/A' }})\nAEO/GEO Score: {{ $('Merge CWV & AEO Findings').item.json.aeo_score }}/100\n\nIssues:\n{{ $('Merge CWV & AEO Findings').item.json.issueLines }}"
+      },
+      "id": "w03_tg",
+      "name": "Send Weekly Audit Summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1520, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
     }
   ],
   "connections": {
-    "Weekly Monday 07:00 Trigger": {
-      "main": [
-        [
-          {
-            "node": "Load Sites & GEO Skill",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Load Sites & GEO Skill": {
-      "main": [
-        [
-          {
-            "node": "PageSpeed Insights v5 Check",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    }
+    "Weekly Monday 07:00 Trigger": { "main": [[{ "node": "Load Active Sites", "type": "main", "index": 0 }]] },
+    "Load Active Sites": { "main": [[{ "node": "PageSpeed Insights v5 Check", "type": "main", "index": 0 }]] },
+    "PageSpeed Insights v5 Check": { "main": [[{ "node": "Run Worker AEO/GEO Audit", "type": "main", "index": 0 }]] },
+    "Run Worker AEO/GEO Audit": { "main": [[{ "node": "Merge CWV & AEO Findings", "type": "main", "index": 0 }]] },
+    "Merge CWV & AEO Findings": { "main": [[{ "node": "Save Weekly Audit", "type": "main", "index": 0 }]] },
+    "Save Weekly Audit": { "main": [[{ "node": "Send Weekly Audit Summary", "type": "main", "index": 0 }]] }
   },
   "active": false,
-  "settings": {
-    "executionOrder": "v1"
-  }
+  "settings": { "executionOrder": "v1" }
 }

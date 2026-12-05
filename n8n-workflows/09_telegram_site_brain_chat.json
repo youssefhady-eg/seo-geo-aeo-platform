@@ -1,21 +1,15 @@
 {
-  "name": "09 - Telegram Site Brain LLM Chat (RBAC Scoped)",
+  "name": "09 - Telegram Approvals, Rollback & Site Brain Chat",
   "nodes": [
     {
       "parameters": {
-        "updates": [
-          "message",
-          "callback_query"
-        ]
+        "updates": ["message", "callback_query"]
       },
       "id": "w09_tg_trigger",
       "name": "Telegram Chat & Callback Trigger",
       "type": "n8n-nodes-base.telegramTrigger",
       "typeVersion": 1.1,
-      "position": [
-        220,
-        300
-      ],
+      "position": [200, 320],
       "credentials": {
         "telegramApi": {
           "id": "<TELEGRAM_CREDENTIAL_ID>",
@@ -32,13 +26,10 @@
         }
       },
       "id": "w09_rbac",
-      "name": "Enforce RBAC & Token Cap Scope",
+      "name": "Enforce RBAC Scope",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [
-        480,
-        300
-      ],
+      "position": [420, 320],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -49,50 +40,195 @@
     {
       "parameters": {
         "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
+          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
           "conditions": [
             {
               "id": "has_user",
               "leftValue": "={{ $json.user_id }}",
               "rightValue": "",
-              "operator": {
-                "type": "string",
-                "operation": "notEmpty",
-                "singleValue": true
-              }
+              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
             }
           ],
           "combinator": "and"
-        },
-        "options": {}
+        }
       },
       "id": "w09_known",
       "name": "Only Authorized Users",
       "type": "n8n-nodes-base.filter",
       "typeVersion": 2.2,
-      "position": [
-        610,
-        480
-      ]
+      "position": [640, 320]
     },
     {
       "parameters": {
-        "chatId": "={{$node[\"Telegram Chat & Callback Trigger\"].json.message?.chat?.id || $node[\"Telegram Chat & Callback Trigger\"].json.callback_query?.message?.chat?.id}}",
-        "text": "=Your permitted sites: {{ $json.domains }}\nChat and approval buttons are not built yet."
+        "jsCode": "const trig = $('Telegram Chat & Callback Trigger').item.json;\nconst cb = trig.callback_query?.data || '';\nconst chat_id = trig.message?.chat?.id || trig.callback_query?.message?.chat?.id;\nlet action = 'chat', target_id = '', version = '';\nif (cb.includes(':')) {\n  const parts = cb.split(':');\n  action = parts[0];\n  target_id = parts[1] || '';\n  version = parts[2] || '';\n}\nreturn [{ json: { ...$json, chat_id, action, target_id, version } }];"
       },
-      "id": "w09_reply",
-      "name": "Reply in Telegram",
+      "id": "w09_parse",
+      "name": "Parse Action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [860, 320]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            { "conditions": { "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 }, "conditions": [{ "leftValue": "={{ $json.action }}", "rightValue": "approve", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "approve" },
+            { "conditions": { "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 }, "conditions": [{ "leftValue": "={{ $json.action }}", "rightValue": "reject", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "reject" },
+            { "conditions": { "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 }, "conditions": [{ "leftValue": "={{ $json.action }}", "rightValue": "undo", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "undo" }
+          ]
+        },
+        "options": { "fallbackOutput": "extra" }
+      },
+      "id": "w09_switch",
+      "name": "Route Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1080, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/publish",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ calendar_id: $json.target_id }) }}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "w09_publish",
+      "name": "Publish via Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 120],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Action').item.json.chat_id }}",
+        "text": "=✅ Published!\nURL: {{ $json.published_url }}\nSnapshot ID: {{ $json.snapshot_id }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "↩️ Undo Publish",
+                    "additionalFields": {
+                      "callback_data": "=undo:{{ $json.snapshot_id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "id": "w09_pub_reply",
+      "name": "Notify Published with Undo",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [
-        740,
-        300
-      ],
+      "position": [1580, 120],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE content_calendar SET status = 'rejected', updated_at = NOW() WHERE calendar_id = $1::uuid RETURNING calendar_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.target_id] }}"
+        }
+      },
+      "id": "w09_reject",
+      "name": "Mark Draft Rejected",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1340, 280],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Action').item.json.chat_id }}",
+        "text": "=❌ Draft {{ $('Parse Action').item.json.target_id }} marked as rejected."
+      },
+      "id": "w09_rej_reply",
+      "name": "Notify Rejected",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1580, 280],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/rollback",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ snapshot_id: $json.target_id }) }}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "w09_undo",
+      "name": "Rollback via Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 440],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Action').item.json.chat_id }}",
+        "text": "=↩️ Rolled back snapshot {{ $json.snapshot_id }}."
+      },
+      "id": "w09_undo_reply",
+      "name": "Notify Rolled Back",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1580, 440],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "=Your permitted sites: {{ $json.domains }}\nUse Approve/Reject/Undo buttons on draft notifications to publish or roll back."
+      },
+      "id": "w09_chat_reply",
+      "name": "Reply Permitted Sites",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1340, 600],
       "credentials": {
         "telegramApi": {
           "id": "<TELEGRAM_CREDENTIAL_ID>",
@@ -102,42 +238,22 @@
     }
   ],
   "connections": {
-    "Telegram Chat & Callback Trigger": {
+    "Telegram Chat & Callback Trigger": { "main": [[{ "node": "Enforce RBAC Scope", "type": "main", "index": 0 }]] },
+    "Enforce RBAC Scope": { "main": [[{ "node": "Only Authorized Users", "type": "main", "index": 0 }]] },
+    "Only Authorized Users": { "main": [[{ "node": "Parse Action", "type": "main", "index": 0 }]] },
+    "Parse Action": { "main": [[{ "node": "Route Action", "type": "main", "index": 0 }]] },
+    "Route Action": {
       "main": [
-        [
-          {
-            "node": "Enforce RBAC & Token Cap Scope",
-            "type": "main",
-            "index": 0
-          }
-        ]
+        [{ "node": "Publish via Worker", "type": "main", "index": 0 }],
+        [{ "node": "Mark Draft Rejected", "type": "main", "index": 0 }],
+        [{ "node": "Rollback via Worker", "type": "main", "index": 0 }],
+        [{ "node": "Reply Permitted Sites", "type": "main", "index": 0 }]
       ]
     },
-    "Enforce RBAC & Token Cap Scope": {
-      "main": [
-        [
-          {
-            "node": "Only Authorized Users",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Only Authorized Users": {
-      "main": [
-        [
-          {
-            "node": "Reply in Telegram",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    }
+    "Publish via Worker": { "main": [[{ "node": "Notify Published with Undo", "type": "main", "index": 0 }]] },
+    "Mark Draft Rejected": { "main": [[{ "node": "Notify Rejected", "type": "main", "index": 0 }]] },
+    "Rollback via Worker": { "main": [[{ "node": "Notify Rolled Back", "type": "main", "index": 0 }]] }
   },
   "active": false,
-  "settings": {
-    "executionOrder": "v1"
-  }
+  "settings": { "executionOrder": "v1" }
 }

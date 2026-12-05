@@ -11,18 +11,18 @@
       "name": "Queue Batch Poller (Every 30m)",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [200, 300]
+      "position": [160, 300]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "WITH due AS (\n  SELECT cc.calendar_id FROM content_calendar cc JOIN sites s ON cc.site_id = s.site_id\n  WHERE s.is_active AND cc.status = 'queued' AND cc.scheduled_date <= CURRENT_DATE AND s.tokens_used_current_month < s.monthly_token_cap\n  ORDER BY cc.scheduled_date LIMIT 5 FOR UPDATE OF cc SKIP LOCKED\n)\nUPDATE content_calendar cc SET status = 'drafting' FROM due, sites s\nWHERE cc.calendar_id = due.calendar_id AND s.site_id = cc.site_id\nRETURNING cc.calendar_id, cc.site_id, s.domain, s.platform_adapter, s.ar_dialect, s.telegram_approval_chat_id, cc.language, cc.asset_type, cc.target_keyword, cc.target_slug, cc.draft_version;"
+        "query": "WITH due AS (\n  SELECT cc.calendar_id FROM content_calendar cc JOIN sites s ON cc.site_id = s.site_id\n  WHERE s.is_active AND cc.status = 'queued' AND cc.scheduled_date <= CURRENT_DATE AND s.tokens_used_current_month < s.monthly_token_cap\n  ORDER BY cc.scheduled_date LIMIT 5 FOR UPDATE OF cc SKIP LOCKED\n)\nUPDATE content_calendar cc SET status = 'drafting', updated_at = NOW() FROM due, sites s\nWHERE cc.calendar_id = due.calendar_id AND s.site_id = cc.site_id\nRETURNING cc.calendar_id, cc.site_id, s.domain, s.platform_adapter, s.ar_dialect, s.telegram_approval_chat_id, cc.language, cc.asset_type, cc.target_keyword, cc.target_slug, cc.draft_version;"
       },
       "id": "w06_dequeue",
       "name": "Dequeue Throttled Calendar Batch",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [420, 300],
+      "position": [380, 300],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -49,21 +49,32 @@
       "name": "Only Claimed Items",
       "type": "n8n-nodes-base.filter",
       "typeVersion": 2.2,
-      "position": [640, 300]
+      "position": [600, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "w06_loop",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [820, 300]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT\n  (SELECT string_agg(instructions_md, E'\\n\\n---\\n\\n' ORDER BY skill_id) FROM agent_skills WHERE is_active AND agent_step = 'content' AND language IN ('all', $1) AND (asset_type = 'all' OR $2 = ANY (string_to_array(replace(asset_type, ' ', ''), ',')))) AS combined_skills,\n  (SELECT COALESCE(string_agg(term || ': ' || preferred_usage, E'\\n'), '') FROM store_glossary WHERE site_id = $3::uuid) AS glossary,\n  (SELECT COALESCE(string_agg('- ' || COALESCE(title, slug) || ' (' || url || ')', E'\\n'), '') FROM (SELECT title, slug, url FROM site_brain_items WHERE site_id = $3::uuid ORDER BY last_synced_at DESC LIMIT 15) sub) AS internal_links;",
+        "query": "SELECT\n  (SELECT string_agg(instructions_md, E'\\n\\n---\\n\\n' ORDER BY skill_id) FROM agent_skills WHERE is_active AND agent_step = 'content' AND language IN ('all', $1) AND (asset_type = 'all' OR $2 = ANY (string_to_array(replace(asset_type, ' ', ''), ',')))) AS combined_skills,\n  (SELECT COALESCE(string_agg(source_term || ' -> ' || target_term || ' (' || rule_type || ')', E'\\n'), '') FROM store_glossary WHERE site_id = $3::uuid) AS glossary,\n  (SELECT COALESCE(string_agg('- ' || COALESCE(title, slug) || ' (' || url || ')', E'\\n'), '') FROM (SELECT title, slug, url FROM site_brain_items WHERE site_id = $3::uuid ORDER BY last_synced_at DESC LIMIT 15) sub) AS internal_links;",
         "options": {
-          "queryReplacement": "={{ [$json.language, $json.asset_type,$json.site_id] }}"
+          "queryReplacement": "={{ [$('Loop Over Items').item.json.language, $('Loop Over Items').item.json.asset_type, $('Loop Over Items').item.json.site_id] }}"
         }
       },
       "id": "w06_skills",
       "name": "Load Skills & Context",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [860, 300],
+      "position": [1040, 300],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -73,20 +84,31 @@
     },
     {
       "parameters": {
+        "jsCode": "const item = $('Loop Over Items').item.json;\nconst ctx = $json;\nconst systemPrompt = [\n  'You are an expert SEO/GEO/AEO content writer. Follow these skills strictly:',\n  ctx.combined_skills || '',\n  'Return ONLY a valid JSON object with keys: title, meta_title, meta_description, body_html.'\n].join('\\n\\n');\nconst userPrompt = [\n  `Site: ${item.domain}`,\n  `Language: ${item.language} (Arabic dialect if ar: ${item.ar_dialect || 'msa'})`,\n  `Asset type: ${item.asset_type}`,\n  `Target keyword: ${item.target_keyword}`,\n  `Target slug: ${item.target_slug}`,\n  '',\n  'Store Glossary:',\n  ctx.glossary || 'None',\n  '',\n  'Existing URLs for internal linking:',\n  ctx.internal_links || 'None'\n].join('\\n');\nreturn [{ json: { ...item, request_body: { model: 'openrouter/free', response_format: { type: 'json_object' }, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }] } } }];"
+      },
+      "id": "w06_build_req",
+      "name": "Build OpenRouter Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1260, 300]
+    },
+    {
+      "parameters": {
         "method": "POST",
         "url": "https://openrouter.ai/api/v1/chat/completions",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-"jsonBody": "={{ JSON.stringify({ model: 'openrouter/free', response_format: { type: 'json_object' }, messages: [ { role: 'system', content: 'You are an expert SEO/GEO/AEO content writer. Follow these skills strictly:\n\n' + ($json.combined_skills || '') + '\n\nReturn ONLY a valid JSON object with keys: title, meta_title, meta_description, body_html.' }, { role: 'user', content: 'Site: ' + $('Only Claimed Items').item.json.domain + '\nLanguage: ' +$('Only Claimed Items').item.json.language + ' (Arabic dialect if ar: ' + ($('Only Claimed Items').item.json.ar_dialect || 'msa') + ')\nAsset type: ' +$('Only Claimed Items').item.json.asset_type + '\nTarget keyword: ' + $('Only Claimed Items').item.json.target_keyword + '\nTarget slug: ' +$('Only Claimed Items').item.json.target_slug + '\n\nStore Glossary:\n' + ($json.glossary || 'None') + '\n\nExisting URLs for internal linking:\n' + ($json.internal_links || 'None') } ] }) }}",
+        "jsonBody": "={{ JSON.stringify($json.request_body) }}",
         "options": { "timeout": 120000 }
       },
       "id": "w06_llm",
       "name": "Draft via OpenRouter",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1080, 300],
+      "position": [1480, 300],
+      "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": {
           "id": "<OPENROUTER_CREDENTIAL_ID>",
@@ -96,27 +118,48 @@
     },
     {
       "parameters": {
-        "jsCode": "const item = $('Only Claimed Items').item.json;\nconst raw =$json.choices?.[0]?.message?.content || '{}';\nconst cleaned = raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim();\nconst draft = JSON.parse(cleaned);\nconst tokens =$json.usage?.total_tokens || 0;\nconst preview = (draft.body_html || '').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 380);\nreturn [{ json: { ...item, draft_title: draft.title || item.target_keyword, draft_meta_title: draft.meta_title || draft.title || '', draft_meta_description: draft.meta_description || '', draft_body_html: draft.body_html || '', tokens_used: tokens, preview } }];"
+        "jsCode": "const item = $('Loop Over Items').item.json;\ntry {\n  if ($json.error) throw new Error(JSON.stringify($json.error));\n  const raw = $json.choices?.[0]?.message?.content;\n  if (!raw) throw new Error('Empty LLM response');\n  const cleaned = raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim();\n  const draft = JSON.parse(cleaned);\n  if (!draft.body_html) throw new Error('Missing body_html');\n  const tokens = $json.usage?.total_tokens || 0;\n  const plain = draft.body_html.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n  const truncated = plain.length > 3400;\n  const review_text = truncated ? plain.slice(0, 3400) + '\\n\\n[...truncated at 3400 chars]' : plain;\n  return [{ json: { ...item, parse_ok: true, draft_title: draft.title || item.target_keyword, draft_meta_title: draft.meta_title || draft.title || '', draft_meta_description: draft.meta_description || '', draft_body_html: draft.body_html, tokens_used: tokens, review_text } }];\n} catch (err) {\n  return [{ json: { ...item, parse_ok: false, error_msg: String(err.message || err).slice(0, 300) } }];\n}"
       },
       "id": "w06_parse",
       "name": "Parse Draft & Tokens",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1300, 300]
+      "position": [1700, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "is_valid",
+              "leftValue": "={{ $json.parse_ok }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "w06_valid",
+      "name": "Draft Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1920, 300]
     },
     {
       "parameters": {
         "operation": "executeQuery",
         "query": "WITH upd AS (\n  UPDATE content_calendar\n  SET status = 'awaiting_approval', draft_title = $2, draft_meta_title = $3, draft_meta_description = $4, draft_body_html = $5, updated_at = NOW()\n  WHERE calendar_id = $1::uuid\n  RETURNING calendar_id, site_id, draft_version\n),\ntok AS (\n  UPDATE sites SET tokens_used_current_month = tokens_used_current_month + $6::bigint\n  WHERE site_id = (SELECT site_id FROM upd)\n)\nSELECT * FROM upd;",
         "options": {
-          "queryReplacement": "={{ [$json.calendar_id,$json.draft_title, $json.draft_meta_title,$json.draft_meta_description, $json.draft_body_html,$json.tokens_used] }}"
+          "queryReplacement": "={{ [$json.calendar_id, $json.draft_title, $json.draft_meta_title, $json.draft_meta_description, $json.draft_body_html, $json.tokens_used] }}"
         }
       },
       "id": "w06_save",
       "name": "Save Draft & Log Tokens",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1520, 300],
+      "position": [2160, 200],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -127,7 +170,7 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Draft & Tokens').item.json.telegram_approval_chat_id }}",
-        "text": "=Draft v{{ $('Parse Draft & Tokens').item.json.draft_version }} Ready ({{$('Parse Draft & Tokens').item.json.language.toUpperCase() }})\nSite: {{ $('Parse Draft & Tokens').item.json.domain }}\nTitle: {{$('Parse Draft & Tokens').item.json.draft_title }}\nMeta: {{ $('Parse Draft & Tokens').item.json.draft_meta_description }}\n\nPreview:\n{{$('Parse Draft & Tokens').item.json.preview }}...",
+        "text": "=Draft v{{ $('Parse Draft & Tokens').item.json.draft_version }} Ready ({{ $('Parse Draft & Tokens').item.json.language.toUpperCase() }})\nSite: {{ $('Parse Draft & Tokens').item.json.domain }}\nTitle: {{ $('Parse Draft & Tokens').item.json.draft_title }}\nMeta: {{ $('Parse Draft & Tokens').item.json.draft_meta_description }}\n\n{{ $('Parse Draft & Tokens').item.json.review_text }}",
         "replyMarkup": "inlineKeyboard",
         "inlineKeyboard": {
           "rows": [
@@ -137,13 +180,13 @@
                   {
                     "text": "✅ Approve & Publish",
                     "additionalFields": {
-                      "callback_data": "=approve:{{ $('Parse Draft & Tokens').item.json.calendar_id }}:v{{$('Parse Draft & Tokens').item.json.draft_version }}"
+                      "callback_data": "=approve:{{ $('Parse Draft & Tokens').item.json.calendar_id }}:v{{ $('Parse Draft & Tokens').item.json.draft_version }}"
                     }
                   },
                   {
                     "text": "❌ Reject",
                     "additionalFields": {
-                      "callback_data": "=reject:{{ $('Parse Draft & Tokens').item.json.calendar_id }}:v{{$('Parse Draft & Tokens').item.json.draft_version }}"
+                      "callback_data": "=reject:{{ $('Parse Draft & Tokens').item.json.calendar_id }}:v{{ $('Parse Draft & Tokens').item.json.draft_version }}"
                     }
                   }
                 ]
@@ -156,11 +199,31 @@
       "name": "Send Telegram Approval",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [1740, 300],
+      "position": [2380, 200],
       "credentials": {
         "telegramApi": {
           "id": "<TELEGRAM_CREDENTIAL_ID>",
           "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE content_calendar SET status = 'queued', updated_at = NOW() WHERE calendar_id = $1::uuid;",
+        "options": {
+          "queryReplacement": "={{ [$json.calendar_id] }}"
+        }
+      },
+      "id": "w06_reset",
+      "name": "Reset Stuck Item to Queued",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2160, 420],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
         }
       }
     }
@@ -168,11 +231,26 @@
   "connections": {
     "Queue Batch Poller (Every 30m)": { "main": [[{ "node": "Dequeue Throttled Calendar Batch", "type": "main", "index": 0 }]] },
     "Dequeue Throttled Calendar Batch": { "main": [[{ "node": "Only Claimed Items", "type": "main", "index": 0 }]] },
-    "Only Claimed Items": { "main": [[{ "node": "Load Skills & Context", "type": "main", "index": 0 }]] },
-    "Load Skills & Context": { "main": [[{ "node": "Draft via OpenRouter", "type": "main", "index": 0 }]] },
+    "Only Claimed Items": { "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]] },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [{ "node": "Load Skills & Context", "type": "main", "index": 0 }]
+      ]
+    },
+    "Load Skills & Context": { "main": [[{ "node": "Build OpenRouter Request", "type": "main", "index": 0 }]] },
+    "Build OpenRouter Request": { "main": [[{ "node": "Draft via OpenRouter", "type": "main", "index": 0 }]] },
     "Draft via OpenRouter": { "main": [[{ "node": "Parse Draft & Tokens", "type": "main", "index": 0 }]] },
-    "Parse Draft & Tokens": { "main": [[{ "node": "Save Draft & Log Tokens", "type": "main", "index": 0 }]] },
-    "Save Draft & Log Tokens": { "main": [[{ "node": "Send Telegram Approval", "type": "main", "index": 0 }]] }
+    "Parse Draft & Tokens": { "main": [[{ "node": "Draft Valid?", "type": "main", "index": 0 }]] },
+    "Draft Valid?": {
+      "main": [
+        [{ "node": "Save Draft & Log Tokens", "type": "main", "index": 0 }],
+        [{ "node": "Reset Stuck Item to Queued", "type": "main", "index": 0 }]
+      ]
+    },
+    "Save Draft & Log Tokens": { "main": [[{ "node": "Send Telegram Approval", "type": "main", "index": 0 }]] },
+    "Send Telegram Approval": { "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]] },
+    "Reset Stuck Item to Queued": { "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]] }
   },
   "active": false,
   "settings": { "executionOrder": "v1" }

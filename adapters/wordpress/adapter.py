@@ -124,6 +124,16 @@ class WordPressAdapter(Adapter):
             "content": draft["body_html"],
             "status": "publish",
         }
+        if draft.get("meta_description"):
+            payload["excerpt"] = draft["meta_description"]
+        meta: dict[str, str] = {}
+        if draft.get("meta_title"):
+            meta["_yoast_wpseo_title"] = draft["meta_title"]
+        if draft.get("meta_description"):
+            meta["_yoast_wpseo_metadesc"] = draft["meta_description"]
+        if meta:
+            payload["meta"] = meta
+
         existing_ext_id = draft.get("existing_external_id")
         with httpx.Client(**self._client_args) as client:
             if existing_ext_id:

@@ -67,16 +67,38 @@ def save_items(site_id: str, prefix: str, items: list[ContentItem]) -> dict[str,
                 f"ON CONFLICT (site_id, url) DO UPDATE SET {updates}, last_synced_at = NOW()", rows)
     return {"synced": len(rows), "removed": removed}
 
-def load_calendar_item(calendar_id: str) -> dict[str, Any] | None:
+
+def claim_for_publish(calendar_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Atomically moves an awaiting_approval item to publishing. Returns (item, error_reason)."""
     with transaction() as cur:
         cur.execute(
             "SELECT calendar_id, site_id, target_slug, draft_title, draft_meta_title, "
             "draft_meta_description, draft_body_html, published_external_id, status "
-            "FROM content_calendar WHERE calendar_id = %s",
+            "FROM content_calendar WHERE calendar_id = %s FOR UPDATE",
             (calendar_id,),
         )
         row = cur.fetchone()
-    return dict(row) if row else None
+        if row is None:
+            return None, "not_found"
+        if row["status"] != "awaiting_approval":
+            return None, f"status_invalid:{row['status']}"
+        if not row["draft_title"] or not row["draft_body_html"]:
+            return None, "missing_draft"
+        cur.execute(
+            "UPDATE content_calendar SET status = 'publishing', updated_at = NOW() "
+            "WHERE calendar_id = %s",
+            (calendar_id,),
+        )
+        return dict(row), None
+
+
+def revert_publish_claim(calendar_id: str) -> None:
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE content_calendar SET status = 'awaiting_approval', updated_at = NOW() "
+            "WHERE calendar_id = %s AND status = 'publishing'",
+            (calendar_id,),
+        )
 
 
 def save_snapshot(site_id: str, calendar_id: str, snap: dict[str, Any]) -> str:
@@ -104,19 +126,30 @@ def mark_published(calendar_id: str, external_id: str, published_url: str) -> No
         )
 
 
-def load_snapshot(snapshot_id: str) -> dict[str, Any] | None:
-    with transaction() as cur:
-        cur.execute("SELECT * FROM pre_edit_snapshot WHERE snapshot_id = %s", (snapshot_id,))
-        row = cur.fetchone()
-    return dict(row) if row else None
-
-
-def mark_rolled_back(calendar_id: str | None) -> None:
-    if not calendar_id:
-        return
+def claim_snapshot_for_rollback(snapshot_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Locks and verifies a snapshot has not already been rolled back."""
     with transaction() as cur:
         cur.execute(
-            "UPDATE content_calendar SET status = 'awaiting_approval', updated_at = NOW() "
-            "WHERE calendar_id = %s",
-            (calendar_id,),
+            "SELECT * FROM pre_edit_snapshot WHERE snapshot_id = %s FOR UPDATE",
+            (snapshot_id,),
         )
+        row = cur.fetchone()
+        if row is None:
+            return None, "not_found"
+        if row.get("rolled_back_at") is not None:
+            return None, "already_rolled_back"
+        return dict(row), None
+
+
+def mark_rolled_back(snapshot_id: str, calendar_id: str | None) -> None:
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE pre_edit_snapshot SET rolled_back_at = NOW() WHERE snapshot_id = %s",
+            (snapshot_id,),
+        )
+        if calendar_id:
+            cur.execute(
+                "UPDATE content_calendar SET status = 'rolled_back', updated_at = NOW() "
+                "WHERE calendar_id = %s",
+                (calendar_id,),
+            )

@@ -1,0 +1,5 @@
+ALTER TABLE content_calendar
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE pre_edit_snapshot
+  ADD COLUMN IF NOT EXISTS rolled_back_at TIMESTAMPTZ;

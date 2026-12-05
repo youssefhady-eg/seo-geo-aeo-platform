@@ -1,9 +1,15 @@
 import httpx
 import pytest
+from fastapi.testclient import TestClient
+
 from adapters.base import PlatformError
 from adapters.wordpress.adapter import WordPressAdapter
+from worker import app as worker_app
 
 CREDS = {"app_user": "u", "app_password": "p"}
+TOKEN = "t" * 32
+CAL_ID = "22222222-2222-2222-2222-222222222222"
+SNAP_ID = "33333333-3333-3333-3333-333333333333"
 
 
 def wp(handler):
@@ -55,3 +61,20 @@ def test_snapshot_and_undo_restores_prior_content():
     assert snap["prior_title"] == "Old Title"
     adapter.undo(snap)
     assert "Old Title" in saved["body"]
+
+
+@pytest.mark.parametrize("bad_status", ["rejected", "published", "rolled_back", "drafting"])
+def test_publish_rejects_non_awaiting_approval_statuses(monkeypatch, bad_status):
+    monkeypatch.setenv("WORKER_TOKEN", TOKEN)
+    monkeypatch.setattr(worker_app.store, "claim_for_publish", lambda _: (None, f"status_invalid:{bad_status}"))
+    client = TestClient(worker_app.app)
+    resp = client.post("/publish", json={"calendar_id": CAL_ID}, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert resp.status_code == 409
+
+
+def test_rollback_rejects_second_undo(monkeypatch):
+    monkeypatch.setenv("WORKER_TOKEN", TOKEN)
+    monkeypatch.setattr(worker_app.store, "claim_snapshot_for_rollback", lambda _: (None, "already_rolled_back"))
+    client = TestClient(worker_app.app)
+    resp = client.post("/rollback", json={"snapshot_id": SNAP_ID}, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert resp.status_code == 409

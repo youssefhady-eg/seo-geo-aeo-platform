@@ -65,14 +65,15 @@ class RollbackRequest(BaseModel):
 @app.post("/publish", dependencies=[Depends(require_token)])
 def publish(req: PublishRequest) -> dict:
     calendar_id = str(req.calendar_id)
-    item = store.load_calendar_item(calendar_id)
-    if item is None:
+    item, err = store.claim_for_publish(calendar_id)
+    if err == "not_found":
         raise HTTPException(404, "Calendar item not found")
-    if not item.get("draft_title") or not item.get("draft_body_html"):
-        raise HTTPException(409, "Calendar item has no draft content to publish")
+    if err:
+        raise HTTPException(409, f"Cannot publish item ({err})")
     site_id = str(item["site_id"])
     site = store.load_site(site_id)
     if site is None or not site["credentials"]:
+        store.revert_publish_claim(calendar_id)
         raise HTTPException(409, "Site inactive or missing credentials")
     try:
         adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"])
@@ -81,11 +82,15 @@ def publish(req: PublishRequest) -> dict:
             "title": item["draft_title"],
             "slug": item["target_slug"],
             "body_html": item["draft_body_html"],
+            "meta_title": item.get("draft_meta_title"),
+            "meta_description": item.get("draft_meta_description"),
             "existing_external_id": item.get("published_external_id"),
         })
     except NotSupported as exc:
+        store.revert_publish_claim(calendar_id)
         raise HTTPException(501, str(exc)) from exc
     except PlatformError as exc:
+        store.revert_publish_claim(calendar_id)
         log.warning("publish failed for %s: %s", calendar_id, exc)
         raise HTTPException(502, str(exc)) from exc
 
@@ -109,9 +114,11 @@ def publish(req: PublishRequest) -> dict:
 @app.post("/rollback", dependencies=[Depends(require_token)])
 def rollback(req: RollbackRequest) -> dict:
     snapshot_id = str(req.snapshot_id)
-    snap = store.load_snapshot(snapshot_id)
-    if snap is None:
+    snap, err = store.claim_snapshot_for_rollback(snapshot_id)
+    if err == "not_found":
         raise HTTPException(404, "Snapshot not found")
+    if err:
+        raise HTTPException(409, f"Cannot roll back snapshot ({err})")
     site = store.load_site(str(snap["site_id"]))
     if site is None or not site["credentials"]:
         raise HTTPException(409, "Site inactive or missing credentials")
@@ -123,7 +130,7 @@ def rollback(req: RollbackRequest) -> dict:
     except PlatformError as exc:
         log.warning("rollback failed for %s: %s", snapshot_id, exc)
         raise HTTPException(502, str(exc)) from exc
-    store.mark_rolled_back(str(snap["calendar_id"]) if snap.get("calendar_id") else None)
+    store.mark_rolled_back(snapshot_id, str(snap["calendar_id"]) if snap.get("calendar_id") else None)
     return {"status": "rolled_back", "snapshot_id": snapshot_id}
 
 class AuditRequest(BaseModel):
