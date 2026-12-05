@@ -13,12 +13,12 @@ Production deployment guide for the self-hosted **SEO, GEO & AEO Automation Plat
 
 | Component | Status | Notes |
 | --- | --- | --- |
-| **Site Provisioning (`WF 01`)** | Ready | Header-authenticated webhook, parameterized SQL, encrypted `site_credentials` vault |
-| **WordPress Sync (`WF 02` + Worker)** | Ready | Full pagination, Yoast meta extraction, EN/AR language detection |
-| **Weekly CWV + AEO/GEO Audit (`WF 03` + Worker)** | Ready | PageSpeed Insights v5 + deterministic AEO/GEO audit saved to `weekly_audit_reports` + Telegram summary |
-| **EN/AR Blog Drafting (`WF 06`)** | Ready | OpenRouter (`openrouter/free`), injects `agent_skills` + `store_glossary` + internal links, logs token usage |
-| **Telegram Approvals & Undo (`WF 09` + Worker)** | Ready | RBAC-checked Approve / Reject / Undo callbacks with pre-edit snapshots |
-| **Global Error Handler (`WF 99`)** | Ready | Sends workflow failure alerts to admin Telegram chat |
+| **Site Provisioning (`WF 01`)** | Implemented (Verify on Staging VPS) | Header-authenticated webhook, parameterized SQL, encrypted `site_credentials` vault |
+| **WordPress Sync (`WF 02` + Worker)** | Implemented (Verify on Staging VPS) | Full pagination, Yoast meta extraction, EN/AR language detection |
+| **Weekly CWV + AEO/GEO Audit (`WF 03` + Worker)** | Implemented (Verify on Staging VPS) | PageSpeed Insights v5 + deterministic AEO/GEO audit saved to `weekly_audit_reports` + Telegram summary |
+| **EN/AR Blog Drafting (`WF 06`)** | Implemented (Verify on Staging VPS) | OpenRouter (`openrouter/free`), injects `agent_skills` + `store_glossary` + internal links, logs token usage |
+| **Telegram Approvals & Undo (`WF 09` + Worker)** | Implemented (Verify on Staging VPS) | RBAC-checked Approve / Reject / Undo callbacks with pre-edit snapshots |
+| **Global Error Handler (`WF 99`)** | Implemented (Verify on Staging VPS) | Sends workflow failure alerts to admin Telegram chat |
 | **Daily Alerts (`WF 04`) & Monthly Report (`WF 05`)** | Scaffold | Planned for Phase 2 |
 
 ---
@@ -100,6 +100,7 @@ set -a; source infra/.env; set +a
 # Apply Phase-1 migrations
 docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/001_draft_publish_undo.sql
 docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/002_weekly_audit_reports.sql
+docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/003_state_machine_and_timestamps.sql
 
 # Grant seo_app access to newly created tables
 docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
