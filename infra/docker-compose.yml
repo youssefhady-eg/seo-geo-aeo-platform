@@ -1,6 +1,4 @@
-version: "3.9"
-
-services:
+﻿services:
   postgres:
     image: postgres:16-alpine
     container_name: seo_postgres
@@ -10,12 +8,17 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD}
-      VAULT_KEY: ${VAULT_KEY:?set VAULT_KEY}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ../db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
       - ../db/seed_alert_profiles.sql:/docker-entrypoint-initdb.d/02_seed_alert_profiles.sql:ro
       - ../db/init_app_role.sh:/docker-entrypoint-initdb.d/03_app_role.sh:ro
+      - ../db/migrations/001_draft_publish_undo.sql:/docker-entrypoint-initdb.d/04_mig_001.sql:ro
+      - ../db/migrations/002_weekly_audit_reports.sql:/docker-entrypoint-initdb.d/05_mig_002.sql:ro
+      - ../db/migrations/003_state_machine_and_timestamps.sql:/docker-entrypoint-initdb.d/06_mig_003.sql:ro
+      - ../db/migrations/004_status_check_and_approval_audit.sql:/docker-entrypoint-initdb.d/07_mig_004.sql:ro
+      - ../db/migrations/005_isolate_vault_role.sql:/docker-entrypoint-initdb.d/08_mig_005.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
@@ -76,8 +79,9 @@ services:
     environment:
       PGHOST: postgres
       PGDATABASE: ${POSTGRES_DB}
-      PGUSER: seo_app
-      PGPASSWORD: ${APP_DB_PASSWORD}
+      PGUSER: seo_worker
+      PGPASSWORD: ${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD}
+      VAULT_KEY: ${VAULT_KEY:?set VAULT_KEY}
       WORKER_TOKEN: ${WORKER_TOKEN:?set WORKER_TOKEN}
     deploy:
       resources:
@@ -86,8 +90,24 @@ services:
     networks:
       - seo_net
 
+  extractor:
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    container_name: seo_extractor
+    restart: unless-stopped
+    environment:
+      WORKER_TOKEN: ${WORKER_TOKEN:?set WORKER_TOKEN}
+    command: ["uvicorn", "adapters.shared.extractor_client:app", "--host", "0.0.0.0", "--port", "8000"]
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks:
+      - seo_net
+
   searxng:
-    image: searxng/searxng:latest
+    image: searxng/searxng:2026.12.4-e734a72f5
     container_name: seo_searxng
     restart: unless-stopped
     environment:
@@ -105,6 +125,7 @@ services:
   freecrawl:
     image: ghcr.io/freecrawl/freecrawl:latest
     container_name: seo_freecrawl
+    profiles: ["crawl"]
     restart: unless-stopped
     shm_size: "1gb"
     environment:
@@ -117,25 +138,8 @@ services:
     networks:
       - seo_net
 
-  extractor:
-    image: python:3.12-slim
-    container_name: seo_extractor
-    restart: unless-stopped
-    working_dir: /app
-    command: >
-      sh -c "pip install --no-cache-dir fastapi uvicorn trafilatura httpx beautifulsoup4 pillow &&
-             uvicorn adapters.shared.extractor_client:app --host 0.0.0.0 --port 8000"
-    volumes:
-      - ../adapters:/app/adapters:ro
-    deploy:
-      resources:
-        limits:
-          memory: 1G
-    networks:
-      - seo_net
-
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.8-alpine
     container_name: seo_caddy
     restart: unless-stopped
     ports:
@@ -143,11 +147,10 @@ services:
       - "443:443"
     environment:
       DOMAIN_N8N: ${DOMAIN_N8N}
-      DOMAIN_PREVIEW: ${DOMAIN_PREVIEW}
+      N8N_ALLOWED_IPS: ${N8N_ALLOWED_IPS:-127.0.0.1/32}
       ACME_EMAIL: ${ACME_EMAIL}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ../docs:/srv/docs:ro
       - caddy_data:/data
       - caddy_config:/config
     deploy:

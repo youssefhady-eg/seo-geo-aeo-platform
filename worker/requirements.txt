@@ -1,7 +1,7 @@
-﻿fastapi
-uvicorn
-httpx
-pydantic
-psycopg2-binary
-trafilatura
-nh3
+﻿fastapi==0.165.2
+uvicorn==0.49.0
+httpx==0.29.0
+pydantic==2.14.4
+psycopg2-binary==2.9.13
+trafilatura==2.4.0
+nh3>=0.2.21,<1.0
