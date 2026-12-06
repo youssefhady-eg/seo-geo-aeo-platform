@@ -157,7 +157,8 @@ def _fetch_once(url, ua, limit):
             if r.headers.get("Content-Encoding") == "gzip" or body[:2] == b"\x1f\x8b":
                 try:
                     # decompressobj tolerates a body cut off at the read limit; gzip.decompress doesn't.
-                    body = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(body)
+                    # max_length bounds the OUTPUT: 'limit' compressed bytes can otherwise expand ~1000x.
+                    body = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(body, limit)
                 except Exception:
                     pass
             return r.status, dict(r.headers), body.decode("utf-8", "replace"), r.geturl()

@@ -27,8 +27,8 @@ Zero paid SEO SaaS dependencies (no Ahrefs, SEMrush, DataForSEO, or Majestic API
         ├──────────────────┬──────────────────┬──────────────────┐
         ▼                  ▼                  ▼                  ▼
 ┌───────────────┐  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐
-│    SearXNG    │  │   FreeCrawl   │  │   Extractor   │  │   PSI v5 /    │
-│ (SERP / GEO)  │  │ (Site Crawl)  │  │ & WebP Media  │  │ GSC / GA4     │
+│    SearXNG    │  │    Crawler    │  │   Extractor   │  │   PSI v5 /    │
+│ (SERP / GEO)  │  │ extractor)    │  │ & WebP Media  │  │ GSC / GA4     │
 └───────────────┘  └───────────────┘  └───────────────┘  └───────────────┘
         │
         ├─────────────────────────────────────┐
@@ -49,7 +49,7 @@ Zero paid SEO SaaS dependencies (no Ahrefs, SEMrush, DataForSEO, or Majestic API
 | **Orchestration** | `n8n` | Executes workflows `01` through `10` plus `99_global_error_handler.json` |
 | **Database & State** | `PostgreSQL` | Multi-tenant site registry, encrypted `site_credentials`, snapshots, audit logs, and `agent_skills` |
 | **SERP & AI Citation Discovery** | `SearXNG` | Self-hosted meta-search for keyword clustering, SERP checks, and GEO citation probing |
-| **Crawling & Extraction** | `FreeCrawl` + Python Extractor | Full-site technical crawl, structured HTML extraction, and WebP media optimization |
+| **Crawling & Extraction** | Python Extractor (`/extract`, `/crawl`, `/suggest`) | Guarded page extraction, small robots-aware crawls (max 30 pages), keyword autocomplete, and WebP media optimization |
 | **Performance & Indexing** | `PageSpeed Insights v5` + `GSC` | Core Web Vitals (CWV) telemetry and Google Search Console URL inspection |
 | **Human-in-the-Loop & Ops** | `Telegram` + `Google Docs` | Draft review, inline publish/reject approvals, daily alerts, and RBAC-scoped Site Brain chat |
 | **Edge & Backups** | `Caddy` + `backup-offserver.sh` | Automatic HTTPS reverse proxy and scheduled off-server PostgreSQL backups |
@@ -63,7 +63,7 @@ seo-geo-aeo-platform/
 ├── docs/
 │   └── SEO_Automation_Master_Spec_v2_3.html   # Master technical & operational specification
 ├── infra/
-│   ├── docker-compose.yml                     # Full production stack (n8n, Postgres, SearXNG, FreeCrawl, Caddy)
+│   ├── docker-compose.yml                     # Full production stack (n8n, Postgres, SearXNG, worker, extractor, Caddy)
 │   ├── Caddyfile                              # Reverse proxy & TLS routing rules
 │   ├── .env.example                           # Environment variable template
 │   └── backups/
@@ -102,7 +102,7 @@ seo-geo-aeo-platform/
 │   ├── wordpress/                             # adapter.py (sync, snapshot, publish, undo)
 │   ├── salla/                                 # sync.py, publish.py
 │   ├── zid/                                   # sync.py, publish.py
-│   └── custom/                                # sync_freecrawl.py, package_fallback.py (copy-ready output)
+│   └── custom/                                # sync_freecrawl.py (needs your own FreeCrawl-compatible service), package_fallback.py
 └── scripts/
     ├── sync_skills_to_pg.py                   # Syncs Markdown skills to PostgreSQL with paid-tool guardrails
     └── offboard_site.py                       # Clean tenant offboarding & credential/data purge
@@ -122,7 +122,7 @@ seo-geo-aeo-platform/
 | **WordPress / WooCommerce** | REST API (`wordpress/adapter.py`) | REST API (`wordpress/adapter.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Salla** | Merchant API (`salla/sync.py`) | Merchant API (`salla/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Zid** | Merchant API (`zid/sync.py`) | Merchant API (`zid/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
-| **Custom / Read-Only** | FreeCrawl (`custom/sync_freecrawl.py`) | Copy-ready package (`custom/package_fallback.py`) | N/A (manual operator apply) |
+| **Custom / Read-Only** | External FreeCrawl-compatible service (`custom/sync_freecrawl.py`; not in docker-compose) | Copy-ready package (`custom/package_fallback.py`) | N/A (manual operator apply) |
 
 ---
 
@@ -180,3 +180,13 @@ python3 scripts/sync_skills_to_pg.py
 * **Update Skills:** Edit or add `.md` files in `skills/` and re-run `python3 scripts/sync_skills_to_pg.py`.
 * **Offboard a Tenant:** Run `python3 scripts/offboard_site.py --site-id <uuid>` to revoke credentials and clean tenant records safely.
 * **Off-Server Backups:** Schedule `infra/backups/backup-offserver.sh` via cron on the host to ship encrypted PostgreSQL dumps off-box.
+
+## Internal API Endpoints Not Yet Used By Any Workflow
+
+These exist and are tested, but no n8n workflow calls them yet. Wire them up deliberately:
+
+| Endpoint | Service | Notes |
+|---|---|---|
+| `POST /audit/openaeo` | worker | Runs the OpenAEO site check in a sandboxed subprocess (no secrets in its environment, 60 s limit). Accepts **any** public domain, not only registered sites: restrict it before exposing it to untrusted input. |
+| `POST /crawl` | extractor | Breadth-first crawl, max 30 pages / depth 2, honours each host's robots.txt, stops after 90 s and sets `timed_out`. |
+| `POST /suggest` | extractor | Google/Bing autocomplete. Unofficial endpoints: they can rate-limit or change without notice. |

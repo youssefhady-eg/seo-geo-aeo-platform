@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import html
+import ipaddress
+import os
 import re
 from typing import Any
 
@@ -13,6 +15,26 @@ PER_PAGE = 100
 MAX_PAGES = 200
 ARABIC = re.compile(r"[؀-ۿ]")
 LATIN = re.compile(r"[A-Za-z]")
+# Same shape workflow 01 enforces at provisioning: a bare DNS hostname, nothing else.
+_HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+
+def _base_url(domain: str) -> str:
+    """The adapter holds CMS credentials and runs inside the worker, so it only talks https to a
+    real hostname. A stored domain that is a URL, an IP literal or a name with a port would send
+    Basic-auth credentials in clear text or aim the worker at an internal service.
+    Local development can opt out with ALLOW_INSECURE_CMS_URLS=1."""
+    if os.environ.get("ALLOW_INSECURE_CMS_URLS") == "1":
+        return domain if domain.startswith(("http://", "https://")) else f"https://{domain}"
+    host = domain.strip().lower()
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        raise PlatformError("WordPress domain must be a hostname, not an IP address")
+    except ValueError:
+        pass
+    if not _HOSTNAME.match(host) or len(host) > 253:
+        raise PlatformError("WordPress domain must be a plain hostname such as shop.example.com")
+    return f"https://{host}"
 
 
 def detect_language(text: str) -> str:
@@ -44,7 +66,7 @@ class WordPressAdapter(Adapter):
         if not user or not password:
             raise PlatformError("WordPress credentials need app_user and app_password")
         self._client_args: dict[str, Any] = {
-            "base_url": domain if domain.startswith(("http://", "https://")) else f"https://{domain}", "auth": (user, password), "timeout": 25.0,
+            "base_url": _base_url(domain), "auth": (user, password), "timeout": 25.0,
             "follow_redirects": False, "transport": transport,
         }
 

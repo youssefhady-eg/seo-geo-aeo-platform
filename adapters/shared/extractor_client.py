@@ -99,21 +99,32 @@ def _fetch_public_html(
             # Connect to the vetted IP; keep the original Host header and TLS server name so
             # virtual hosting and certificate checks still work.
             default_port = 443 if parsed.scheme == "https" else 80
-            resp = client.get(
+            # Stream the body and stop as soon as the DECODED size passes the cap. Reading it all first
+            # (resp.content) let a ~1 MB gzip response expand to over 1 GB before the size check ran.
+            with client.stream(
+                "GET",
                 httpx.URL(current).copy_with(host=ip),
                 headers={"Host": host if port == default_port else f"{host}:{port}"},
                 extensions={"sni_hostname": host},
-            )
-            if resp.status_code in (301, 302, 303, 307, 308):
-                loc = resp.headers.get("location")
-                if not loc:
-                    raise ValueError(f"Redirect HTTP {resp.status_code} without Location")
-                current = urljoin(current, loc)
-                continue
-            resp.raise_for_status()
-            if len(resp.content) > MAX_BYTES:
-                raise ValueError("Response exceeds 5 MB limit")
-            return current, resp.text
+            ) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        raise ValueError(f"Redirect HTTP {resp.status_code} without Location")
+                    current = urljoin(current, loc)
+                    continue
+                resp.raise_for_status()
+                declared = resp.headers.get("content-length")
+                if declared and declared.isdigit() and int(declared) > MAX_BYTES and "content-encoding" not in resp.headers:
+                    raise ValueError("Response exceeds 5 MB limit")
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_bytes():
+                    total += len(chunk)
+                    if total > MAX_BYTES:
+                        raise ValueError("Response exceeds 5 MB limit")
+                    chunks.append(chunk)
+                return current, b"".join(chunks).decode(resp.encoding or "utf-8", errors="replace")
         raise ValueError("Too many redirects")
     finally:
         if own:
@@ -157,7 +168,7 @@ def extract_endpoint(req: ExtractRequest) -> ExtractResponse:
         raise HTTPException(422, str(exc)) from exc
 
 
-# --- Open-Source Crawlee (/crawl) & Free Autocomplete (/suggest) ---
+# --- Guarded crawler (/crawl; Crawlee is NOT used) & free autocomplete (/suggest) ---
 from pydantic import Field
 
 
@@ -184,6 +195,7 @@ class CrawlResponse(BaseModel):
     pages_crawled: int
     pages: list[CrawledPage]
     skipped: int = 0   # pages not fetched: blocked by robots.txt, non-public address, or fetch error
+    timed_out: bool = False   # the crawl hit its time budget and returned what it had
 
 
 class SuggestRequest(BaseModel):
@@ -209,6 +221,7 @@ def crawl_site_clean(
     same_domain_only: bool = True,
     transport: httpx.BaseTransport | None = None,
     delay: float = 0.2,
+    max_seconds: float = 90.0,
 ) -> CrawlResponse:
     """Small breadth-first crawl built on the same guarded fetch as /extract.
 
@@ -219,13 +232,24 @@ def crawl_site_clean(
     from bs4 import BeautifulSoup
 
     seed_host, _, _ = _resolve_public(url)
-    parsed_seed = urlparse(url)
-    robots = RobotFileParser()
-    try:
-        _, robots_txt = _fetch_public_html(f"{parsed_seed.scheme}://{parsed_seed.netloc}/robots.txt", transport)
-        robots.parse(robots_txt.splitlines())
-    except Exception:
-        robots.parse([])   # no readable robots.txt: nothing is disallowed
+    robots_by_host: dict[str, RobotFileParser] = {}
+
+    def allowed(target: str) -> bool:
+        """robots.txt is per host: a page on another host must be checked against that host's file."""
+        pu = urlparse(target)
+        origin = f"{pu.scheme}://{pu.netloc}"
+        if origin not in robots_by_host:
+            parser = RobotFileParser()
+            try:
+                _, robots_txt = _fetch_public_html(f"{origin}/robots.txt", transport)
+                parser.parse(robots_txt.splitlines())
+            except Exception:
+                parser.parse([])   # no readable robots.txt: nothing is disallowed
+            robots_by_host[origin] = parser
+        return robots_by_host[origin].can_fetch(USER_AGENT, target)
+
+    started = time.monotonic()
+    timed_out = False
 
     def key(u: str) -> str:
         return u.split("#")[0].rstrip("/")
@@ -236,8 +260,11 @@ def crawl_site_clean(
     skipped = 0
     with httpx.Client(timeout=20.0, follow_redirects=False, headers={"User-Agent": USER_AGENT}, transport=transport) as client:
         while queue and len(pages) < max_pages:
+            if time.monotonic() - started >= max_seconds:
+                timed_out = True   # worst case is pages x redirects x 20 s; bound the total instead
+                break
             cur, depth = queue.popleft()
-            if not robots.can_fetch(USER_AGENT, cur):
+            if not allowed(cur):
                 skipped += 1
                 continue
             try:
@@ -272,7 +299,7 @@ def crawl_site_clean(
             ))
             if delay and queue:
                 time.sleep(delay)
-    return CrawlResponse(seed_url=url, pages_crawled=len(pages), pages=pages, skipped=skipped)
+    return CrawlResponse(seed_url=url, pages_crawled=len(pages), pages=pages, skipped=skipped, timed_out=timed_out)
 
 
 def fetch_suggestions(
