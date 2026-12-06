@@ -68,26 +68,56 @@ def save_items(site_id: str, prefix: str, items: list[ContentItem]) -> dict[str,
     return {"synced": len(rows), "removed": removed}
 
 
-def claim_for_publish(calendar_id: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Atomically moves an awaiting_approval item to publishing. Returns (item, error_reason)."""
+APPROVER_ROLES = ["owner", "admin", "editor"]
+
+_AUTHORIZE_SQL = (
+    "SELECT u.user_id FROM users u "
+    "JOIN user_site_access usa ON usa.user_id = u.user_id "
+    "JOIN sites s ON s.site_id = usa.site_id AND s.tenant_id = u.tenant_id "
+    "WHERE u.telegram_user_id = %s AND u.is_active AND u.role = ANY(%s) "
+    "AND usa.can_approve AND usa.site_id = %s AND s.is_active"
+)
+
+
+def _authorized_user(cur: Any, telegram_user_id: int, site_id: Any) -> str | None:
+    """Returns the user_id if this Telegram user may approve/undo for this exact site."""
+    cur.execute(_AUTHORIZE_SQL, (telegram_user_id, APPROVER_ROLES, str(site_id)))
+    row = cur.fetchone()
+    return str(row["user_id"]) if row else None
+
+
+def claim_for_publish(
+    calendar_id: str, telegram_user_id: int, draft_version: int
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Atomically authorizes the approver and moves awaiting_approval -> publishing.
+
+    Error reasons: not_found, status_invalid:<status>, stale_draft, forbidden, missing_draft.
+    The draft_version must match the version the approver saw in Telegram, so a redraft
+    after the button was shown cannot be published under the old approval.
+    """
     with transaction() as cur:
         cur.execute(
             "SELECT calendar_id, site_id, target_slug, draft_title, draft_meta_title, "
-            "draft_meta_description, draft_body_html, published_external_id, status "
+            "draft_meta_description, draft_body_html, published_external_id, status, draft_version "
             "FROM content_calendar WHERE calendar_id = %s FOR UPDATE",
             (calendar_id,),
         )
         row = cur.fetchone()
         if row is None:
             return None, "not_found"
+        user_id = _authorized_user(cur, telegram_user_id, row["site_id"])
+        if user_id is None:
+            return None, "forbidden"
         if row["status"] != "awaiting_approval":
             return None, f"status_invalid:{row['status']}"
+        if row["draft_version"] != draft_version:
+            return None, "stale_draft"
         if not row["draft_title"] or not row["draft_body_html"]:
             return None, "missing_draft"
         cur.execute(
-            "UPDATE content_calendar SET status = 'publishing', updated_at = NOW() "
-            "WHERE calendar_id = %s",
-            (calendar_id,),
+            "UPDATE content_calendar SET status = 'publishing', approved_by_user_id = %s, "
+            "approved_at = NOW(), updated_at = NOW() WHERE calendar_id = %s",
+            (user_id, calendar_id),
         )
         return dict(row), None
 
@@ -95,10 +125,36 @@ def claim_for_publish(calendar_id: str) -> tuple[dict[str, Any] | None, str | No
 def revert_publish_claim(calendar_id: str) -> None:
     with transaction() as cur:
         cur.execute(
-            "UPDATE content_calendar SET status = 'awaiting_approval', updated_at = NOW() "
+            "UPDATE content_calendar SET status = 'awaiting_approval', approved_by_user_id = NULL, "
+            "approved_at = NULL, updated_at = NOW() WHERE calendar_id = %s AND status = 'publishing'",
+            (calendar_id,),
+        )
+
+
+def mark_needs_review(calendar_id: str) -> None:
+    """The post may be live but our state is unknown. A human must check before anything retries."""
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE content_calendar SET status = 'needs_review', updated_at = NOW() "
             "WHERE calendar_id = %s AND status = 'publishing'",
             (calendar_id,),
         )
+
+
+def reconcile_stale(publishing_minutes: int = 15, drafting_minutes: int = 30) -> dict[str, list[str]]:
+    """Flags items stuck in publishing (never auto-retried) and requeues items stuck in drafting."""
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE content_calendar SET status = 'needs_review', updated_at = NOW() "
+            "WHERE status = 'publishing' AND updated_at < NOW() - make_interval(mins => %s) "
+            "RETURNING calendar_id", (publishing_minutes,))
+        flagged = [str(r["calendar_id"]) for r in cur.fetchall()]
+        cur.execute(
+            "UPDATE content_calendar SET status = 'queued', updated_at = NOW() "
+            "WHERE status = 'drafting' AND updated_at < NOW() - make_interval(mins => %s) "
+            "RETURNING calendar_id", (drafting_minutes,))
+        requeued = [str(r["calendar_id"]) for r in cur.fetchall()]
+    return {"needs_review": flagged, "requeued": requeued}
 
 
 def save_snapshot(site_id: str, calendar_id: str, snap: dict[str, Any]) -> str:
@@ -126,30 +182,35 @@ def mark_published(calendar_id: str, external_id: str, published_url: str) -> No
         )
 
 
-def claim_snapshot_for_rollback(snapshot_id: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Locks and verifies a snapshot has not already been rolled back."""
+def claim_snapshot_for_rollback(
+    snapshot_id: str, telegram_user_id: int
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Authorizes the user and persistently claims the snapshot (rolled_back_at) in one transaction,
+    so two concurrent undo clicks cannot both proceed. Release with release_rollback_claim on failure."""
     with transaction() as cur:
-        cur.execute(
-            "SELECT * FROM pre_edit_snapshot WHERE snapshot_id = %s FOR UPDATE",
-            (snapshot_id,),
-        )
+        cur.execute("SELECT * FROM pre_edit_snapshot WHERE snapshot_id = %s FOR UPDATE", (snapshot_id,))
         row = cur.fetchone()
         if row is None:
             return None, "not_found"
-        if row.get("rolled_back_at") is not None:
+        if _authorized_user(cur, telegram_user_id, row["site_id"]) is None:
+            return None, "forbidden"
+        if row["rolled_back_at"] is not None:
             return None, "already_rolled_back"
+        cur.execute("UPDATE pre_edit_snapshot SET rolled_back_at = NOW() WHERE snapshot_id = %s", (snapshot_id,))
         return dict(row), None
 
 
-def mark_rolled_back(snapshot_id: str, calendar_id: str | None) -> None:
+def release_rollback_claim(snapshot_id: str) -> None:
+    with transaction() as cur:
+        cur.execute("UPDATE pre_edit_snapshot SET rolled_back_at = NULL WHERE snapshot_id = %s", (snapshot_id,))
+
+
+def mark_rolled_back(calendar_id: str | None) -> None:
+    if not calendar_id:
+        return
     with transaction() as cur:
         cur.execute(
-            "UPDATE pre_edit_snapshot SET rolled_back_at = NOW() WHERE snapshot_id = %s",
-            (snapshot_id,),
+            "UPDATE content_calendar SET status = 'rolled_back', updated_at = NOW() "
+            "WHERE calendar_id = %s AND status = 'published'",
+            (calendar_id,),
         )
-        if calendar_id:
-            cur.execute(
-                "UPDATE content_calendar SET status = 'rolled_back', updated_at = NOW() "
-                "WHERE calendar_id = %s",
-                (calendar_id,),
-            )

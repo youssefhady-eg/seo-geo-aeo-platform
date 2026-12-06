@@ -118,7 +118,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const item = $('Loop Over Items').item.json;\ntry {\n  if ($json.error) throw new Error(JSON.stringify($json.error));\n  const raw = $json.choices?.[0]?.message?.content;\n  if (!raw) throw new Error('Empty LLM response');\n  const cleaned = raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim();\n  const draft = JSON.parse(cleaned);\n  if (!draft.body_html) throw new Error('Missing body_html');\n  const tokens = $json.usage?.total_tokens || 0;\n  const plain = draft.body_html.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n  const truncated = plain.length > 3400;\n  const review_text = truncated ? plain.slice(0, 3400) + '\\n\\n[...truncated at 3400 chars]' : plain;\n  return [{ json: { ...item, parse_ok: true, draft_title: draft.title || item.target_keyword, draft_meta_title: draft.meta_title || draft.title || '', draft_meta_description: draft.meta_description || '', draft_body_html: draft.body_html, tokens_used: tokens, review_text } }];\n} catch (err) {\n  return [{ json: { ...item, parse_ok: false, error_msg: String(err.message || err).slice(0, 300) } }];\n}"
+        "jsCode": "const item = $('Loop Over Items').item.json;\ntry {\n  if ($json.error) throw new Error(JSON.stringify($json.error));\n  const raw = $json.choices?.[0]?.message?.content;\n  if (!raw) throw new Error('Empty LLM response');\n  const cleaned = raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim();\n  const draft = JSON.parse(cleaned);\n  if (!draft.body_html) throw new Error('Missing body_html');\n  const tokens = $json.usage?.total_tokens || 0;\n  const plain = draft.body_html.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n  const links = [...draft.body_html.matchAll(/href\\s*=\\s*[\"']([^\"']+)[\"']/gi)].map(m => m[1]);\n  const hosts = [...new Set(links.map(l => { try { return new URL(l).host; } catch (e) { return l.slice(0, 40); } }))].slice(0, 15);\n  const words = plain.split(' ').filter(Boolean).length;\n  const summary = `[${words} words | ${links.length} links: ${hosts.join(', ') || 'none'} | HTML is sanitized before publishing]`;\n  const truncated = plain.length > 3000;\n  const body_preview = truncated ? plain.slice(0, 3000) + '\\n\\n[...truncated: ' + (plain.length - 3000) + ' more chars not shown]' : plain;\n  const review_text = summary + '\\n\\n' + body_preview;\n  return [{ json: { ...item, parse_ok: true, draft_title: draft.title || item.target_keyword, draft_meta_title: draft.meta_title || draft.title || '', draft_meta_description: draft.meta_description || '', draft_body_html: draft.body_html, tokens_used: tokens, review_text } }];\n} catch (err) {\n  return [{ json: { ...item, parse_ok: false, error_msg: String(err.message || err).slice(0, 300) } }];\n}"
       },
       "id": "w06_parse",
       "name": "Parse Draft & Tokens",
@@ -150,7 +150,7 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "WITH upd AS (\n  UPDATE content_calendar\n  SET status = 'awaiting_approval', draft_title = $2, draft_meta_title = $3, draft_meta_description = $4, draft_body_html = $5, updated_at = NOW()\n  WHERE calendar_id = $1::uuid\n  RETURNING calendar_id, site_id, draft_version\n),\ntok AS (\n  UPDATE sites SET tokens_used_current_month = tokens_used_current_month + $6::bigint\n  WHERE site_id = (SELECT site_id FROM upd)\n)\nSELECT * FROM upd;",
+        "query": "WITH upd AS (\n  UPDATE content_calendar\n  SET status = 'awaiting_approval', draft_title = $2, draft_meta_title = $3, draft_meta_description = $4, draft_body_html = $5, draft_version = draft_version + 1, approved_by_user_id = NULL, approved_at = NULL, updated_at = NOW()\n  WHERE calendar_id = $1::uuid\n  RETURNING calendar_id, site_id, draft_version\n),\ntok AS (\n  UPDATE sites SET tokens_used_current_month = tokens_used_current_month + $6::bigint\n  WHERE site_id = (SELECT site_id FROM upd)\n)\nSELECT * FROM upd;",
         "options": {
           "queryReplacement": "={{ [$json.calendar_id, $json.draft_title, $json.draft_meta_title, $json.draft_meta_description, $json.draft_body_html, $json.tokens_used] }}"
         }
@@ -170,7 +170,7 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Draft & Tokens').item.json.telegram_approval_chat_id }}",
-        "text": "=Draft v{{ $('Parse Draft & Tokens').item.json.draft_version }} Ready ({{ $('Parse Draft & Tokens').item.json.language.toUpperCase() }})\nSite: {{ $('Parse Draft & Tokens').item.json.domain }}\nTitle: {{ $('Parse Draft & Tokens').item.json.draft_title }}\nMeta: {{ $('Parse Draft & Tokens').item.json.draft_meta_description }}\n\n{{ $('Parse Draft & Tokens').item.json.review_text }}",
+        "text": "=Draft v{{ $('Save Draft & Log Tokens').item.json.draft_version }} Ready ({{ $('Parse Draft & Tokens').item.json.language.toUpperCase() }})\nSite: {{ $('Parse Draft & Tokens').item.json.domain }}\nTitle: {{ $('Parse Draft & Tokens').item.json.draft_title }}\nMeta: {{ $('Parse Draft & Tokens').item.json.draft_meta_description }}\n\n{{ $('Parse Draft & Tokens').item.json.review_text }}",
         "replyMarkup": "inlineKeyboard",
         "inlineKeyboard": {
           "rows": [
@@ -180,13 +180,13 @@
                   {
                     "text": "✅ Approve & Publish",
                     "additionalFields": {
-                      "callback_data": "=approve:{{ $('Parse Draft & Tokens').item.json.calendar_id }}:v{{ $('Parse Draft & Tokens').item.json.draft_version }}"
+                      "callback_data": "=approve:{{ $('Parse Draft & Tokens').item.json.calendar_id }}:v{{ $('Save Draft & Log Tokens').item.json.draft_version }}"
                     }
                   },
                   {
                     "text": "❌ Reject",
                     "additionalFields": {
-                      "callback_data": "=reject:{{ $('Parse Draft & Tokens').item.json.calendar_id }}:v{{ $('Parse Draft & Tokens').item.json.draft_version }}"
+                      "callback_data": "=reject:{{ $('Parse Draft & Tokens').item.json.calendar_id }}:v{{ $('Save Draft & Log Tokens').item.json.draft_version }}"
                     }
                   }
                 ]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077   # plaintext dumps live in /tmp until encrypted
 
 # Daily encrypted off-server backup for PostgreSQL Site Brain + n8n workflows
 # Run via host cron: 0 3 * * * /opt/seo-geo-aeo-platform/infra/backups/backup-offserver.sh

@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from adapters.base import NotSupported, PlatformError
 from adapters.registry import get_adapter
 from worker import store
-from worker import store
+from worker.sanitize import sanitize_html
 from worker.audit import run_aeo_audit
 
 log = logging.getLogger("worker")
@@ -56,82 +56,125 @@ def sync(req: SyncRequest) -> dict:
 
 class PublishRequest(BaseModel):
     calendar_id: UUID
+    telegram_user_id: int
+    draft_version: int
 
 
 class RollbackRequest(BaseModel):
     snapshot_id: UUID
+    telegram_user_id: int
+
+
+_CLAIM_ERRORS = {"not_found": 404, "forbidden": 403}
+
+
+def _claim_error(err: str, what: str) -> HTTPException:
+    if err in _CLAIM_ERRORS:
+        return HTTPException(_CLAIM_ERRORS[err], {"not_found": f"{what} not found",
+                                                  "forbidden": "Not authorized for this site"}[err])
+    return HTTPException(409, f"Cannot {what} ({err})")
 
 
 @app.post("/publish", dependencies=[Depends(require_token)])
 def publish(req: PublishRequest) -> dict:
     calendar_id = str(req.calendar_id)
-    item, err = store.claim_for_publish(calendar_id)
-    if err == "not_found":
-        raise HTTPException(404, "Calendar item not found")
+    item, err = store.claim_for_publish(calendar_id, req.telegram_user_id, req.draft_version)
     if err:
-        raise HTTPException(409, f"Cannot publish item ({err})")
+        raise _claim_error(err, "publish item")
     site_id = str(item["site_id"])
-    site = store.load_site(site_id)
-    if site is None or not site["credentials"]:
-        store.revert_publish_claim(calendar_id)
-        raise HTTPException(409, "Site inactive or missing credentials")
     try:
+        site = store.load_site(site_id)
+        if site is None or not site["credentials"]:
+            store.revert_publish_claim(calendar_id)
+            raise HTTPException(409, "Site inactive or missing credentials")
         adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"])
         prior_snap = adapter.snapshot(item["published_external_id"]) if item.get("published_external_id") else None
         result = adapter.publish({
             "title": item["draft_title"],
             "slug": item["target_slug"],
-            "body_html": item["draft_body_html"],
+            "body_html": sanitize_html(item["draft_body_html"]),
             "meta_title": item.get("draft_meta_title"),
             "meta_description": item.get("draft_meta_description"),
             "existing_external_id": item.get("published_external_id"),
         })
+    except HTTPException:
+        raise
     except NotSupported as exc:
         store.revert_publish_claim(calendar_id)
         raise HTTPException(501, str(exc)) from exc
     except PlatformError as exc:
+        # Retrying is safe: creates refuse an existing slug, updates are idempotent.
         store.revert_publish_claim(calendar_id)
         log.warning("publish failed for %s: %s", calendar_id, exc)
         raise HTTPException(502, str(exc)) from exc
+    except Exception as exc:
+        store.revert_publish_claim(calendar_id)
+        log.exception("unexpected publish failure for %s", calendar_id)
+        raise HTTPException(502, f"Unexpected publish failure: {type(exc).__name__}") from exc
 
+    # The post is live from here on. Never revert the claim: a retry could duplicate it.
     snap_payload = prior_snap or {
         "external_id": result["external_id"],
         "action_type": "create",
         "url": result["published_url"],
         "slug": item["target_slug"],
     }
-    snapshot_id = store.save_snapshot(site_id, calendar_id, snap_payload)
-    store.mark_published(calendar_id, result["external_id"], result["published_url"])
+    try:
+        snapshot_id = store.save_snapshot(site_id, calendar_id, snap_payload)
+        store.mark_published(calendar_id, result["external_id"], result["published_url"])
+    except Exception as exc:
+        log.critical("PUBLISHED %s as %s but could not save state", calendar_id, result.get("published_url"), exc_info=True)
+        try:
+            store.mark_needs_review(calendar_id)
+        except Exception:
+            log.critical("could not mark %s needs_review either", calendar_id, exc_info=True)
+        raise HTTPException(500, f"Published to {result.get('published_url')} but state was not saved; "
+                                 "item flagged needs_review") from exc
     return {
         "status": "published",
         "calendar_id": calendar_id,
         "external_id": result["external_id"],
         "published_url": result["published_url"],
         "snapshot_id": snapshot_id,
+        "seo_meta_applied": result.get("seo_meta_applied"),
     }
 
 
 @app.post("/rollback", dependencies=[Depends(require_token)])
 def rollback(req: RollbackRequest) -> dict:
     snapshot_id = str(req.snapshot_id)
-    snap, err = store.claim_snapshot_for_rollback(snapshot_id)
-    if err == "not_found":
-        raise HTTPException(404, "Snapshot not found")
+    snap, err = store.claim_snapshot_for_rollback(snapshot_id, req.telegram_user_id)
     if err:
-        raise HTTPException(409, f"Cannot roll back snapshot ({err})")
-    site = store.load_site(str(snap["site_id"]))
-    if site is None or not site["credentials"]:
-        raise HTTPException(409, "Site inactive or missing credentials")
+        raise _claim_error(err, "roll back snapshot")
     try:
+        site = store.load_site(str(snap["site_id"]))
+        if site is None or not site["credentials"]:
+            raise HTTPException(409, "Site inactive or missing credentials")
         adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"])
         adapter.undo(snap)
+    except HTTPException:
+        store.release_rollback_claim(snapshot_id)
+        raise
     except NotSupported as exc:
+        store.release_rollback_claim(snapshot_id)
         raise HTTPException(501, str(exc)) from exc
     except PlatformError as exc:
+        store.release_rollback_claim(snapshot_id)
         log.warning("rollback failed for %s: %s", snapshot_id, exc)
         raise HTTPException(502, str(exc)) from exc
-    store.mark_rolled_back(snapshot_id, str(snap["calendar_id"]) if snap.get("calendar_id") else None)
+    except Exception as exc:
+        store.release_rollback_claim(snapshot_id)
+        log.exception("unexpected rollback failure for %s", snapshot_id)
+        raise HTTPException(502, f"Unexpected rollback failure: {type(exc).__name__}") from exc
+    store.mark_rolled_back(str(snap["calendar_id"]) if snap.get("calendar_id") else None)
     return {"status": "rolled_back", "snapshot_id": snapshot_id}
+
+
+@app.post("/reconcile", dependencies=[Depends(require_token)])
+def reconcile() -> dict:
+    """Run from a scheduled n8n workflow: flags stuck 'publishing' rows, requeues stuck 'drafting' rows."""
+    return store.reconcile_stale()
+
 
 class AuditRequest(BaseModel):
     site_id: UUID

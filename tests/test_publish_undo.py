@@ -66,15 +66,42 @@ def test_snapshot_and_undo_restores_prior_content():
 @pytest.mark.parametrize("bad_status", ["rejected", "published", "rolled_back", "drafting"])
 def test_publish_rejects_non_awaiting_approval_statuses(monkeypatch, bad_status):
     monkeypatch.setenv("WORKER_TOKEN", TOKEN)
-    monkeypatch.setattr(worker_app.store, "claim_for_publish", lambda _: (None, f"status_invalid:{bad_status}"))
+    monkeypatch.setattr(worker_app.store, "claim_for_publish", lambda *a, **k: (None, f"status_invalid:{bad_status}"))
     client = TestClient(worker_app.app)
-    resp = client.post("/publish", json={"calendar_id": CAL_ID}, headers={"Authorization": f"Bearer {TOKEN}"})
+    resp = client.post("/publish", json={"calendar_id": CAL_ID, "telegram_user_id": 1, "draft_version": 1}, headers={"Authorization": f"Bearer {TOKEN}"})
     assert resp.status_code == 409
 
 
 def test_rollback_rejects_second_undo(monkeypatch):
     monkeypatch.setenv("WORKER_TOKEN", TOKEN)
-    monkeypatch.setattr(worker_app.store, "claim_snapshot_for_rollback", lambda _: (None, "already_rolled_back"))
+    monkeypatch.setattr(worker_app.store, "claim_snapshot_for_rollback", lambda *a, **k: (None, "already_rolled_back"))
     client = TestClient(worker_app.app)
-    resp = client.post("/rollback", json={"snapshot_id": SNAP_ID}, headers={"Authorization": f"Bearer {TOKEN}"})
+    resp = client.post("/rollback", json={"snapshot_id": SNAP_ID, "telegram_user_id": 1}, headers={"Authorization": f"Bearer {TOKEN}"})
     assert resp.status_code == 409
+
+
+def test_publish_wraps_transport_errors_as_platform_error():
+    def handler(req):
+        raise httpx.ConnectTimeout("boom")
+    with pytest.raises(PlatformError, match="ConnectTimeout"):
+        wp(handler).publish({"title": "T", "slug": "s", "body_html": "<p>x</p>"})
+
+
+def test_publish_reports_when_seo_meta_was_silently_dropped():
+    def handler(req):
+        if req.method == "GET":
+            return httpx.Response(200, json=[])
+        return httpx.Response(201, json={"id": 5, "link": "https://shop.example/p", "meta": {}})
+    res = wp(handler).publish({"title": "T", "slug": "s", "body_html": "<p>x</p>",
+                               "meta_title": "MT", "meta_description": "MD"})
+    assert res["seo_meta_applied"] is False
+
+
+def test_undo_restores_excerpt():
+    sent = {}
+    def handler(req):
+        sent["body"] = req.read().decode()
+        return httpx.Response(200, json={"id": 7})
+    wp(handler).undo({"external_id": "wp_posts_7", "action_type": "update", "prior_title": "A",
+                      "slug": "a", "prior_body_html": "<p>a</p>", "prior_meta_description": "old excerpt"})
+    assert "old excerpt" in sent["body"]

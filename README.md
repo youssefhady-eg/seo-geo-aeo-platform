@@ -98,7 +98,7 @@ seo-geo-aeo-platform/
 │   │   └── webp_media.py                      # Image conversion & compression pipeline
 │   ├── shopify/                               # sync.py, publish.py
 │   ├── vondera/                               # sync.py, publish_mcp.py
-│   ├── wordpress/                             # sync.py, publish.py
+│   ├── wordpress/                             # adapter.py (sync, snapshot, publish, undo)
 │   ├── salla/                                 # sync.py, publish.py
 │   ├── zid/                                   # sync.py, publish.py
 │   └── custom/                                # sync_freecrawl.py, package_fallback.py (copy-ready output)
@@ -111,6 +111,8 @@ seo-geo-aeo-platform/
 ---
 
 ## Platform Adapter Matrix
+
+> Only **WordPress** is wired into the worker today (`adapters/registry.py`). The other rows are standalone stubs that are not called by any workflow and have no rollback yet.
 
 | Platform | Sync Source (`sync*.py`) | Publish Target (`publish*.py`) | Rollback Support |
 | --- | --- | --- | --- |

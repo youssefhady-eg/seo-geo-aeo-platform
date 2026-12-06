@@ -5,3 +5,4 @@ uvicorn
 trafilatura
 pydantic
 pillow
+nh3

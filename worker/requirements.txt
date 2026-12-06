@@ -1,6 +1,7 @@
-fastapi
+﻿fastapi
 uvicorn
 httpx
 pydantic
 psycopg2-binary
 trafilatura
+nh3

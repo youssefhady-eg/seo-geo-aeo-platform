@@ -1,8 +1,3 @@
-Create `docs/DEPLOYMENT_GUIDE.md` with the content below, then commit and push it to GitHub.
-
-### `docs/DEPLOYMENT_GUIDE.md`
-
-```markdown
 # Boost&Rank — Deployment & Operations Guide
 
 Production deployment guide for the self-hosted **SEO, GEO & AEO Automation Platform** on a `2 OCPU / 12 GB ARM64` Linux VPS.
@@ -34,7 +29,7 @@ Install on your Linux VPS (Ubuntu/Debian ARM64):
 Clone the private repository:
 
 ```bash
-git clone [https://github.com/youssefhady-eg/seo-geo-aeo-platform.git](https://github.com/youssefhady-eg/seo-geo-aeo-platform.git)
+git clone https://github.com/youssefhady-eg/seo-geo-aeo-platform.git
 cd seo-geo-aeo-platform
 
 ```
@@ -97,10 +92,11 @@ From the repository root:
 ```bash
 set -a; source infra/.env; set +a
 
-# Apply Phase-1 migrations
+# Apply migrations (idempotent; 004 adds the publishing/rolled_back/needs_review statuses and default grants)
 docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/001_draft_publish_undo.sql
 docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/002_weekly_audit_reports.sql
 docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/003_state_machine_and_timestamps.sql
+docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/004_status_check_and_approval_audit.sql
 
 # Grant seo_app access to newly created tables
 docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
@@ -168,7 +164,7 @@ curl -X POST "https://<DOMAIN_N8N>/webhook/provision-site" \
 * Insert one `queued` row in `content_calendar` with `scheduled_date = CURRENT_DATE`.
 * Run `WF 06` manually → verify the Telegram draft preview arrives with **Approve & Publish** and **Reject** buttons.
 * Click **Approve & Publish** → verify the live WordPress post URL and **Undo Publish** button arrive.
-* Click **Undo Publish** → verify the test post is trashed in WordPress and status returns to `awaiting_approval`.
+* Click **Undo Publish** → verify the test post is trashed in WordPress and the item status becomes `rolled_back`.
 
 
 4. **Weekly Audit (`WF 03`):** Run manually once and verify the CWV + AEO/GEO report is saved in `weekly_audit_reports` and delivered to Telegram.
@@ -192,3 +188,12 @@ Exports a full JSON archive (including snapshots, metrics, and alerts) before pu
 0 3 * * * /path/to/seo-geo-aeo-platform/infra/backups/backup-offserver.sh >> /var/log/seo-backup.log 2>&1
 
 ```
+
+### Stuck items
+
+`POST http://worker:8000/reconcile` (Worker Auth) flags rows stuck in `publishing` for 15+ minutes as `needs_review` and requeues rows stuck in `drafting` for 30+ minutes. Schedule it from an n8n workflow every 10 minutes. A `needs_review` item may already be live: check the site before re-queueing it by hand.
+
+### Approvals
+
+Approve, Reject and Undo are authorized in the database: the Telegram user must be an active `owner`/`admin`/`editor` with `can_approve` on that exact site, in the same tenant. The Approve button carries the draft version; a redraft invalidates old buttons.
+

@@ -95,16 +95,31 @@ class WordPressAdapter(Adapter):
                     ))
         return items
 
+    @staticmethod
+    def _send(client: httpx.Client, method: str, path: str, what: str, **kwargs: Any) -> httpx.Response:
+        """All write-path HTTP goes through here so transport errors become PlatformError."""
+        try:
+            return client.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise PlatformError(f"WordPress {what}: {type(exc).__name__}") from exc
+
+    @staticmethod
+    def _json(resp: httpx.Response, what: str) -> Any:
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise PlatformError(f"WordPress {what}: response is not valid JSON") from exc
+
     def snapshot(self, external_id: str) -> dict[str, Any]:
         endpoint, post_id = _parse_wp_id(external_id)
         with httpx.Client(**self._client_args) as client:
-            try:
-                resp = client.get(f"/wp-json/wp/v2/{endpoint}/{post_id}", params={"context": "edit"})
-            except httpx.HTTPError as exc:
-                raise PlatformError(f"WordPress snapshot: {type(exc).__name__}") from exc
+            resp = self._send(client, "GET", f"/wp-json/wp/v2/{endpoint}/{post_id}", "snapshot",
+                              params={"context": "edit"})
             if resp.status_code != 200:
                 raise PlatformError(f"WordPress snapshot {external_id}: HTTP {resp.status_code}")
-            row = resp.json()
+            row = self._json(resp, "snapshot")
+        if not isinstance(row, dict):
+            raise PlatformError("WordPress snapshot: unexpected response shape")
         return {
             "external_id": external_id,
             "action_type": "update",
@@ -112,8 +127,10 @@ class WordPressAdapter(Adapter):
             "slug": row.get("slug", ""),
             "prior_title": (row.get("title") or {}).get("raw") or _rendered(row, "title"),
             "prior_body_html": (row.get("content") or {}).get("raw") or _rendered(row, "content"),
+            # publish() writes the excerpt, so snapshot it. SEO-plugin meta is not readable
+            # through core REST unless the plugin registers it, so it is not restored on undo.
             "prior_meta_title": None,
-            "prior_meta_description": None,
+            "prior_meta_description": (row.get("excerpt") or {}).get("raw"),
         }
 
     def publish(self, draft: dict[str, Any]) -> dict[str, Any]:
@@ -138,23 +155,30 @@ class WordPressAdapter(Adapter):
         with httpx.Client(**self._client_args) as client:
             if existing_ext_id:
                 endpoint, post_id = _parse_wp_id(existing_ext_id)
-                resp = client.post(f"/wp-json/wp/v2/{endpoint}/{post_id}", json=payload)
+                resp = self._send(client, "POST", f"/wp-json/wp/v2/{endpoint}/{post_id}", "publish", json=payload)
                 action = "update"
             else:
-                check = client.get("/wp-json/wp/v2/posts", params={"slug": slug, "status": "any"})
+                check = self._send(client, "GET", "/wp-json/wp/v2/posts", "slug check",
+                                   params={"slug": slug, "status": "any"})
                 if check.status_code != 200:
                     raise PlatformError(f"WordPress slug check: HTTP {check.status_code}")
-                if check.json():
+                if self._json(check, "slug check"):
                     raise PlatformError(f"Slug '{slug}' already exists in WordPress; refusing to overwrite.")
-                resp = client.post("/wp-json/wp/v2/posts", json=payload)
+                resp = self._send(client, "POST", "/wp-json/wp/v2/posts", "publish", json=payload)
                 action = "create"
             if resp.status_code not in (200, 201):
                 raise PlatformError(f"WordPress publish: HTTP {resp.status_code}")
-            data = resp.json()
+            data = self._json(resp, "publish")
+        if not isinstance(data, dict) or "id" not in data:
+            raise PlatformError("WordPress publish: unexpected response shape")
+        # WordPress silently drops meta keys that no plugin registered for REST writes,
+        # so echo-check them instead of assuming the SEO title/description were saved.
+        echoed = data.get("meta") if isinstance(data.get("meta"), dict) else {}
         return {
             "external_id": f"wp_posts_{data['id']}",
             "published_url": data.get("link", ""),
             "action_type": action,
+            "seo_meta_applied": all(echoed.get(k) == v for k, v in meta.items()) if meta else None,
         }
 
     def undo(self, snapshot: dict[str, Any]) -> None:
@@ -164,15 +188,15 @@ class WordPressAdapter(Adapter):
         endpoint, post_id = _parse_wp_id(external_id)
         with httpx.Client(**self._client_args) as client:
             if snapshot.get("action_type") == "create":
-                resp = client.delete(f"/wp-json/wp/v2/{endpoint}/{post_id}")
+                resp = self._send(client, "DELETE", f"/wp-json/wp/v2/{endpoint}/{post_id}", "undo")
             else:
-                resp = client.post(
-                    f"/wp-json/wp/v2/{endpoint}/{post_id}",
-                    json={
-                        "title": snapshot.get("prior_title") or "",
-                        "slug": snapshot.get("slug") or "",
-                        "content": snapshot.get("prior_body_html") or "",
-                    },
-                )
+                restore: dict[str, Any] = {
+                    "title": snapshot.get("prior_title") or "",
+                    "slug": snapshot.get("slug") or "",
+                    "content": snapshot.get("prior_body_html") or "",
+                }
+                if snapshot.get("prior_meta_description") is not None:
+                    restore["excerpt"] = snapshot["prior_meta_description"]
+                resp = self._send(client, "POST", f"/wp-json/wp/v2/{endpoint}/{post_id}", "undo", json=restore)
             if resp.status_code not in (200, 204):
                 raise PlatformError(f"WordPress undo {external_id}: HTTP {resp.status_code}")

@@ -1,0 +1,188 @@
+"""End-to-end worker tests against a REAL Postgres (no store mocks).
+
+Why this exists: the unit tests mock the store, so a CHECK constraint that rejected the
+'publishing' and 'rolled_back' statuses went unnoticed. Run with:
+    RUN_DB_TESTS=1 PGHOST=localhost PGUSER=<superuser> PGPASSWORD=... pytest tests/test_db_integration.py
+"""
+import os
+import pathlib
+import uuid
+
+import httpx
+import psycopg2
+import pytest
+from fastapi.testclient import TestClient
+
+from adapters.base import Adapter, Capabilities, PlatformError
+from worker import app as worker_app
+from worker import store
+
+pytestmark = pytest.mark.skipif(os.environ.get("RUN_DB_TESTS") != "1", reason="set RUN_DB_TESTS=1 to run")
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TOKEN = "t" * 32
+HDR = {"Authorization": f"Bearer {TOKEN}"}
+
+
+class FakeAdapter(Adapter):
+    platform = "wordpress"
+    capabilities = Capabilities(True, True, True, True)
+    external_id_prefix = "wp_"
+    mode = "ok"
+    published_html = None
+
+    def __init__(self, *a):
+        pass
+
+    def sync(self):
+        return []
+
+    def snapshot(self, external_id):
+        return {"external_id": external_id, "action_type": "update", "url": "u", "slug": "s", "prior_title": "old"}
+
+    def publish(self, draft):
+        FakeAdapter.published_html = draft["body_html"]
+        if FakeAdapter.mode == "timeout":
+            raise PlatformError("WordPress publish: ConnectTimeout")
+        if FakeAdapter.mode == "boom":
+            raise httpx.ReadError("unwrapped")
+        return {"external_id": "wp_posts_1", "published_url": "https://a.example/p", "action_type": "create"}
+
+    def undo(self, snapshot):
+        if FakeAdapter.mode == "undo_fail":
+            raise PlatformError("WordPress undo: HTTP 500")
+
+
+@pytest.fixture(scope="module")
+def dbname():
+    admin = psycopg2.connect(dbname="postgres")
+    admin.autocommit = True
+    name = f"seo_test_{uuid.uuid4().hex[:8]}"
+    admin.cursor().execute(f"CREATE DATABASE {name}")
+    conn = psycopg2.connect(dbname=name)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute((ROOT / "db/schema.sql").read_text())
+    cur.execute((ROOT / "db/seed_alert_profiles.sql").read_text())
+    for m in sorted((ROOT / "db/migrations").glob("*.sql")):   # must be re-runnable on top of schema.sql
+        cur.execute(m.read_text())
+    conn.close()
+    os.environ["PGDATABASE"] = name
+    yield name
+    admin.cursor().execute(f"DROP DATABASE {name} WITH (FORCE)")
+    admin.close()
+
+
+@pytest.fixture
+def env(dbname, monkeypatch):
+    monkeypatch.setenv("WORKER_TOKEN", TOKEN)
+    FakeAdapter.mode = "ok"
+    monkeypatch.setattr(worker_app, "get_adapter", lambda *a: FakeAdapter())
+    monkeypatch.setattr(worker_app.store, "load_site", lambda _: {"domain": "a.example", "platform_adapter": "wordpress", "credentials": {"x": 1}})
+    conn = psycopg2.connect(dbname=dbname)
+    conn.autocommit = True
+    cur = conn.cursor()
+
+    def one(sql, *args):
+        cur.execute(sql, args)
+        return cur.fetchone()[0]
+
+    cur.execute("TRUNCATE tenants CASCADE")   # tenants -> users, sites -> calendar, snapshots
+    tenant = one("INSERT INTO tenants(name) VALUES ('t') RETURNING tenant_id")
+    other_tenant = one("INSERT INTO tenants(name) VALUES ('other') RETURNING tenant_id")
+    site = one("INSERT INTO sites(tenant_id,domain,platform_adapter,telegram_approval_chat_id) VALUES (%s,%s,'wordpress',1) RETURNING site_id",
+               tenant, f"{uuid.uuid4().hex[:8]}.example")
+
+    def user(tg, role="editor", can_approve=True, tenant_id=None, site_id=None):
+        uid = one("INSERT INTO users(tenant_id,telegram_user_id,role) VALUES (%s,%s,%s) RETURNING user_id", tenant_id or tenant, tg, role)
+        cur.execute("INSERT INTO user_site_access(user_id,site_id,can_approve) VALUES (%s,%s,%s)", (uid, site_id or site, can_approve))
+        return uid
+
+    editor = user(1001)
+    user(1002, role="viewer")
+    user(1003, can_approve=False)
+    other_site = one("INSERT INTO sites(tenant_id,domain,platform_adapter,telegram_approval_chat_id) VALUES (%s,%s,'wordpress',1) RETURNING site_id",
+                     other_tenant, f"{uuid.uuid4().hex[:8]}.example")
+    user(2001, tenant_id=other_tenant, site_id=other_site)
+
+    def draft(status="awaiting_approval", version=2):
+        return one("INSERT INTO content_calendar(site_id,language,asset_type,target_keyword,target_slug,scheduled_date,status,draft_version,draft_title,draft_body_html) "
+                   "VALUES (%s,'en','blog_post',%s,'slug',CURRENT_DATE,%s,%s,'T','<p>hi</p><script>alert(1)</script>') RETURNING calendar_id",
+                   site, uuid.uuid4().hex, status, version)
+
+    def status(cid):
+        return one("SELECT status FROM content_calendar WHERE calendar_id=%s", cid)
+
+    yield type("Env", (), dict(cur=cur, one=one, draft=draft, status=status, editor=editor, client=TestClient(worker_app.app)))
+    conn.close()
+
+
+def publish(env, cid, tg=1001, version=2):
+    return env.client.post("/publish", headers=HDR, json={"calendar_id": str(cid), "telegram_user_id": tg, "draft_version": version})
+
+
+def test_publish_succeeds_records_approver_and_sanitizes(env):
+    cid = env.draft()
+    r = publish(env, cid)
+    assert r.status_code == 200, r.text
+    assert env.status(cid) == "published"
+    assert env.one("SELECT approved_by_user_id FROM content_calendar WHERE calendar_id=%s", cid) == env.editor
+    assert "<script" not in FakeAdapter.published_html
+
+
+@pytest.mark.parametrize("tg", [1002, 1003, 2001, 9999])  # viewer, can_approve=false, other tenant, unknown
+def test_unauthorized_users_cannot_publish(env, tg):
+    cid = env.draft()
+    assert publish(env, cid, tg=tg).status_code == 403
+    assert env.status(cid) == "awaiting_approval"
+
+
+def test_stale_draft_version_is_rejected(env):
+    cid = env.draft(version=3)
+    assert publish(env, cid, version=2).status_code == 409
+    assert env.status(cid) == "awaiting_approval"
+
+
+@pytest.mark.parametrize("mode", ["timeout", "boom"])
+def test_adapter_failures_revert_to_awaiting_approval(env, mode):
+    FakeAdapter.mode = mode
+    cid = env.draft()
+    assert publish(env, cid).status_code == 502
+    assert env.status(cid) == "awaiting_approval"
+
+
+def test_state_save_failure_after_live_publish_flags_needs_review(env, monkeypatch):
+    def fail(*a, **k):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(worker_app.store, "mark_published", fail)
+    cid = env.draft()
+    assert publish(env, cid).status_code == 500
+    assert env.status(cid) == "needs_review"      # never auto-retried: the post is live
+
+
+def test_rollback_marks_rolled_back_and_second_undo_is_409(env):
+    cid = env.draft()
+    snap = publish(env, cid).json()["snapshot_id"]
+    body = {"snapshot_id": snap, "telegram_user_id": 1001}
+    assert env.client.post("/rollback", headers=HDR, json=body).status_code == 200
+    assert env.status(cid) == "rolled_back"
+    assert env.client.post("/rollback", headers=HDR, json=body).status_code == 409
+
+
+def test_rollback_requires_authorization_and_failed_undo_releases_claim(env):
+    cid = env.draft()
+    snap = publish(env, cid).json()["snapshot_id"]
+    assert env.client.post("/rollback", headers=HDR, json={"snapshot_id": snap, "telegram_user_id": 1002}).status_code == 403
+    FakeAdapter.mode = "undo_fail"
+    assert env.client.post("/rollback", headers=HDR, json={"snapshot_id": snap, "telegram_user_id": 1001}).status_code == 502
+    FakeAdapter.mode = "ok"   # claim was released, so retry works
+    assert env.client.post("/rollback", headers=HDR, json={"snapshot_id": snap, "telegram_user_id": 1001}).status_code == 200
+
+
+def test_reconcile_flags_stuck_publishing_and_requeues_stuck_drafting(env):
+    stuck, drafting, fresh = env.draft("publishing"), env.draft("drafting"), env.draft("publishing")
+    env.cur.execute("UPDATE content_calendar SET updated_at = NOW() - interval '2 hours' WHERE calendar_id = ANY(%s::uuid[])", ([stuck, drafting],))
+    out = env.client.post("/reconcile", headers=HDR).json()
+    assert str(stuck) in out["needs_review"] and str(drafting) in out["requeued"]
+    assert env.status(stuck) == "needs_review" and env.status(drafting) == "queued"
+    assert env.status(fresh) == "publishing"
