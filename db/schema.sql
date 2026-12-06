@@ -166,7 +166,7 @@ CREATE TABLE content_calendar (
     target_slug TEXT,
     brief_json JSONB,
     scheduled_date DATE NOT NULL,
-    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'drafting', 'awaiting_approval', 'approved', 'publishing', 'published', 'rolled_back', 'needs_review', 'copy_ready', 'rejected')),
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'drafting', 'draft_failed', 'awaiting_approval', 'approved', 'publishing', 'published', 'rolled_back', 'needs_review', 'copy_ready', 'rejected')),
     draft_version INT NOT NULL DEFAULT 1,
     google_doc_id TEXT,
     google_doc_url TEXT,
@@ -175,6 +175,7 @@ CREATE TABLE content_calendar (
     published_at TIMESTAMPTZ,
     day3_indexed BOOLEAN,
     day7_indexed BOOLEAN,
+    draft_attempts INT NOT NULL DEFAULT 0,
     approved_by_user_id UUID REFERENCES users(user_id) ON DELETE SET NULL,
     approved_at TIMESTAMPTZ,
     UNIQUE (site_id, language, target_keyword)

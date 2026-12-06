@@ -46,7 +46,7 @@ Zero paid SEO SaaS dependencies (no Ahrefs, SEMrush, DataForSEO, or Majestic API
 
 | Layer | Technology | Role |
 | --- | --- | --- |
-| **Orchestration** | `n8n` | Executes workflows `01` through `09` plus `99_global_error_handler.json` |
+| **Orchestration** | `n8n` | Executes workflows `01` through `10` plus `99_global_error_handler.json` |
 | **Database & State** | `PostgreSQL` | Multi-tenant site registry, encrypted `site_credentials`, snapshots, audit logs, and `agent_skills` |
 | **SERP & AI Citation Discovery** | `SearXNG` | Self-hosted meta-search for keyword clustering, SERP checks, and GEO citation probing |
 | **Crawling & Extraction** | `FreeCrawl` + Python Extractor | Full-site technical crawl, structured HTML extraction, and WebP media optimization |
@@ -89,6 +89,7 @@ seo-geo-aeo-platform/
 │   ├── 07_research_calendar_decay.json        # Content decay detection & editorial calendar refresh
 │   ├── 08_onpage_pdp_meta_refresh.json        # Automated PDP metadata & schema refresh pipeline
 │   ├── 09_telegram_site_brain_chat.json       # Conversational RBAC-scoped Telegram assistant per tenant
+│   ├── 10_reconcile_stuck_items.json          # Every 10 min: flag stuck publishes, requeue stuck drafts, alert admin
 │   └── 99_global_error_handler.json           # Centralized workflow failure capture & Telegram alerting
 ├── adapters/
 │   ├── shared/
@@ -118,7 +119,7 @@ seo-geo-aeo-platform/
 | --- | --- | --- | --- |
 | **Shopify** | Storefront / Admin API (`shopify/sync.py`) | Admin API (`shopify/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Vondera** | Store sync (`vondera/sync.py`) | MCP / API (`vondera/publish_mcp.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
-| **WordPress / WooCommerce** | REST API (`wordpress/adapter.py`) | REST API (`wordpress/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
+| **WordPress / WooCommerce** | REST API (`wordpress/adapter.py`) | REST API (`wordpress/adapter.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Salla** | Merchant API (`salla/sync.py`) | Merchant API (`salla/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Zid** | Merchant API (`zid/sync.py`) | Merchant API (`zid/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
 | **Custom / Read-Only** | FreeCrawl (`custom/sync_freecrawl.py`) | Copy-ready package (`custom/package_fallback.py`) | N/A (manual operator apply) |
@@ -167,10 +168,10 @@ python3 scripts/sync_skills_to_pg.py
 
 ### 5. Import & Wire n8n Workflows
 
-1. Open `https://$DOMAIN_N8N` and import all 10 JSON files from `n8n-workflows/`.
+1. Open `https://$DOMAIN_N8N` and import all 11 JSON files from `n8n-workflows/`.
 2. Bind PostgreSQL, Telegram, Google Docs, and Google Search Console credentials in n8n.
 3. Set `99_global_error_handler.json` as the global error workflow in n8n settings.
-4. Activate workflows `01` through `09` and run `01_add_provision_site.json` to onboard your first tenant.
+4. Activate workflows `01` through `10` and run `01_add_provision_site.json` to onboard your first tenant.
 
 ---
 

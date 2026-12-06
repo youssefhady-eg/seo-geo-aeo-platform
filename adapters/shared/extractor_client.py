@@ -21,28 +21,42 @@ MAX_REDIRECTS = 3
 
 
 def require_token(authorization: str = Header(default="")) -> None:
-    token = os.environ.get("WORKER_TOKEN", "")
+    # Deliberately NOT WORKER_TOKEN: this service parses untrusted pages, so its token must not
+    # be usable against the worker's /publish and /rollback.
+    token = os.environ.get("EXTRACTOR_TOKEN", "")
     if len(token) < 24:
-        raise HTTPException(503, "WORKER_TOKEN is missing or shorter than 24 characters")
+        raise HTTPException(503, "EXTRACTOR_TOKEN is missing or shorter than 24 characters")
     if not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
         raise HTTPException(401, "Unauthorized")
 
 
-def _validate_public_url(url: str) -> None:
+def _resolve_public(url: str) -> tuple[str, str, int]:
+    """Validates the URL and returns (hostname, vetted_ip, port).
+
+    The caller must connect to the returned IP, not re-resolve the hostname: otherwise a DNS
+    answer that changes between this check and the fetch (DNS rebinding) bypasses the check."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Only http/https URLs with a hostname are allowed")
     host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise ValueError(f"Could not resolve host: {host}") from exc
     if not infos:
         raise ValueError(f"No IP addresses resolved for {host}")
+    vetted: list[str] = []
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
         if not ip.is_global:
             raise ValueError(f"Refusing non-public IP address ({ip}) for {host}")
+        vetted.append(str(ip))
+    return host, vetted[0], port
+
+
+def _validate_public_url(url: str) -> None:
+    _resolve_public(url)
 
 
 class ExtractRequest(BaseModel):
@@ -67,8 +81,16 @@ def extract_url_clean(
         timeout=20.0, follow_redirects=False, headers={"User-Agent": USER_AGENT}, transport=transport
     ) as client:
         for _ in range(MAX_REDIRECTS + 1):
-            _validate_public_url(current)
-            resp = client.get(current)
+            host, ip, port = _resolve_public(current)
+            parsed = urlparse(current)
+            # Connect to the vetted IP; keep the original Host header and TLS server name so
+            # virtual hosting and certificate checks still work.
+            default_port = 443 if parsed.scheme == "https" else 80
+            resp = client.get(
+                httpx.URL(current).copy_with(host=ip),
+                headers={"Host": host if port == default_port else f"{host}:{port}"},
+                extensions={"sni_hostname": host},
+            )
             if resp.status_code in (301, 302, 303, 307, 308):
                 loc = resp.headers.get("location")
                 if not loc:
@@ -83,9 +105,11 @@ def extract_url_clean(
         else:
             raise ValueError("Too many redirects")
 
-    downloaded = trafilatura.bare_extraction(
+    extracted = trafilatura.bare_extraction(
         html, url=current, include_tables=True, include_links=True, favor_precision=True
     )
+    # trafilatura >= 2.0 returns a Document object; older versions returned a dict.
+    downloaded = extracted.as_dict() if hasattr(extracted, "as_dict") else extracted
     if not downloaded or not downloaded.get("text"):
         raise ValueError(f"No extractable main content at {current}")
 

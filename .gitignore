@@ -31,3 +31,5 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+infra/.env
+infra/docker-compose.override.yml

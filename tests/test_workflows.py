@@ -1,0 +1,126 @@
+"""Static checks on the n8n workflow JSON and the files that must stay in step with it.
+
+These cannot run n8n, but they catch the mistakes that silently break a workflow: a connection to a
+node that does not exist, a branch that never returns to its loop, a credential the guide never
+tells anyone to create, a migration that compose does not mount.
+"""
+import glob
+import json
+import pathlib
+import re
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FILES = sorted(glob.glob(str(ROOT / "n8n-workflows" / "*.json")))
+
+
+def load(name):
+    return json.loads((ROOT / "n8n-workflows" / name).read_text(encoding="utf-8"))
+
+
+def nodes_by_name(wf):
+    return {n["name"]: n for n in wf["nodes"]}
+
+
+def targets(wf, source, output=None):
+    outs = wf["connections"].get(source, {}).get("main", [])
+    if output is not None:
+        outs = [outs[output]] if output < len(outs) else []
+    return [c["node"] for branch in outs for c in branch]
+
+
+@pytest.mark.parametrize("path", FILES, ids=[pathlib.Path(p).name for p in FILES])
+def test_workflow_is_internally_consistent(path):
+    wf = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    names = [n["name"] for n in wf["nodes"]]
+    ids = [n["id"] for n in wf["nodes"]]
+    assert len(names) == len(set(names)), "duplicate node names"
+    assert len(ids) == len(set(ids)), "duplicate node ids"
+    for source, conn in wf["connections"].items():
+        assert source in names, f"connection from unknown node {source}"
+        for branch in conn.get("main", []):
+            for c in branch:
+                assert c["node"] in names, f"{source} connects to unknown node {c['node']}"
+
+
+def test_wf09_failed_clicks_are_answered_not_swallowed():
+    wf = load("09_telegram_site_brain_chat.json")
+    nodes = nodes_by_name(wf)
+    for name in ("Publish via Worker", "Rollback via Worker"):
+        # without neverError, a 403/409/502 stops the workflow and the user gets no reply
+        assert nodes[name]["parameters"]["options"]["response"]["response"]["neverError"] is True
+    assert nodes["Mark Draft Rejected"].get("alwaysOutputData") is True   # zero rows must still produce an item
+    for worker, check, ok, fail in [
+        ("Publish via Worker", "Publish OK?", "Notify Published with Undo", "Notify Publish Failed"),
+        ("Rollback via Worker", "Rollback OK?", "Notify Rolled Back", "Notify Undo Failed"),
+        ("Mark Draft Rejected", "Rejected?", "Notify Rejected", "Notify Reject Failed"),
+    ]:
+        assert targets(wf, worker) == [check]
+        assert targets(wf, check, 0) == [ok] and targets(wf, check, 1) == [fail]
+
+
+def test_wf03_one_failing_site_does_not_stop_the_audit():
+    nodes = nodes_by_name(load("03_weekly_audit_cwv_geo_aeo.json"))
+    for name in ("Run Worker AEO/GEO Audit", "PageSpeed Insights v5 Check", "Save Weekly Audit", "Send Weekly Audit Summary"):
+        assert nodes[name].get("onError") == "continueRegularOutput", name
+
+
+def test_wf06_failed_drafts_are_capped_and_always_return_to_the_loop():
+    wf = load("06_high_volume_blog_pipeline.json")
+    nodes = nodes_by_name(wf)
+    reset = nodes["Reset Stuck Item to Queued"]["parameters"]["query"]
+    assert "draft_attempts" in reset and "draft_failed" in reset
+    assert "draft_attempts = 0" in nodes["Save Draft & Log Tokens"]["parameters"]["query"]
+    assert targets(wf, "Reset Stuck Item to Queued") == ["Draft Gave Up?"]
+    # both branches must end back at the loop, or the batch stalls after one failed item
+    assert targets(wf, "Draft Gave Up?", 0) == ["Alert Draft Failed"]
+    assert targets(wf, "Draft Gave Up?", 1) == ["Loop Over Items"]
+    assert targets(wf, "Alert Draft Failed") == ["Loop Over Items"]
+    assert nodes["Alert Draft Failed"].get("onError") == "continueRegularOutput"
+
+
+def test_extractor_calls_use_the_extractor_credential():
+    node = nodes_by_name(load("07_research_calendar_decay.json"))["Clean Competitor Content Extractor"]
+    assert node["credentials"]["httpHeaderAuth"]["name"] == "Extractor Auth"
+    assert node["parameters"]["authentication"] == "genericCredentialType"
+
+
+def test_wf10_runs_reconcile_with_worker_auth():
+    wf = load("10_reconcile_stuck_items.json")
+    nodes = nodes_by_name(wf)
+    call = nodes["Reconcile via Worker"]
+    assert call["parameters"]["url"] == "http://worker:8000/reconcile"
+    assert call["credentials"]["httpHeaderAuth"]["name"] == "Worker Auth"
+    assert nodes["Every 10 Minutes"]["parameters"]["rule"]["interval"][0]["minutesInterval"] == 10
+    assert targets(wf, "Reconcile via Worker") == ["Needs a Human?"] and targets(wf, "Needs a Human?") == ["Alert Admin"]
+
+
+def test_guide_tells_you_to_create_every_credential_the_workflows_use():
+    guide = (ROOT / "DEPLOYMENT_GUIDE.md").read_text(encoding="utf-8")
+    used = {c["name"].split(" (")[0] for p in FILES for n in json.loads(pathlib.Path(p).read_text(encoding="utf-8"))["nodes"]
+            for c in (n.get("credentials") or {}).values()}
+    missing = sorted(u for u in used if u not in guide)
+    assert not missing, f"guide does not mention credentials: {missing}"
+
+
+def test_guide_lists_every_workflow_it_needs_you_to_import():
+    guide = (ROOT / "DEPLOYMENT_GUIDE.md").read_text(encoding="utf-8")
+    for name in ("06_high_volume_blog_pipeline.json", "09_telegram_site_brain_chat.json", "10_reconcile_stuck_items.json"):
+        assert name in guide
+
+
+def test_compose_mounts_every_migration_and_isolates_the_extractor_token():
+    compose = (ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+    for m in sorted((ROOT / "db" / "migrations").glob("*.sql")):
+        assert m.name in compose, f"{m.name} is not mounted for first boot"
+    extractor = compose[compose.index("  extractor:"):compose.index("  searxng:")]
+    assert re.search(r"^\s+EXTRACTOR_TOKEN:", extractor, re.M)
+    assert not re.search(r"^\s+WORKER_TOKEN:", extractor, re.M)   # comments may mention it; the env key must not exist
+
+
+def test_the_guide_never_re_grants_seo_app_blanket_access():
+    """The old guide ran GRANT ... ON ALL TABLES ... TO seo_app, which re-opened site_credentials."""
+    guide = (ROOT / "DEPLOYMENT_GUIDE.md").read_text(encoding="utf-8")
+    code = "\n".join(re.findall(r"```.*?\n(.*?)```", guide, re.S))   # prose may warn about it; commands must not run it
+    assert not re.search(r"GRANT[^;]*ON ALL TABLES[^;]*TO seo_app", code, re.I)

@@ -70,6 +70,7 @@
         "options": { "timeout": 30000 }
       },
       "id": "w03_aeo",
+      "onError": "continueRegularOutput",
       "name": "Run Worker AEO/GEO Audit",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -83,7 +84,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const site = $('Load Active Sites').item.json;\nconst psi = $('PageSpeed Insights v5 Check').item.json || {};\nconst aeo = $json;\nconst lh = psi.lighthouseResult || {};\nconst perf = lh.categories?.performance?.score != null ? Math.round(lh.categories.performance.score * 100) : null;\nconst lcp = lh.audits?.['largest-contentful-paint']?.numericValue != null ? Math.round(lh.audits['largest-contentful-paint'].numericValue) : null;\nconst cls = lh.audits?.['cumulative-layout-shift']?.numericValue != null ? Number(lh.audits['cumulative-layout-shift'].numericValue.toFixed(4)) : null;\nconst issueLines = (aeo.issues || []).length ? aeo.issues.map(i => '- ' + i).join('\\n') : 'None';\nreturn [{ json: { site_id: site.site_id, domain: site.domain, chat_id: site.telegram_approval_chat_id, perf, lcp, cls, aeo_score: aeo.aeo_score ?? 0, findings: JSON.stringify(aeo), issueLines } }];"
+        "jsCode": "const site = $('Load Active Sites').item.json;\nconst psi = $('PageSpeed Insights v5 Check').item.json || {};\nconst aeoFailed = !!$json.error || $json.aeo_score == null;\nconst aeoError = String($json.error?.message || 'no result').slice(0, 120);\nconst aeo = aeoFailed ? {} : $json;\nconst lh = psi.lighthouseResult || {};\nconst perf = lh.categories?.performance?.score != null ? Math.round(lh.categories.performance.score * 100) : null;\nconst lcp = lh.audits?.['largest-contentful-paint']?.numericValue != null ? Math.round(lh.audits['largest-contentful-paint'].numericValue) : null;\nconst cls = lh.audits?.['cumulative-layout-shift']?.numericValue != null ? Number(lh.audits['cumulative-layout-shift'].numericValue.toFixed(4)) : null;\nconst issueLines = aeoFailed ? '- AEO/GEO audit could not run for this site this week (' + aeoError + ')' : ((aeo.issues || []).length ? aeo.issues.map(i => '- ' + i).join('\\n') : 'None');\nreturn [{ json: { site_id: site.site_id, domain: site.domain, chat_id: site.telegram_approval_chat_id, perf, lcp, cls, aeo_score: aeoFailed ? null : (aeo.aeo_score ?? 0), findings: JSON.stringify(aeoFailed ? { error: aeoError } : aeo), issueLines } }];"
       },
       "id": "w03_merge",
       "name": "Merge CWV & AEO Findings",
@@ -100,6 +101,7 @@
         }
       },
       "id": "w03_save",
+      "onError": "continueRegularOutput",
       "name": "Save Weekly Audit",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -114,9 +116,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Merge CWV & AEO Findings').item.json.chat_id }}",
-        "text": "=📊 Weekly SEO/AEO Audit — {{ $('Merge CWV & AEO Findings').item.json.domain }}\nCWV Mobile: {{ $('Merge CWV & AEO Findings').item.json.perf ?? 'N/A' }}/100 (LCP: {{ $('Merge CWV & AEO Findings').item.json.lcp ?? 'N/A' }}ms, CLS: {{ $('Merge CWV & AEO Findings').item.json.cls ?? 'N/A' }})\nAEO/GEO Score: {{ $('Merge CWV & AEO Findings').item.json.aeo_score }}/100\n\nIssues:\n{{ $('Merge CWV & AEO Findings').item.json.issueLines }}"
+        "text": "=📊 Weekly SEO/AEO Audit — {{ $('Merge CWV & AEO Findings').item.json.domain }}\nCWV Mobile: {{ $('Merge CWV & AEO Findings').item.json.perf ?? 'N/A' }}/100 (LCP: {{ $('Merge CWV & AEO Findings').item.json.lcp ?? 'N/A' }}ms, CLS: {{ $('Merge CWV & AEO Findings').item.json.cls ?? 'N/A' }})\nAEO/GEO Score: {{ $('Merge CWV & AEO Findings').item.json.aeo_score ?? 'N/A' }}/100\n\nIssues:\n{{ $('Merge CWV & AEO Findings').item.json.issueLines }}"
       },
       "id": "w03_tg",
+      "onError": "continueRegularOutput",
       "name": "Send Weekly Audit Summary",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,

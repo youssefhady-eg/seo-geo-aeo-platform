@@ -21,5 +21,8 @@ BEGIN
     GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO seo_app;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO seo_app;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO seo_app;
+    -- n8n (seo_app) must never touch encrypted client credentials. Keep this REVOKE last so that
+    -- re-running this migration cannot undo the isolation set up by db/init_app_role.sh and 005.
+    REVOKE ALL ON TABLE site_credentials FROM seo_app;
   END IF;
 END $$;

@@ -13,7 +13,7 @@ import psycopg2
 import pytest
 from fastapi.testclient import TestClient
 
-from adapters.base import Adapter, Capabilities, PlatformError
+from adapters.base import Adapter, Capabilities, PlatformError, UncertainOutcome
 from worker import app as worker_app
 from worker import store
 
@@ -44,6 +44,8 @@ class FakeAdapter(Adapter):
         FakeAdapter.published_html = draft["body_html"]
         if FakeAdapter.mode == "timeout":
             raise PlatformError("WordPress publish: ConnectTimeout")
+        if FakeAdapter.mode == "uncertain":
+            raise UncertainOutcome("WordPress publish: ReadTimeout after the request was sent; it may have been applied")
         if FakeAdapter.mode == "boom":
             raise httpx.ReadError("unwrapped")
         return {"external_id": "wp_posts_1", "published_url": "https://a.example/p", "action_type": "create"}
@@ -62,6 +64,11 @@ def dbname():
     conn = psycopg2.connect(dbname=name)
     conn.autocommit = True
     cur = conn.cursor()
+    # Roles are cluster-wide; create them if missing so migrations 004/005 run their role branches.
+    cur.execute("""DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'seo_app') THEN CREATE ROLE seo_app NOLOGIN; END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'seo_worker') THEN CREATE ROLE seo_worker NOLOGIN; END IF;
+    END $$""")
     cur.execute((ROOT / "db/schema.sql").read_text())
     cur.execute((ROOT / "db/seed_alert_profiles.sql").read_text())
     for m in sorted((ROOT / "db/migrations").glob("*.sql")):   # must be re-runnable on top of schema.sql
@@ -186,3 +193,38 @@ def test_reconcile_flags_stuck_publishing_and_requeues_stuck_drafting(env):
     assert str(stuck) in out["needs_review"] and str(drafting) in out["requeued"]
     assert env.status(stuck) == "needs_review" and env.status(drafting) == "queued"
     assert env.status(fresh) == "publishing"
+
+
+
+def test_uncertain_publish_flags_needs_review_and_never_reverts(env):
+    FakeAdapter.mode = "uncertain"
+    cid = env.draft()
+    r = publish(env, cid)
+    assert r.status_code == 502 and "needs_review" in r.text
+    assert env.status(cid) == "needs_review"      # not awaiting_approval: a retry would hit the slug check
+
+
+def test_uncertain_update_keeps_the_original_for_a_manual_undo(env):
+    FakeAdapter.mode = "uncertain"
+    cid = env.draft()
+    env.cur.execute("UPDATE content_calendar SET published_external_id = 'wp_posts_9' WHERE calendar_id = %s", (cid,))
+    assert publish(env, cid).status_code == 502
+    assert env.status(cid) == "needs_review"
+    assert env.one("SELECT count(*) FROM pre_edit_snapshot WHERE calendar_id = %s", cid) == 1
+
+
+def test_draft_failed_status_and_attempt_counter_exist(env):
+    cid = env.draft("queued")
+    env.cur.execute("UPDATE content_calendar SET status = 'draft_failed', draft_attempts = 3 WHERE calendar_id = %s", (cid,))
+    assert env.status(cid) == "draft_failed"
+
+
+def test_rerunning_migration_004_does_not_reopen_the_vault(env, dbname):
+    """The old guide re-ran 004 plus a blanket GRANT, which gave seo_app back site_credentials."""
+    env.cur.execute("GRANT ALL ON TABLE site_credentials TO seo_app")        # what the old guide did
+    assert env.one("SELECT has_table_privilege('seo_app', 'site_credentials', 'SELECT')") is True
+    env.cur.execute((ROOT / "db/migrations/004_status_check_and_approval_audit.sql").read_text())
+    for priv in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+        assert env.one("SELECT has_table_privilege('seo_app', 'site_credentials', %s)", priv) is False
+    # and the app role still works everywhere else
+    assert env.one("SELECT has_table_privilege('seo_app', 'content_calendar', 'UPDATE')") is True

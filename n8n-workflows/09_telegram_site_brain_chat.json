@@ -94,7 +94,7 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ calendar_id: $json.target_id, draft_version: parseInt(String($json.version).replace(/^v/, ''), 10), telegram_user_id: $('Telegram Chat & Callback Trigger').item.json.callback_query.from.id }) }}",
-        "options": { "timeout": 60000 }
+        "options": { "timeout": 60000, "response": { "response": { "neverError": true } } }
       },
       "id": "w09_publish",
       "name": "Publish via Worker",
@@ -111,7 +111,7 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=✅ Published!\nURL: {{ $json.published_url }}\nSnapshot ID: {{ $json.snapshot_id }}",
+        "text": "=✅ Published!\nURL: {{ $json.published_url }}\nSnapshot ID: {{ $json.snapshot_id }}{{ $json.seo_meta_applied === false ? '\\n⚠️ The SEO title/description were NOT saved by WordPress (the SEO plugin does not expose them to the REST API). Set them manually.' : '' }}",
         "replyMarkup": "inlineKeyboard",
         "inlineKeyboard": {
           "rows": [
@@ -151,6 +151,7 @@
         }
       },
       "id": "w09_reject",
+      "alwaysOutputData": true,
       "name": "Mark Draft Rejected",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -188,7 +189,7 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ snapshot_id: $json.target_id, telegram_user_id: $('Telegram Chat & Callback Trigger').item.json.callback_query.from.id }) }}",
-        "options": { "timeout": 60000 }
+        "options": { "timeout": 60000, "response": { "response": { "neverError": true } } }
       },
       "id": "w09_undo",
       "name": "Rollback via Worker",
@@ -235,6 +236,165 @@
           "name": "Telegram Bot"
         }
       }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "w09_pub_ok_cond",
+              "leftValue": "={{ $json.status === 'published' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "w09_pub_ok",
+      "name": "Publish OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1460,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Action').item.json.chat_id }}",
+        "text": "=⚠️ Not published: {{ typeof $json.detail === 'string' ? $json.detail : JSON.stringify($json.detail ?? $json.error ?? $json) }}"
+      },
+      "id": "w09_pub_fail",
+      "name": "Notify Publish Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1700,
+        40
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "w09_rej_ok_cond",
+              "leftValue": "={{ !!$json.calendar_id }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "w09_rej_ok",
+      "name": "Rejected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1460,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Action').item.json.chat_id }}",
+        "text": "=⚠️ Could not reject: the draft is no longer awaiting approval, or you are not allowed to act on this site."
+      },
+      "id": "w09_rej_fail",
+      "name": "Notify Reject Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1700,
+        360
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "w09_undo_ok_cond",
+              "leftValue": "={{ $json.status === 'rolled_back' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "w09_undo_ok",
+      "name": "Rollback OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1460,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Action').item.json.chat_id }}",
+        "text": "=⚠️ Not rolled back: {{ typeof $json.detail === 'string' ? $json.detail : JSON.stringify($json.detail ?? $json.error ?? $json) }}"
+      },
+      "id": "w09_undo_fail",
+      "name": "Notify Undo Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1700,
+        520
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
     }
   ],
   "connections": {
@@ -250,9 +410,27 @@
         [{ "node": "Reply Permitted Sites", "type": "main", "index": 0 }]
       ]
     },
-    "Publish via Worker": { "main": [[{ "node": "Notify Published with Undo", "type": "main", "index": 0 }]] },
-    "Mark Draft Rejected": { "main": [[{ "node": "Notify Rejected", "type": "main", "index": 0 }]] },
-    "Rollback via Worker": { "main": [[{ "node": "Notify Rolled Back", "type": "main", "index": 0 }]] }
+    "Publish via Worker": { "main": [[{ "node": "Publish OK?", "type": "main", "index": 0 }]] },
+    "Publish OK?": {
+      "main": [
+        [{ "node": "Notify Published with Undo", "type": "main", "index": 0 }],
+        [{ "node": "Notify Publish Failed", "type": "main", "index": 0 }]
+      ]
+    },
+    "Mark Draft Rejected": { "main": [[{ "node": "Rejected?", "type": "main", "index": 0 }]] },
+    "Rejected?": {
+      "main": [
+        [{ "node": "Notify Rejected", "type": "main", "index": 0 }],
+        [{ "node": "Notify Reject Failed", "type": "main", "index": 0 }]
+      ]
+    },
+    "Rollback via Worker": { "main": [[{ "node": "Rollback OK?", "type": "main", "index": 0 }]] },
+    "Rollback OK?": {
+      "main": [
+        [{ "node": "Notify Rolled Back", "type": "main", "index": 0 }],
+        [{ "node": "Notify Undo Failed", "type": "main", "index": 0 }]
+      ]
+    }
   },
   "active": false,
   "settings": { "executionOrder": "v1" }

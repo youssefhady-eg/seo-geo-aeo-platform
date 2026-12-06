@@ -1,4 +1,4 @@
-"""Database access for the worker. Connects with the limited seo_app role (PG* env vars)."""
+"""Database access for the worker. Connects as the seo_worker role (PG* env vars), the only role that may read site_credentials."""
 from __future__ import annotations
 
 import hashlib

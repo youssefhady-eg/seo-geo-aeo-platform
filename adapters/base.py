@@ -14,6 +14,12 @@ class PlatformError(Exception):
     """The platform returned something unusable. Messages must not contain secrets."""
 
 
+class UncertainOutcome(PlatformError):
+    """A write was (or may have been) sent and its result is unknown: timeout after sending,
+    5xx, or an unreadable success body. The change may be live. Callers must NOT retry or
+    revert automatically; flag the item for a human to check the site first."""
+
+
 @dataclass(frozen=True)
 class Capabilities:
     sync: bool = False

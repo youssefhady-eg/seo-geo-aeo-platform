@@ -2,7 +2,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from adapters.base import PlatformError
+from adapters.base import PlatformError, UncertainOutcome
 from adapters.wordpress.adapter import WordPressAdapter
 from worker import app as worker_app
 
@@ -105,3 +105,57 @@ def test_undo_restores_excerpt():
     wp(handler).undo({"external_id": "wp_posts_7", "action_type": "update", "prior_title": "A",
                       "slug": "a", "prior_body_html": "<p>a</p>", "prior_meta_description": "old excerpt"})
     assert "old excerpt" in sent["body"]
+
+
+
+def _create_with(post_response):
+    """Adapter whose slug check passes and whose create POST behaves as post_response says."""
+    def handler(req):
+        if req.method == "GET":
+            return httpx.Response(200, json=[])
+        return post_response(req)
+    return wp(handler)
+
+
+DRAFT = {"title": "T", "slug": "s", "body_html": "<p>x</p>"}
+
+
+@pytest.mark.parametrize("exc", [httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("reset"), httpx.ReadError("eof")])
+def test_create_transport_error_after_send_is_uncertain(exc):
+    def boom(req):
+        raise exc
+    with pytest.raises(UncertainOutcome):
+        _create_with(boom).publish(DRAFT)
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_create_5xx_is_uncertain(status):
+    with pytest.raises(UncertainOutcome):
+        _create_with(lambda r: httpx.Response(status)).publish(DRAFT)
+
+
+@pytest.mark.parametrize("resp", [httpx.Response(201, text="<html>not json</html>"), httpx.Response(201, json={"no": "id"})])
+def test_create_success_with_unreadable_body_is_uncertain(resp):
+    with pytest.raises(UncertainOutcome):
+        _create_with(lambda r: resp).publish(DRAFT)
+
+
+def test_create_that_never_reached_the_server_is_a_plain_failure():
+    def refuse(req):
+        raise httpx.ConnectError("refused")
+    with pytest.raises(PlatformError) as err:
+        _create_with(refuse).publish(DRAFT)
+    assert not isinstance(err.value, UncertainOutcome)   # safe to retry
+
+
+def test_create_4xx_is_a_plain_failure():
+    with pytest.raises(PlatformError) as err:
+        _create_with(lambda r: httpx.Response(403)).publish(DRAFT)
+    assert not isinstance(err.value, UncertainOutcome)
+
+
+def test_updating_a_page_keeps_it_a_page():
+    def handler(req):
+        return httpx.Response(200, json={"id": 5, "link": "https://shop.example/about"})
+    res = wp(handler).publish({**DRAFT, "existing_external_id": "wp_pages_5"})
+    assert res["external_id"] == "wp_pages_5"   # was reported as wp_posts_5, so undo hit the wrong object

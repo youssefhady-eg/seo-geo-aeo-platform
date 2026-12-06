@@ -52,6 +52,8 @@
       "parameters": {
         "method": "POST",
         "url": "http://extractor:8000/extract",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "bodyParameters": {
           "parameters": [
@@ -68,6 +70,7 @@
       },
       "id": "w07_extract",
       "name": "Clean Competitor Content Extractor",
+      "credentials": { "httpHeaderAuth": { "id": "<EXTRACTOR_AUTH_CREDENTIAL_ID>", "name": "Extractor Auth" } },
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [

@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-from adapters.base import NotSupported, PlatformError
+from adapters.base import NotSupported, PlatformError, UncertainOutcome
 from adapters.registry import get_adapter
 from worker import store
 from worker.sanitize import sanitize_html
@@ -83,13 +83,15 @@ def publish(req: PublishRequest) -> dict:
     if err:
         raise _claim_error(err, "publish item")
     site_id = str(item["site_id"])
+    prior_snap = None
     try:
         site = store.load_site(site_id)
         if site is None or not site["credentials"]:
             store.revert_publish_claim(calendar_id)
             raise HTTPException(409, "Site inactive or missing credentials")
         adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"])
-        prior_snap = adapter.snapshot(item["published_external_id"]) if item.get("published_external_id") else None
+        if item.get("published_external_id"):
+            prior_snap = adapter.snapshot(item["published_external_id"])
         result = adapter.publish({
             "title": item["draft_title"],
             "slug": item["target_slug"],
@@ -103,8 +105,22 @@ def publish(req: PublishRequest) -> dict:
     except NotSupported as exc:
         store.revert_publish_claim(calendar_id)
         raise HTTPException(501, str(exc)) from exc
+    except UncertainOutcome as exc:
+        # The write may have landed. Reverting to awaiting_approval would invite a retry that is
+        # refused by the slug check (create) or loses the original for undo (update). A human checks.
+        log.error("publish outcome unknown for %s: %s", calendar_id, exc)
+        if prior_snap is not None:
+            try:
+                store.save_snapshot(site_id, calendar_id, prior_snap)  # keep the original for a manual undo
+            except Exception:
+                log.exception("could not save prior snapshot for %s", calendar_id)
+        try:
+            store.mark_needs_review(calendar_id)
+        except Exception:
+            log.critical("could not mark %s needs_review", calendar_id, exc_info=True)
+        raise HTTPException(502, f"{exc}. Item flagged needs_review: check the site before retrying.") from exc
     except PlatformError as exc:
-        # Retrying is safe: creates refuse an existing slug, updates are idempotent.
+        # The request was rejected or never sent, so nothing was applied. Safe to retry.
         store.revert_publish_claim(calendar_id)
         log.warning("publish failed for %s: %s", calendar_id, exc)
         raise HTTPException(502, str(exc)) from exc

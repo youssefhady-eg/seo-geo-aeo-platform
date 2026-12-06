@@ -26,12 +26,11 @@ Install on your Linux VPS (Ubuntu/Debian ARM64):
 * Python 3.10+ and `pip` (for running host maintenance scripts)
 * `gpg` and `aws` CLI (only if using `infra/backups/backup-offserver.sh`)
 
-Clone the private repository:
+Clone the repository:
 
 ```bash
 git clone https://github.com/youssefhady-eg/seo-geo-aeo-platform.git
 cd seo-geo-aeo-platform
-
 ```
 
 ---
@@ -40,22 +39,23 @@ cd seo-geo-aeo-platform
 
 ```bash
 cp infra/.env.example infra/.env
-
 ```
 
 Generate strong secrets (run on Linux):
 
 ```bash
-openssl rand -hex 32   # Use for N8N_ENCRYPTION_KEY, VAULT_KEY, WORKER_TOKEN, SEARXNG_SECRET
-
+openssl rand -hex 32   # Use for N8N_ENCRYPTION_KEY, VAULT_KEY, WORKER_TOKEN, EXTRACTOR_TOKEN, SEARXNG_SECRET, and the DB passwords
 ```
 
 Set the required variables in `infra/.env`:
 
 * `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` — superuser credentials (used for init, migrations, and backups only).
-* `APP_DB_PASSWORD` — password for the non-superuser `seo_app` role used by n8n and `worker`.
-* `VAULT_KEY` — encrypts `site_credentials` inside PostgreSQL. **Back this up off-server.**
+* `APP_DB_PASSWORD` — password for the `seo_app` role, used **only by n8n**. It has no access to `site_credentials`.
+* `WORKER_DB_PASSWORD` — password for the `seo_worker` role, used **only by the `worker` container**. It is the only role that can read `site_credentials`.
+* `VAULT_KEY` — encrypts `site_credentials`. It is passed to the worker container only and is never stored in the database. **Back this up off-server.**
 * `WORKER_TOKEN` — 24+ character shared secret between n8n and the internal `worker` container.
+* `EXTRACTOR_TOKEN` — a *different* 24+ character secret for the `extractor` container. It parses untrusted web pages, so it must not be able to call the worker.
+* `N8N_ALLOWED_IPS` — space-separated CIDRs allowed to open the n8n editor (your VPN or static IP).
 * `N8N_ENCRYPTION_KEY` — 32-char hex key for n8n credentials. **Back this up off-server.**
 * `SEARXNG_SECRET`, `DOMAIN_N8N`, `ACME_EMAIL` — reverse proxy and search settings.
 
@@ -68,7 +68,6 @@ Point DNS (`A` / `AAAA` record) for `DOMAIN_N8N` to your VPS IP before booting C
 ```bash
 cd infra
 docker compose --env-file .env up -d --build
-
 ```
 
 Verify all containers are healthy:
@@ -76,36 +75,51 @@ Verify all containers are healthy:
 ```bash
 docker compose ps
 docker exec seo_worker python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read().decode())"
-
 ```
 
 Expected worker output: `{"status":"ok"}`.
 
-> **Note:** `db/schema.sql`, `db/seed_alert_profiles.sql`, and `db/init_app_role.sh` run automatically on **first boot only** (empty `pgdata` volume).
+> **Note:** `db/schema.sql`, `db/seed_alert_profiles.sql`, `db/init_app_role.sh` and migrations `001`–`006` run automatically on **first boot only** (empty `pgdata` volume), in that order. A fresh install needs nothing from section 4 except the skills sync.
 
 ---
 
-## 4. Run Migrations & Sync Skills
+## 4. Migrations & Sync Skills
 
-From the repository root:
+**Fresh install:** the migrations already ran on first boot. Skip to "Sync skills" below.
+
+**Upgrading an existing database:** apply the migrations you have not run yet, in numeric order. They are idempotent. Do **not** run a blanket `GRANT ... ON ALL TABLES ... TO seo_app`: that gives n8n back access to `site_credentials`.
 
 ```bash
 set -a; source infra/.env; set +a
+for m in db/migrations/00{1,2,3,4,5,6}_*.sql; do
+  echo "== $m"
+  docker exec -i seo_postgres psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" < "$m"
+done
+```
 
-# Apply migrations (idempotent; 004 adds the publishing/rolled_back/needs_review statuses and default grants)
-docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/001_draft_publish_undo.sql
-docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/002_weekly_audit_reports.sql
-docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/003_state_machine_and_timestamps.sql
-docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/migrations/004_status_check_and_approval_audit.sql
+A database created before the role split has no `seo_worker` role, and the first-boot role script will not run again. Create it once, *before* running `005`:
 
-# Grant seo_app access to newly created tables
-docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
-  "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO seo_app; GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO seo_app;"
+```bash
+docker exec -i seo_postgres psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  -v pw="$WORKER_DB_PASSWORD" -v db="$POSTGRES_DB" <<'SQL'
+CREATE ROLE seo_worker LOGIN PASSWORD :'pw' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+GRANT CONNECT ON DATABASE :"db" TO seo_worker;
+GRANT USAGE ON SCHEMA public TO seo_worker;
+SQL
+```
 
-# Sync Markdown skills into PostgreSQL
+Verify the isolation (expected output: `f` for `seo_app`, `t` for `seo_worker`):
+
+```bash
+docker exec -i seo_postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
+  "SELECT has_table_privilege('seo_app','site_credentials','SELECT'), has_table_privilege('seo_worker','site_credentials','SELECT');"
+```
+
+Sync skills:
+
+```bash
 pip install -r requirements.txt
 python3 scripts/sync_skills_to_pg.py
-
 ```
 
 ---
@@ -116,6 +130,7 @@ python3 scripts/sync_skills_to_pg.py
 2. Create these credentials in n8n:
 * **PostgreSQL Site Brain** (`Postgres`): Host `postgres`, Port `5432`, Database `<POSTGRES_DB>`, User `seo_app`, Password `<APP_DB_PASSWORD>`.
 * **Worker Auth** (`Header Auth`): Name `Authorization`, Value `Bearer <WORKER_TOKEN>`.
+* **Extractor Auth** (`Header Auth`): Name `Authorization`, Value `Bearer <EXTRACTOR_TOKEN>`. Used only by workflow 07.
 * **Webhook Header Auth** (`Header Auth`): Name `X-Webhook-Secret`, Value `<YOUR_WEBHOOK_SECRET>`.
 * **OpenRouter Auth** (`Header Auth`): Name `Authorization`, Value `Bearer <YOUR_OPENROUTER_API_KEY>`.
 * **PageSpeed API Key** (`Query Auth`): Name `key`, Value `<YOUR_GOOGLE_PSI_API_KEY>`.
@@ -127,11 +142,13 @@ python3 scripts/sync_skills_to_pg.py
 * `02_sync_site_brain.json`
 * `03_weekly_audit_cwv_geo_aeo.json`
 * `06_high_volume_blog_pipeline.json`
+* `07_research_calendar_decay.json`
 * `09_telegram_site_brain_chat.json`
+* `10_reconcile_stuck_items.json`
 * `99_global_error_handler.json`
 
 
-4. In `99_global_error_handler.json`, replace `<TELEGRAM_ADMIN_CHAT_ID>` with your numeric Telegram chat ID, then set it as the **Error Workflow** in n8n Settings.
+4. In `99_global_error_handler.json` **and** `10_reconcile_stuck_items.json`, replace `<TELEGRAM_ADMIN_CHAT_ID>` with your numeric Telegram chat ID, then set `99` as the **Error Workflow** in n8n Settings.
 5. Bind the credentials in each imported workflow and toggle them **Active**.
 
 ---
@@ -155,7 +172,6 @@ curl -X POST "https://<DOMAIN_N8N>/webhook/provision-site" \
       "has_cms_write": true
     }
   }'
-
 ```
 
 
@@ -178,7 +194,6 @@ curl -X POST "https://<DOMAIN_N8N>/webhook/provision-site" \
 * **Offboard a Client:**
 ```bash
 python3 scripts/offboard_site.py --site-id <SITE_UUID> --confirm-purge
-
 ```
 
 
@@ -186,12 +201,14 @@ Exports a full JSON archive (including snapshots, metrics, and alerts) before pu
 * **Automated Off-Server Backups:** Add to host crontab (dumps both `seo_brain` and `n8n` DBs, exports workflows, encrypts with GPG, uploads to S3/R2/B2):
 ```cron
 0 3 * * * /path/to/seo-geo-aeo-platform/infra/backups/backup-offserver.sh >> /var/log/seo-backup.log 2>&1
-
 ```
 
 ### Stuck items
 
-`POST http://worker:8000/reconcile` (Worker Auth) flags rows stuck in `publishing` for 15+ minutes as `needs_review` and requeues rows stuck in `drafting` for 30+ minutes. Schedule it from an n8n workflow every 10 minutes. A `needs_review` item may already be live: check the site before re-queueing it by hand.
+Workflow `10_reconcile_stuck_items.json` calls `POST http://worker:8000/reconcile` every 10 minutes. It flags rows stuck in `publishing` for 15+ minutes as `needs_review`, requeues rows stuck in `drafting` for 30+ minutes, and alerts the admin chat when anything was flagged.
+
+* **`needs_review`** means a publish was attempted and its outcome is unknown (a timeout after the request was sent, a 5xx, or a crash). The post may already be live. Check the site first, then either set `status = 'published'` with the `published_url`, or set it back to `awaiting_approval` if nothing was created.
+* **`draft_failed`** means drafting failed 3 times. The approval chat is told. After fixing the cause, run `UPDATE content_calendar SET status = 'queued', draft_attempts = 0 WHERE calendar_id = '<ID>';`.
 
 ### Approvals
 

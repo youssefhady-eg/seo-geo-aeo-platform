@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from adapters.base import Adapter, Capabilities, ContentItem, PlatformError
+from adapters.base import Adapter, Capabilities, ContentItem, PlatformError, UncertainOutcome
 
 PER_PAGE = 100
 MAX_PAGES = 200
@@ -103,6 +103,22 @@ class WordPressAdapter(Adapter):
         except httpx.HTTPError as exc:
             raise PlatformError(f"WordPress {what}: {type(exc).__name__}") from exc
 
+    # Errors raised before any byte of the request reached the server: safe to treat as "not applied".
+    _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+    @classmethod
+    def _send_write(cls, client: httpx.Client, method: str, path: str, what: str, **kwargs: Any) -> httpx.Response:
+        """Like _send, for requests that change the site. Once the request may have been delivered,
+        a transport error (read timeout, reset connection) means the outcome is unknown, not 'failed'."""
+        try:
+            return client.request(method, path, **kwargs)
+        except cls._NOT_SENT as exc:
+            raise PlatformError(f"WordPress {what}: {type(exc).__name__}") from exc
+        except httpx.HTTPError as exc:
+            raise UncertainOutcome(
+                f"WordPress {what}: {type(exc).__name__} after the request was sent; it may have been applied"
+            ) from exc
+
     @staticmethod
     def _json(resp: httpx.Response, what: str) -> Any:
         try:
@@ -155,7 +171,7 @@ class WordPressAdapter(Adapter):
         with httpx.Client(**self._client_args) as client:
             if existing_ext_id:
                 endpoint, post_id = _parse_wp_id(existing_ext_id)
-                resp = self._send(client, "POST", f"/wp-json/wp/v2/{endpoint}/{post_id}", "publish", json=payload)
+                resp = self._send_write(client, "POST", f"/wp-json/wp/v2/{endpoint}/{post_id}", "publish", json=payload)
                 action = "update"
             else:
                 check = self._send(client, "GET", "/wp-json/wp/v2/posts", "slug check",
@@ -164,18 +180,25 @@ class WordPressAdapter(Adapter):
                     raise PlatformError(f"WordPress slug check: HTTP {check.status_code}")
                 if self._json(check, "slug check"):
                     raise PlatformError(f"Slug '{slug}' already exists in WordPress; refusing to overwrite.")
-                resp = self._send(client, "POST", "/wp-json/wp/v2/posts", "publish", json=payload)
+                endpoint = "posts"
+                resp = self._send_write(client, "POST", "/wp-json/wp/v2/posts", "publish", json=payload)
                 action = "create"
+            if resp.status_code >= 500 or resp.status_code == 408:
+                # A gateway timeout (504) often means WordPress finished the write after the proxy gave up.
+                raise UncertainOutcome(f"WordPress publish: HTTP {resp.status_code}; it may have been applied")
             if resp.status_code not in (200, 201):
                 raise PlatformError(f"WordPress publish: HTTP {resp.status_code}")
-            data = self._json(resp, "publish")
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise UncertainOutcome("WordPress publish: success status but unreadable body; the post may be live") from exc
         if not isinstance(data, dict) or "id" not in data:
-            raise PlatformError("WordPress publish: unexpected response shape")
+            raise UncertainOutcome("WordPress publish: success status but unexpected body; the post may be live")
         # WordPress silently drops meta keys that no plugin registered for REST writes,
         # so echo-check them instead of assuming the SEO title/description were saved.
         echoed = data.get("meta") if isinstance(data.get("meta"), dict) else {}
         return {
-            "external_id": f"wp_posts_{data['id']}",
+            "external_id": f"wp_{endpoint}_{data['id']}",
             "published_url": data.get("link", ""),
             "action_type": action,
             "seo_meta_applied": all(echoed.get(k) == v for k, v in meta.items()) if meta else None,
