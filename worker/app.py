@@ -14,6 +14,7 @@ from adapters.registry import get_adapter
 from worker import store
 from worker.sanitize import sanitize_html
 from worker.audit import run_aeo_audit
+from typing import Any
 
 log = logging.getLogger("worker")
 app = FastAPI(title="SEO Worker", docs_url=None, redoc_url=None, openapi_url=None)
@@ -192,3 +193,23 @@ def audit_aeo(req: AuditRequest) -> dict:
         log.warning("audit failed for site %s: %s", site_id, exc)
         raise HTTPException(502, f"Audit fetch failed: {type(exc).__name__}") from exc
     return {"site_id": site_id, "domain": site["domain"], **report}
+
+class CredentialsRequest(BaseModel):
+    site_id: UUID
+    credentials: dict[str, Any]
+    has_cms_write: bool = False
+    has_gsc_read: bool = False
+    has_ga4_read: bool = False
+
+
+@app.post("/credentials", dependencies=[Depends(require_token)])
+def store_credentials(req: CredentialsRequest) -> dict:
+    try:
+        ok = store.save_credentials(
+            str(req.site_id), req.credentials, req.has_cms_write, req.has_gsc_read, req.has_ga4_read
+        )
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if not ok:
+        raise HTTPException(404, "Unknown or inactive site")
+    return {"site_id": str(req.site_id), "credentials_stored": True}

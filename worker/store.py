@@ -5,7 +5,7 @@ import hashlib
 import json
 from contextlib import contextmanager
 from typing import Any, Iterator
-
+import os
 import psycopg2
 from psycopg2.extras import RealDictCursor, execute_batch
 
@@ -25,20 +25,59 @@ def transaction() -> Iterator[Any]:
         conn.close()
 
 
+def _vault_key() -> str:
+    key = os.environ.get("VAULT_KEY", "")
+    if len(key) < 24:
+        raise RuntimeError("VAULT_KEY is missing or shorter than 24 characters")
+    return key
+
+
 def load_site(site_id: str) -> dict[str, Any] | None:
-    """Returns the site with decrypted credentials. The vault key never leaves PostgreSQL."""
+    """Returns the site with decrypted credentials using the worker-only VAULT_KEY."""
+    key = _vault_key()
     with transaction() as cur:
         cur.execute(
             "SELECT s.domain, s.platform_adapter, "
-            "pgp_sym_decrypt(c.encrypted_payload, current_setting('app.vault_key')) AS credentials "
+            "CASE WHEN c.encrypted_payload IS NOT NULL "
+            "THEN pgp_sym_decrypt(c.encrypted_payload, %s) END AS credentials "
             "FROM sites s LEFT JOIN site_credentials c USING (site_id) "
-            "WHERE s.site_id = %s AND s.is_active", (site_id,))
+            "WHERE s.site_id = %s AND s.is_active",
+            (key, site_id),
+        )
         row = cur.fetchone()
     if row is None:
         return None
     site = dict(row)
     site["credentials"] = json.loads(site["credentials"]) if site["credentials"] else None
     return site
+
+
+def save_credentials(
+    site_id: str,
+    credentials: dict[str, Any],
+    has_cms_write: bool = False,
+    has_gsc_read: bool = False,
+    has_ga4_read: bool = False,
+) -> bool:
+    """Encrypts and stores credentials for an active site."""
+    key = _vault_key()
+    payload = json.dumps(credentials)
+    with transaction() as cur:
+        cur.execute("SELECT 1 FROM sites WHERE site_id = %s AND is_active", (site_id,))
+        if cur.fetchone() is None:
+            return False
+        cur.execute(
+            "INSERT INTO site_credentials (site_id, encrypted_payload, has_cms_write, has_gsc_read, has_ga4_read) "
+            "VALUES (%s, pgp_sym_encrypt(%s, %s), %s, %s, %s) "
+            "ON CONFLICT (site_id) DO UPDATE SET "
+            "encrypted_payload = EXCLUDED.encrypted_payload, "
+            "has_cms_write = EXCLUDED.has_cms_write, "
+            "has_gsc_read = EXCLUDED.has_gsc_read, "
+            "has_ga4_read = EXCLUDED.has_ga4_read, "
+            "rotated_at = NOW()",
+            (site_id, payload, key, has_cms_write, has_gsc_read, has_ga4_read),
+        )
+    return True
 
 
 def save_items(site_id: str, prefix: str, items: list[ContentItem]) -> dict[str, int]:

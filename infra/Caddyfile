@@ -5,20 +5,19 @@
 {$DOMAIN_N8N} {
     encode gzip zstd
 
-    # Public Telegram & CMS webhook endpoints
-    @webhooks path /webhook/* /webhook-test/*
+    # Public webhook endpoints only (no /webhook-test/*)
+    @webhooks path /webhook/*
     handle @webhooks {
         reverse_proxy n8n:5678
     }
 
-    # n8n editor UI
-    handle {
+    # Restrict n8n editor UI to trusted IPs / VPN CIDR
+    @admin remote_ip {$N8N_ALLOWED_IPS:127.0.0.1/32}
+    handle @admin {
         reverse_proxy n8n:5678
     }
-}
 
-{$DOMAIN_PREVIEW} {
-    encode gzip zstd
-    root * /srv/docs
-    file_server
+    handle {
+        respond "Forbidden" 403
+    }
 }

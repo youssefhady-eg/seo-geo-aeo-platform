@@ -12,10 +12,7 @@
       "name": "Webhook Provision Site",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [
-        240,
-        300
-      ],
+      "position": [220, 300],
       "credentials": {
         "httpHeaderAuth": {
           "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
@@ -26,37 +23,75 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "WITH input AS (SELECT $2::text AS domain WHERE $2::text ~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'),\nsite AS (\n  INSERT INTO sites (tenant_id, domain, platform_adapter, niche, gsc_property, ga4_property_id, alert_profile_id, report_mode, telegram_approval_chat_id, monthly_post_quota, monthly_token_cap, en_enabled, ar_enabled, ar_dialect)\n  SELECT $1::uuid, input.domain, $3, $4, $5, $6, $7, $8, $9::bigint, $10::int, $11::bigint, $12::boolean, $13::boolean, $14 FROM input\n  ON CONFLICT (domain) DO UPDATE SET platform_adapter = EXCLUDED.platform_adapter, monthly_post_quota = EXCLUDED.monthly_post_quota, alert_profile_id = EXCLUDED.alert_profile_id, ar_dialect = EXCLUDED.ar_dialect, updated_at = NOW()\n  WHERE sites.tenant_id = EXCLUDED.tenant_id\n  RETURNING site_id, domain, platform_adapter, monthly_post_quota\n),\nvault AS (\n  INSERT INTO site_credentials (site_id, encrypted_payload, has_cms_write, has_gsc_read, has_ga4_read)\n  SELECT site_id, pgp_sym_encrypt($15, current_setting('app.vault_key')), $16::boolean, $17::boolean, $18::boolean FROM site WHERE $15 <> ''\n  ON CONFLICT (site_id) DO UPDATE SET encrypted_payload = EXCLUDED.encrypted_payload, has_cms_write = EXCLUDED.has_cms_write, has_gsc_read = EXCLUDED.has_gsc_read, has_ga4_read = EXCLUDED.has_ga4_read, rotated_at = NOW()\n  RETURNING site_id\n)\nSELECT site.*, EXISTS (SELECT 1 FROM vault) AS credentials_stored, 1 / (SELECT COUNT(*) FROM site)::int AS accepted\nFROM (SELECT 1) one LEFT JOIN site ON TRUE;",
+        "query": "WITH input AS (SELECT $2::text AS domain WHERE $2::text ~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'),\nsite AS (\n  INSERT INTO sites (tenant_id, domain, platform_adapter, niche, gsc_property, ga4_property_id, alert_profile_id, report_mode, telegram_approval_chat_id, monthly_post_quota, monthly_token_cap, en_enabled, ar_enabled, ar_dialect)\n  SELECT $1::uuid, input.domain, $3, $4, $5, $6, $7, $8, $9::bigint, $10::int, $11::bigint, $12::boolean, $13::boolean, $14 FROM input\n  ON CONFLICT (domain) DO UPDATE SET platform_adapter = EXCLUDED.platform_adapter, monthly_post_quota = EXCLUDED.monthly_post_quota, alert_profile_id = EXCLUDED.alert_profile_id, ar_dialect = EXCLUDED.ar_dialect, updated_at = NOW()\n  WHERE sites.tenant_id = EXCLUDED.tenant_id\n  RETURNING site_id, domain, platform_adapter, monthly_post_quota\n)\nSELECT site.*, 1 / (SELECT COUNT(*) FROM site)::int AS accepted\nFROM (SELECT 1) one LEFT JOIN site ON TRUE;",
         "options": {
-          "queryReplacement": "={{ [$json.body.tenant_id, $json.body.domain, $json.body.platform_adapter, $json.body.niche || '', $json.body.gsc_property || '', $json.body.ga4_property_id || '', $json.body.alert_profile_id || '02_conservative', $json.body.report_mode || 'internal_review', $json.body.telegram_approval_chat_id, $json.body.monthly_post_quota ?? 10, $json.body.monthly_token_cap ?? 2500000, $json.body.en_enabled !== false, $json.body.ar_enabled !== false, $json.body.ar_dialect || 'msa', $json.body.credentials ? JSON.stringify($json.body.credentials) : '', $json.body.credentials?.has_cms_write === true, $json.body.credentials?.has_gsc_read === true, $json.body.credentials?.has_ga4_read === true] }}"
+          "queryReplacement": "={{ [$json.body.tenant_id, $json.body.domain, $json.body.platform_adapter, $json.body.niche || '', $json.body.gsc_property || '', $json.body.ga4_property_id || '', $json.body.alert_profile_id || '02_conservative', $json.body.report_mode || 'internal_review', $json.body.telegram_approval_chat_id, $json.body.monthly_post_quota ?? 10, $json.body.monthly_token_cap ?? 2500000, $json.body.en_enabled !== false, $json.body.ar_enabled !== false, $json.body.ar_dialect || 'msa'] }}"
         }
       },
       "id": "w01_pg_site",
-      "name": "Provision Site and Vault",
+      "name": "Provision Site",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [
-        500,
-        300
-      ],
+      "position": [460, 300],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
           "name": "PostgreSQL Site Brain"
         }
       }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
+          "conditions": [
+            {
+              "id": "has_creds",
+              "leftValue": "={{ Boolean($('Webhook Provision Site').item.json.body.credentials) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "w01_has_creds",
+      "name": "Has Credentials?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/credentials",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ site_id: $json.site_id, credentials: $('Webhook Provision Site').item.json.body.credentials, has_cms_write: $('Webhook Provision Site').item.json.body.credentials?.has_cms_write === true, has_gsc_read: $('Webhook Provision Site').item.json.body.credentials?.has_gsc_read === true, has_ga4_read: $('Webhook Provision Site').item.json.body.credentials?.has_ga4_read === true }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "w01_store_creds",
+      "name": "Store Encrypted Credentials via Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 220],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
     }
   ],
   "connections": {
-    "Webhook Provision Site": {
+    "Webhook Provision Site": { "main": [[{ "node": "Provision Site", "type": "main", "index": 0 }]] },
+    "Provision Site": { "main": [[{ "node": "Has Credentials?", "type": "main", "index": 0 }]] },
+    "Has Credentials?": {
       "main": [
-        [
-          {
-            "node": "Provision Site and Vault",
-            "type": "main",
-            "index": 0
-          }
-        ]
+        [{ "node": "Store Encrypted Credentials via Worker", "type": "main", "index": 0 }],
+        []
       ]
     }
   },
