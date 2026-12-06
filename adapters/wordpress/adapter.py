@@ -44,7 +44,7 @@ class WordPressAdapter(Adapter):
         if not user or not password:
             raise PlatformError("WordPress credentials need app_user and app_password")
         self._client_args: dict[str, Any] = {
-            "base_url": f"https://{domain}", "auth": (user, password), "timeout": 25.0,
+            "base_url": domain if domain.startswith(("http://", "https://")) else f"https://{domain}", "auth": (user, password), "timeout": 25.0,
             "follow_redirects": False, "transport": transport,
         }
 
@@ -153,7 +153,6 @@ class WordPressAdapter(Adapter):
         slug = draft["slug"]
         payload: dict[str, Any] = {
             "title": draft["title"],
-            "slug": slug,
             "content": draft["body_html"],
             "status": "publish",
         }
@@ -174,12 +173,14 @@ class WordPressAdapter(Adapter):
                 resp = self._send_write(client, "POST", f"/wp-json/wp/v2/{endpoint}/{post_id}", "publish", json=payload)
                 action = "update"
             else:
-                check = self._send(client, "GET", "/wp-json/wp/v2/posts", "slug check",
-                                   params={"slug": slug, "status": "any"})
-                if check.status_code != 200:
-                    raise PlatformError(f"WordPress slug check: HTTP {check.status_code}")
-                if self._json(check, "slug check"):
-                    raise PlatformError(f"Slug '{slug}' already exists in WordPress; refusing to overwrite.")
+                if slug:
+                    payload["slug"] = slug
+                    check = self._send(client, "GET", "/wp-json/wp/v2/posts", "slug check",
+                                       params={"slug": slug, "status": "any"})
+                    if check.status_code != 200:
+                        raise PlatformError(f"WordPress slug check: HTTP {check.status_code}")
+                    if self._json(check, "slug check"):
+                        raise PlatformError(f"Slug '{slug}' already exists in WordPress; refusing to overwrite.")
                 endpoint = "posts"
                 resp = self._send_write(client, "POST", "/wp-json/wp/v2/posts", "publish", json=payload)
                 action = "create"

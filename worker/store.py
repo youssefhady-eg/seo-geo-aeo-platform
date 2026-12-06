@@ -205,7 +205,7 @@ def save_snapshot(site_id: str, calendar_id: str, snap: dict[str, Any]) -> str:
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING snapshot_id",
             (
                 site_id, calendar_id, snap.get("external_id"), snap.get("action_type", "update"),
-                snap.get("url", ""), snap.get("slug", ""), snap.get("prior_title"),
+                snap.get("url", ""), (snap.get("slug") or (snap.get("url") or "").rstrip("/").rsplit("/", 1)[-1]), snap.get("prior_title"),
                 snap.get("prior_meta_title"), snap.get("prior_meta_description"), snap.get("prior_body_html"),
             ),
         )
