@@ -5,8 +5,11 @@ Usage: python3 site_check.py example.com [--pricing /pricing] [--out aeo/site-ch
 """
 import argparse
 import gzip
+import http.client
+import ipaddress
 import json
 import re
+import socket
 import ssl
 import sys
 import urllib.error
@@ -61,6 +64,78 @@ BOILERPLATE = re.compile(r"/(terms|tos|privacy|legal|cookies?|careers|jobs|secur
 
 CTX = ssl.create_default_context()
 
+# --- SSRF guard -------------------------------------------------------------------------------
+# This script is run by the worker on behalf of a caller, against a site the caller names. Every
+# request it makes (the site, redirects, sitemap entries, subdomains) must stay on public addresses.
+# The check is made on the address the socket actually connected to, before any request is sent,
+# so redirects and DNS rebinding cannot reach internal services.
+DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+PRICING_RE = re.compile(r"^/(?!/)[A-Za-z0-9._~%/-]*$")   # a path only: no '@', ':', '?', '#' or '\\'
+
+
+def valid_domain(domain):
+    """A bare hostname: no scheme, port, credentials or path."""
+    return bool(domain) and len(domain) <= 253 and bool(DOMAIN_RE.match(domain))
+
+
+def valid_pricing_path(path):
+    return bool(path) and len(path) <= 200 and bool(PRICING_RE.match(path))
+
+
+def same_site(url, domain):
+    host = (urlparse(url).hostname or "").lower()
+    root = domain.removeprefix("www.")
+    return host == root or host == "www." + root or host.endswith("." + root)
+
+
+def _peer_ok(ip, port):
+    """True if the script may talk to this address. Tests replace this to use local servers."""
+    return ipaddress.ip_address(ip.split("%")[0]).is_global
+
+
+def _guarded_connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    sock = socket.create_connection(address, timeout, source_address)
+    ip, port = sock.getpeername()[:2]
+    if not _peer_ok(ip, port):
+        sock.close()
+        raise urllib.error.URLError(f"refusing to connect to non-public address {ip}")
+    return sock
+
+
+class _GuardedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = _guarded_connect
+
+
+class _GuardedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = _guarded_connect   # runs before the TLS handshake
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_GuardedHTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_GuardedHTTPSConnection, req, context=CTX)
+
+
+def _build_opener():
+    # Only http/https, never proxies from the environment, and no file:/ftp:/data: handlers.
+    opener = urllib.request.OpenerDirector()
+    for h in (urllib.request.ProxyHandler({}), urllib.request.UnknownHandler(), _HTTPHandler(),
+              urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+              urllib.request.HTTPErrorProcessor(), _HTTPSHandler()):
+        opener.add_handler(h)
+    return opener
+
+
+OPENER = _build_opener()
+
 
 def fetch(url, ua=BROWSER_UA, limit=5_000_000, tries=2):
     """Return (status, headers, text, final_url). status is None when the request never got an answer."""
@@ -72,10 +147,12 @@ def fetch(url, ua=BROWSER_UA, limit=5_000_000, tries=2):
 
 
 def _fetch_once(url, ua, limit):
+    if urlparse(url).scheme not in ("http", "https"):
+        return None, {}, "ERROR: only http and https URLs are fetched", url
     req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": "*/*",
                                                "Accept-Encoding": "gzip"})
     try:
-        with urllib.request.urlopen(req, timeout=20, context=CTX) as r:
+        with OPENER.open(req, timeout=20) as r:
             body = r.read(limit)
             if r.headers.get("Content-Encoding") == "gzip" or body[:2] == b"\x1f\x8b":
                 try:
@@ -305,6 +382,9 @@ def sitemap_info(base, robots_txt):
         if sm in seen:
             continue
         seen.add(sm)
+        if not same_site(sm, urlparse(base).hostname or ""):
+            errors.append(f"{sm}: skipped, the sitemap is on a different site")
+            continue
         status, _, body, _ = fetch(sm)
         children_read += 1
         if status is None:
@@ -344,7 +424,13 @@ def main():
     ap.add_argument("--out")
     args = ap.parse_args()
 
-    domain = re.sub(r"^https?://", "", args.domain).strip("/")
+    domain = re.sub(r"^https?://", "", args.domain).strip("/").lower()
+    if not valid_domain(domain):
+        print("The domain must be a plain hostname such as example.com (no port, path or credentials).")
+        return 2
+    if not valid_pricing_path(args.pricing):
+        print("--pricing must be a path that starts with / such as /pricing.")
+        return 2
     base = "https://" + domain
     report, problems = {"domain": domain}, []
 
@@ -445,9 +531,9 @@ def main():
         problems.extend(robots_problems(sub, s_blocked))
 
     if args.crawl:
-        same_site = [u for u in sitemap_urls if norm(u).split("/")[0].endswith(domain.removeprefix("www."))]
+        on_site = [u for u in sitemap_urls if same_site(u, domain)]
         must = [base + "/", base + args.pricing]
-        rows, crawl_problems, crawl_unreachable = crawl(must + [u for u in same_site if norm(u) not in {norm(m) for m in must}], args.crawl)
+        rows, crawl_problems, crawl_unreachable = crawl(must + [u for u in on_site if norm(u) not in {norm(m) for m in must}], args.crawl)
         report["crawl"] = rows
         problems.extend(crawl_problems)
         unreachable.extend(crawl_unreachable)

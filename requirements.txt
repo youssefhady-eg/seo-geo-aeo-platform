@@ -6,3 +6,4 @@ trafilatura
 pydantic
 pillow
 nh3
+beautifulsoup4

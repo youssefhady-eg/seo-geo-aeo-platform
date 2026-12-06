@@ -20,6 +20,7 @@
       - ../db/migrations/004_status_check_and_approval_audit.sql:/docker-entrypoint-initdb.d/07_mig_004.sql:ro
       - ../db/migrations/005_isolate_vault_role.sql:/docker-entrypoint-initdb.d/08_mig_005.sql:ro
       - ../db/migrations/006_draft_attempts.sql:/docker-entrypoint-initdb.d/09_mig_006.sql:ro
+      - ../db/migrations/007_transient_retries.sql:/docker-entrypoint-initdb.d/10_mig_007.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:

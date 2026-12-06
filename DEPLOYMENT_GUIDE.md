@@ -79,7 +79,7 @@ docker exec seo_worker python -c "import urllib.request; print(urllib.request.ur
 
 Expected worker output: `{"status":"ok"}`.
 
-> **Note:** `db/schema.sql`, `db/seed_alert_profiles.sql`, `db/init_app_role.sh` and migrations `001`–`006` run automatically on **first boot only** (empty `pgdata` volume), in that order. A fresh install needs nothing from section 4 except the skills sync.
+> **Note:** `db/schema.sql`, `db/seed_alert_profiles.sql`, `db/init_app_role.sh` and migrations `001`–`007` run automatically on **first boot only** (empty `pgdata` volume), in that order. A fresh install needs nothing from section 4 except the skills sync.
 
 ---
 
@@ -91,7 +91,7 @@ Expected worker output: `{"status":"ok"}`.
 
 ```bash
 set -a; source infra/.env; set +a
-for m in db/migrations/00{1,2,3,4,5,6}_*.sql; do
+for m in db/migrations/00{1,2,3,4,5,6,7}_*.sql; do
   echo "== $m"
   docker exec -i seo_postgres psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" < "$m"
 done

@@ -176,6 +176,7 @@ CREATE TABLE content_calendar (
     day3_indexed BOOLEAN,
     day7_indexed BOOLEAN,
     draft_attempts INT NOT NULL DEFAULT 0,
+    transient_retries INT NOT NULL DEFAULT 0,
     approved_by_user_id UUID REFERENCES users(user_id) ON DELETE SET NULL,
     approved_at TIMESTAMPTZ,
     UNIQUE (site_id, language, target_keyword)

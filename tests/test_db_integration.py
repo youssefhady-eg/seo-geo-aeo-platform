@@ -228,3 +228,33 @@ def test_rerunning_migration_004_does_not_reopen_the_vault(env, dbname):
         assert env.one("SELECT has_table_privilege('seo_app', 'site_credentials', %s)", priv) is False
     # and the app role still works everywhere else
     assert env.one("SELECT has_table_privilege('seo_app', 'content_calendar', 'UPDATE')") is True
+
+
+def _wf06_reset(env, cid, transient):
+    """Runs WF 06's real 'Reset Stuck Item to Queued' SQL (n8n $1/$2 placeholders -> psycopg2)."""
+    import json as _json
+    import pathlib
+    wf = _json.loads((pathlib.Path(__file__).resolve().parent.parent / "n8n-workflows" / "06_high_volume_blog_pipeline.json").read_text(encoding="utf-8"))
+    sql = next(n for n in wf["nodes"] if n["name"] == "Reset Stuck Item to Queued")["parameters"]["query"]
+    env.cur.execute(sql.replace("$1", "%(a)s").replace("$2", "%(b)s"), {"a": str(cid), "b": transient})
+    return env.cur.fetchone()
+
+
+def test_wf06_bad_output_gives_up_after_three_attempts(env):
+    cid = env.draft("drafting")
+    states = [_wf06_reset(env, cid, False)[1] for _ in range(3)]
+    assert states == ["queued", "queued", "draft_failed"]
+
+
+def test_wf06_provider_errors_get_a_larger_but_finite_cap(env):
+    cid = env.draft("drafting")
+    states = [_wf06_reset(env, cid, True)[1] for _ in range(10)]
+    assert states[:9] == ["queued"] * 9 and states[9] == "draft_failed"
+    assert env.one("SELECT draft_attempts FROM content_calendar WHERE calendar_id=%s", cid) == 0   # not blamed on the model
+
+
+def test_wf06_counters_are_independent(env):
+    cid = env.draft("drafting")
+    for _ in range(9):
+        _wf06_reset(env, cid, True)
+    assert _wf06_reset(env, cid, False)[1] == "queued"     # 9 provider errors do not eat the bad-output budget

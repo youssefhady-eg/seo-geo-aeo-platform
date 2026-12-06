@@ -134,3 +134,48 @@ def test_wf06_blocks_jsonld_leak_and_spares_transient_rate_limits():
     assert "@context" in parse_js
     assert "transient_error" in parse_js
     assert "$2::boolean" in reset_sql
+
+
+def _transient_regex():
+    """Pulls the JS regex out of WF 06's Parse node and compiles it as a Python regex."""
+    js = nodes_by_name(load("06_high_volume_blog_pipeline.json"))["Parse Draft & Tokens"]["parameters"]["jsCode"]
+    literal = re.search(r"const transient = /(.*)/i\.test", js).group(1)
+    return re.compile(literal, re.I)
+
+
+@pytest.mark.parametrize("msg", [
+    '429 - {"error":{"message":"Rate limit exceeded"}}',
+    '{"message":"Provider returned error","code":503}',
+    "The service is receiving too many requests from you",
+    "timeout of 120000ms exceeded (ETIMEDOUT)",
+    "Request failed with status code 502",
+])
+def test_wf06_provider_trouble_counts_as_transient(msg):
+    assert _transient_regex().search(msg)
+
+
+@pytest.mark.parametrize("msg", [
+    "Unexpected non-whitespace character after JSON at position 503 (line 1 column 504)",
+    "Missing body_html", "Empty LLM response", "Raw JSON-LD leaked into body_html",
+    '{"error":{"code":400,"message":"bad request"}}',
+])
+def test_wf06_bad_model_output_is_not_mistaken_for_a_rate_limit(msg):
+    assert not _transient_regex().search(msg)
+
+
+def test_wf06_does_not_ask_for_json_ld_it_never_uses():
+    js = nodes_by_name(load("06_high_volume_blog_pipeline.json"))["Build OpenRouter Request"]["parameters"]["jsCode"]
+    assert "json_ld" not in js
+
+
+def test_blog_drafting_never_loads_the_openaeo_agent_playbook():
+    text = (ROOT / "skills" / "skill_openaeo_readiness.md").read_text(encoding="utf-8")
+    front = text.split("---")[1]
+    assert "agent_step: research" in front
+    assert "From the makers of this skill" not in text and "spreadjam.com" not in text
+
+
+def test_vendored_mit_code_ships_its_license_notices():
+    notice = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert notice.count("Permission is hereby granted") == 2
+    assert "openaeo contributors" in notice and "GooseWorks" in notice

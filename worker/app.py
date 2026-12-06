@@ -7,7 +7,7 @@ import os
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from adapters.base import NotSupported, PlatformError, UncertainOutcome
 from adapters.registry import get_adapter
@@ -234,33 +234,48 @@ def store_credentials(req: CredentialsRequest) -> dict:
 class OpenAEORequest(BaseModel):
     domain: str
     pricing: str | None = None
-    crawl: int = 0
+    crawl: int = Field(default=0, ge=0, le=20)
+
+
+# What the subprocess is allowed to see. It must not inherit VAULT_KEY, PG* or WORKER_TOKEN.
+_SUBPROCESS_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR")
 
 
 @app.post("/audit/openaeo", dependencies=[Depends(require_token)])
 def audit_openaeo(req: OpenAEORequest) -> dict:
     import json as _json
+    import os as _os
     import subprocess as _sp
     import sys as _sys
     import tempfile as _tf
     from pathlib import Path as _Path
     from adapters.shared.extractor_client import _resolve_public
+    from adapters.shared.openaeo_site_check import valid_domain, valid_pricing_path
 
-    domain = req.domain.strip().removeprefix("https://").removeprefix("http://").split("/")[0]
+    # A bare hostname only: a port, credentials or path here would change which host gets fetched.
+    domain = req.domain.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
+    if not valid_domain(domain):
+        raise HTTPException(422, "domain must be a plain hostname such as example.com")
+    if req.pricing is not None and not valid_pricing_path(req.pricing):
+        raise HTTPException(422, "pricing must be a path that starts with /, such as /pricing")
     try:
         _resolve_public(f"https://{domain}")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
     script = _Path(__file__).resolve().parent.parent / "adapters" / "shared" / "openaeo_site_check.py"
+    env = {k: _os.environ[k] for k in _SUBPROCESS_ENV_KEYS if k in _os.environ}
     with _tf.TemporaryDirectory(prefix="openaeo_") as tmpdir:
         out_file = _Path(tmpdir) / "report.json"
         cmd = [_sys.executable, str(script), domain, "--out", str(out_file)]
         if req.pricing:
             cmd.extend(["--pricing", req.pricing])
         if req.crawl > 0:
-            cmd.extend(["--crawl", str(min(req.crawl, 20))])
-        proc = _sp.run(cmd, capture_output=True, text=True, timeout=60)
+            cmd.extend(["--crawl", str(req.crawl)])
+        try:
+            proc = _sp.run(cmd, capture_output=True, text=True, timeout=60, env=env)
+        except _sp.TimeoutExpired as exc:
+            raise HTTPException(504, "OpenAEO site_check timed out after 60 seconds; try again with crawl=0") from exc
         if proc.returncode != 0 or not out_file.exists():
             raise HTTPException(502, f"OpenAEO site_check failed: {(proc.stderr or proc.stdout).strip()[:300]}")
         return _json.loads(out_file.read_text(encoding="utf-8"))

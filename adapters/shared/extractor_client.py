@@ -5,6 +5,9 @@ import hmac
 import ipaddress
 import os
 import socket
+import time
+from collections import deque
+from urllib.robotparser import RobotFileParser
 from typing import Optional
 from urllib.parse import urljoin, urlparse
 
@@ -30,6 +33,11 @@ def require_token(authorization: str = Header(default="")) -> None:
         raise HTTPException(401, "Unauthorized")
 
 
+def _ip_ok(ip: str, port: int) -> bool:
+    """The single place that decides whether an address may be contacted (tests patch this)."""
+    return ipaddress.ip_address(ip).is_global
+
+
 def _resolve_public(url: str) -> tuple[str, str, int]:
     """Validates the URL and returns (hostname, vetted_ip, port).
 
@@ -49,7 +57,7 @@ def _resolve_public(url: str) -> tuple[str, str, int]:
     vetted: list[str] = []
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if not ip.is_global:
+        if not _ip_ok(str(ip), port):
             raise ValueError(f"Refusing non-public IP address ({ip}) for {host}")
         vetted.append(str(ip))
     return host, vetted[0], port
@@ -73,13 +81,18 @@ class ExtractResponse(BaseModel):
     word_count: int
 
 
-def extract_url_clean(
-    url: str, max_chars: int = 12000, transport: httpx.BaseTransport | None = None
-) -> ExtractResponse:
-    current = url
-    with httpx.Client(
+def _fetch_public_html(
+    url: str, transport: httpx.BaseTransport | None = None, client: httpx.Client | None = None
+) -> tuple[str, str]:
+    """GETs a page, following redirects by hand. Every hop is resolved, checked and connected to by
+    its vetted IP, so a redirect or DNS answer can never lead to a non-public address.
+    Returns (final_url, html)."""
+    own = client is None
+    client = client or httpx.Client(
         timeout=20.0, follow_redirects=False, headers={"User-Agent": USER_AGENT}, transport=transport
-    ) as client:
+    )
+    try:
+        current = url
         for _ in range(MAX_REDIRECTS + 1):
             host, ip, port = _resolve_public(current)
             parsed = urlparse(current)
@@ -100,10 +113,17 @@ def extract_url_clean(
             resp.raise_for_status()
             if len(resp.content) > MAX_BYTES:
                 raise ValueError("Response exceeds 5 MB limit")
-            html = resp.text
-            break
-        else:
-            raise ValueError("Too many redirects")
+            return current, resp.text
+        raise ValueError("Too many redirects")
+    finally:
+        if own:
+            client.close()
+
+
+def extract_url_clean(
+    url: str, max_chars: int = 12000, transport: httpx.BaseTransport | None = None
+) -> ExtractResponse:
+    current, html = _fetch_public_html(url, transport)
 
     extracted = trafilatura.bare_extraction(
         html, url=current, include_tables=True, include_links=True, favor_precision=True
@@ -138,7 +158,6 @@ def extract_endpoint(req: ExtractRequest) -> ExtractResponse:
 
 
 # --- Open-Source Crawlee (/crawl) & Free Autocomplete (/suggest) ---
-import tempfile
 from pydantic import Field
 
 
@@ -164,6 +183,7 @@ class CrawlResponse(BaseModel):
     seed_url: str
     pages_crawled: int
     pages: list[CrawledPage]
+    skipped: int = 0   # pages not fetched: blocked by robots.txt, non-public address, or fetch error
 
 
 class SuggestRequest(BaseModel):
@@ -179,73 +199,80 @@ class SuggestResponse(BaseModel):
     country: str
     suggestions: list[str]
     sources: dict[str, list[str]]
+    errors: dict[str, str] = Field(default_factory=dict)   # engine -> why it returned nothing
 
 
-async def crawl_site_clean(
-    url: str, max_pages: int = 10, max_depth: int = 1, same_domain_only: bool = True
+def crawl_site_clean(
+    url: str,
+    max_pages: int = 10,
+    max_depth: int = 1,
+    same_domain_only: bool = True,
+    transport: httpx.BaseTransport | None = None,
+    delay: float = 0.2,
 ) -> CrawlResponse:
-    from crawlee.configuration import Configuration
-    from crawlee.crawlers import BeautifulSoupCrawler, BeautifulSoupCrawlingContext
+    """Small breadth-first crawl built on the same guarded fetch as /extract.
+
+    Crawlee's default client resolves DNS and follows redirects itself, so a public page could send
+    it to an internal address before any check ran. Here every request (and every redirect hop) goes
+    through _fetch_public_html, and robots.txt is honoured.
+    """
+    from bs4 import BeautifulSoup
 
     seed_host, _, _ = _resolve_public(url)
+    parsed_seed = urlparse(url)
+    robots = RobotFileParser()
+    try:
+        _, robots_txt = _fetch_public_html(f"{parsed_seed.scheme}://{parsed_seed.netloc}/robots.txt", transport)
+        robots.parse(robots_txt.splitlines())
+    except Exception:
+        robots.parse([])   # no readable robots.txt: nothing is disallowed
+
+    def key(u: str) -> str:
+        return u.split("#")[0].rstrip("/")
+
+    queue: deque[tuple[str, int]] = deque([(url, 0)])
+    seen = {key(url)}
     pages: list[CrawledPage] = []
-
-    with tempfile.TemporaryDirectory(prefix="crawlee_") as tmpdir:
-        config = Configuration(storage_dir=tmpdir, purge_on_start=True)
-        crawler = BeautifulSoupCrawler(
-            configuration=config,
-            max_requests_per_crawl=max_pages,
-            max_crawl_depth=max_depth,
-            use_session_pool=False,
-        )
-
-        @crawler.router.default_handler
-        async def handle_page(context: BeautifulSoupCrawlingContext) -> None:
-            cur_url = context.request.loaded_url or context.request.url
+    skipped = 0
+    with httpx.Client(timeout=20.0, follow_redirects=False, headers={"User-Agent": USER_AGENT}, transport=transport) as client:
+        while queue and len(pages) < max_pages:
+            cur, depth = queue.popleft()
+            if not robots.can_fetch(USER_AGENT, cur):
+                skipped += 1
+                continue
             try:
-                _resolve_public(cur_url)
-            except ValueError:
-                return
-            soup = context.soup
-            title = soup.title.get_text(" ", strip=True) if soup.title else None
+                final, html = _fetch_public_html(cur, client=client)
+            except Exception:
+                skipped += 1
+                continue
+            soup = BeautifulSoup(html, "html.parser")
             meta_tag = soup.find("meta", attrs={"name": lambda v: v and v.lower() == "description"})
-            meta_desc = meta_tag.get("content", "").strip() if meta_tag and meta_tag.get("content") else None
             h1_tag = soup.find("h1")
-            h1 = h1_tag.get_text(" ", strip=True) if h1_tag else None
             text = soup.get_text(" ", strip=True)
-            words = len(text.split()) if text else 0
-
-            internal = 0
-            external = 0
-            for a in soup.find_all("a", href=True):
-                href = urljoin(cur_url, a["href"])
+            internal = external = 0
+            for a_tag in soup.find_all("a", href=True):
+                href = urljoin(final, a_tag["href"])
                 hp = urlparse(href)
-                if hp.scheme not in ("http", "https"):
+                if hp.scheme not in ("http", "https") or not hp.hostname:
                     continue
-                if hp.hostname == seed_host:
-                    internal += 1
-                else:
-                    external += 1
-
-            has_json_ld = bool(soup.find("script", attrs={"type": "application/ld+json"}))
-            pages.append(
-                CrawledPage(
-                    url=cur_url,
-                    title=title,
-                    meta_description=meta_desc,
-                    h1=h1,
-                    word_count=words,
-                    internal_links=internal,
-                    external_links=external,
-                    has_json_ld=has_json_ld,
-                )
-            )
-            if max_depth > 0:
-                await context.enqueue_links(strategy="same-hostname" if same_domain_only else "all")
-
-        await crawler.run([url])
-
-    return CrawlResponse(seed_url=url, pages_crawled=len(pages), pages=pages)
+                same_host = hp.hostname == seed_host
+                internal, external = internal + same_host, external + (not same_host)
+                if depth < max_depth and key(href) not in seen and (same_host or not same_domain_only):
+                    seen.add(key(href))
+                    queue.append((href.split("#")[0], depth + 1))
+            pages.append(CrawledPage(
+                url=final,
+                title=soup.title.get_text(" ", strip=True) if soup.title else None,
+                meta_description=(meta_tag.get("content") or "").strip() or None if meta_tag else None,
+                h1=h1_tag.get_text(" ", strip=True) if h1_tag else None,
+                word_count=len(text.split()) if text else 0,
+                internal_links=internal,
+                external_links=external,
+                has_json_ld=bool(soup.find("script", attrs={"type": "application/ld+json"})),
+            ))
+            if delay and queue:
+                time.sleep(delay)
+    return CrawlResponse(seed_url=url, pages_crawled=len(pages), pages=pages, skipped=skipped)
 
 
 def fetch_suggestions(
@@ -255,7 +282,9 @@ def fetch_suggestions(
     include_bing: bool = True,
     transport: httpx.BaseTransport | None = None,
 ) -> SuggestResponse:
+    # Both endpoints are unofficial and unauthenticated: they can change or rate-limit without notice.
     sources: dict[str, list[str]] = {"google": [], "bing": []}
+    errors: dict[str, str] = {}
     with httpx.Client(timeout=10.0, headers={"User-Agent": USER_AGENT}, transport=transport) as client:
         try:
             g = client.get(
@@ -266,8 +295,10 @@ def fetch_suggestions(
                 data = g.json()
                 if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list):
                     sources["google"] = [str(x).strip() for x in data[1] if str(x).strip()]
-        except Exception:
-            pass
+            else:
+                errors["google"] = f"HTTP {g.status_code}"
+        except Exception as exc:
+            errors["google"] = type(exc).__name__
 
         if include_bing:
             try:
@@ -279,8 +310,10 @@ def fetch_suggestions(
                     data = b.json()
                     if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list):
                         sources["bing"] = [str(x).strip() for x in data[1] if str(x).strip()]
-            except Exception:
-                pass
+                else:
+                    errors["bing"] = f"HTTP {b.status_code}"
+            except Exception as exc:
+                errors["bing"] = type(exc).__name__
 
     seen: set[str] = set()
     merged: list[str] = []
@@ -291,14 +324,14 @@ def fetch_suggestions(
             merged.append(item)
 
     return SuggestResponse(
-        seed=seed, language=language, country=country, suggestions=merged, sources=sources
+        seed=seed, language=language, country=country, suggestions=merged, sources=sources, errors=errors
     )
 
 
 @app.post("/crawl", response_model=CrawlResponse, dependencies=[Depends(require_token)])
-async def crawl_endpoint(req: CrawlRequest) -> CrawlResponse:
+def crawl_endpoint(req: CrawlRequest) -> CrawlResponse:
     try:
-        return await crawl_site_clean(
+        return crawl_site_clean(
             str(req.url),
             max_pages=req.max_pages,
             max_depth=req.max_depth,

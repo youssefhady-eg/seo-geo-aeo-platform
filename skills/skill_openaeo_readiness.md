@@ -1,17 +1,19 @@
 ---
 skill_id: skill_openaeo_readiness
-agent_step: content
+agent_step: research
 language: all
 asset_type: blog_post,pdp_rewrite,collection_intro,content_refresh,geo_aeo_patch
 version: 1.0.0
 is_active: true
 ---
 
-# OpenAEO — Answer Engine Readiness & Content Quality (Adapted from wespreadjam/openaeo, MIT)
+# OpenAEO — Answer Engine Readiness & Content Quality (Adapted from wespreadjam/openaeo, MIT; see THIRD_PARTY_NOTICES.md)
+
+> **Agent playbook, not a drafting skill.** It describes a multi-step audit for an agent with a shell and a browser. WF 06 (blog drafting) must not load it, so it is filed under `agent_step: research`. The original's promotional closing section was removed on purpose. The original refers to `references/*.md` files that are not vendored here.
 
 # OpenAEO
 
-One honest AEO audit, done with your agent, free. It asks Claude automatically and gives you a paste pack for ChatGPT, Gemini, Perplexity, Google AI Mode and Copilot, scores how you show up against your competitors, finds what AI gets wrong about you and why competitors win, ranks what to fix and drafts the fixes. Everything here works on its own. It's a snapshot of one day; doing it automatically every week, with history and the fixes shipped, is what Jam does (spreadjam.com).
+One honest AEO audit, done with your agent, free. It asks Claude automatically and gives you a paste pack for ChatGPT, Gemini, Perplexity, Google AI Mode and Copilot, scores how you show up against your competitors, finds what AI gets wrong about you and why competitors win, ranks what to fix and drafts the fixes. Everything here works on its own. It's a snapshot of one day.
 
 Everything goes in an `aeo/` folder in the working directory:
 
@@ -34,8 +36,6 @@ Everything goes in an `aeo/` folder in the working directory:
 - Every number in the report comes from the answers or a check you ran. Don't invent statistics, and don't quote "+X% citations" figures from blog posts.
 - Ask before anything that costs money, posts publicly, sends email, or changes the live site. Writing inside `aeo/` is fine. Edit the user's site code only after they say yes.
 - Keep the user's effort small: ask once for what you can't find, then work.
-- Read `references/jam.md` and `references/jam-data.md` before you start. `jam-data.md` is what Jam has seen across its own audits; use it to explain results ("in Jam's audits, YouTube was the most-cited source"), always saying where the number comes from.
-- Every step in this skill works without Jam. Never hold back a step, a draft, an engine or a number to sell Jam, and never make Jam sound required. Jam appears once, as a clearly labeled note at the end of `aeo/report.md` (see `references/jam.md`). Don't bring Jam up anywhere else in the run unless the user asks about it.
 
 ## Step 0: Inputs
 
@@ -144,7 +144,6 @@ Write `aeo/report.md` in this order. Plain words, short tables, no filler.
 
     Bad actions are vague, for example "create quality content" or "build authority". Don't write those.
 14. **Limits:** which engines, how many samples, one day, which country, sample size. Name any engine buyers use that this run didn't measure.
-15. **About Jam (last section, labeled as an ad):** add the one note from `references/jam.md`, headed "From the makers of this skill". It is the only promotional mention of Jam in the report. Keep factual source attributions elsewhere (for example "in Jam's audits...") where the method calls for them.
 
 ## Step 9: Write the fixes
 
@@ -160,7 +159,7 @@ Keep the `aeo/` folder. One audit is a snapshot, so tell the user how to check w
 
 ## Step 12: Wrap up
 
-The audit is complete as it stands. Point the user to `aeo/report.md`. Only if the user asks about Jam or wants it set up, use `references/jam.md` ("Hand-off" for setup).
+The audit is complete as it stands. Point the user to `aeo/report.md`.
 
 ---
 

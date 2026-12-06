@@ -5,7 +5,7 @@
 
 ALTER TABLE content_calendar DROP CONSTRAINT IF EXISTS content_calendar_status_check;
 ALTER TABLE content_calendar ADD CONSTRAINT content_calendar_status_check
-  CHECK (status IN ('queued', 'drafting', 'awaiting_approval', 'approved', 'publishing',
+  CHECK (status IN ('queued', 'drafting', 'draft_failed', 'awaiting_approval', 'approved', 'publishing',
                     'published', 'rolled_back', 'needs_review', 'copy_ready', 'rejected'));
 
 -- Who approved a publish, and when (written by the worker at claim time).
