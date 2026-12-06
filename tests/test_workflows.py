@@ -124,3 +124,13 @@ def test_the_guide_never_re_grants_seo_app_blanket_access():
     guide = (ROOT / "DEPLOYMENT_GUIDE.md").read_text(encoding="utf-8")
     code = "\n".join(re.findall(r"```.*?\n(.*?)```", guide, re.S))   # prose may warn about it; commands must not run it
     assert not re.search(r"GRANT[^;]*ON ALL TABLES[^;]*TO seo_app", code, re.I)
+
+
+def test_wf06_blocks_jsonld_leak_and_spares_transient_rate_limits():
+    wf = load("06_high_volume_blog_pipeline.json")
+    nodes = nodes_by_name(wf)
+    parse_js = nodes["Parse Draft & Tokens"]["parameters"]["jsCode"]
+    reset_sql = nodes["Reset Stuck Item to Queued"]["parameters"]["query"]
+    assert "@context" in parse_js
+    assert "transient_error" in parse_js
+    assert "$2::boolean" in reset_sql
