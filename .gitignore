@@ -33,3 +33,5 @@ Thumbs.db
 .idea/
 infra/.env
 infra/docker-compose.override.yml
+
+.tmp_upstream/

@@ -135,3 +135,181 @@ def extract_endpoint(req: ExtractRequest) -> ExtractResponse:
         return extract_url_clean(str(req.url), req.max_chars)
     except Exception as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+# --- Open-Source Crawlee (/crawl) & Free Autocomplete (/suggest) ---
+import tempfile
+from pydantic import Field
+
+
+class CrawlRequest(BaseModel):
+    url: HttpUrl
+    max_pages: int = Field(default=10, ge=1, le=30)
+    max_depth: int = Field(default=1, ge=0, le=2)
+    same_domain_only: bool = True
+
+
+class CrawledPage(BaseModel):
+    url: str
+    title: Optional[str] = None
+    meta_description: Optional[str] = None
+    h1: Optional[str] = None
+    word_count: int = 0
+    internal_links: int = 0
+    external_links: int = 0
+    has_json_ld: bool = False
+
+
+class CrawlResponse(BaseModel):
+    seed_url: str
+    pages_crawled: int
+    pages: list[CrawledPage]
+
+
+class SuggestRequest(BaseModel):
+    seed: str = Field(min_length=1, max_length=200)
+    language: str = Field(default="en", min_length=2, max_length=5)
+    country: str = Field(default="us", min_length=2, max_length=5)
+    include_bing: bool = True
+
+
+class SuggestResponse(BaseModel):
+    seed: str
+    language: str
+    country: str
+    suggestions: list[str]
+    sources: dict[str, list[str]]
+
+
+async def crawl_site_clean(
+    url: str, max_pages: int = 10, max_depth: int = 1, same_domain_only: bool = True
+) -> CrawlResponse:
+    from crawlee.configuration import Configuration
+    from crawlee.crawlers import BeautifulSoupCrawler, BeautifulSoupCrawlingContext
+
+    seed_host, _, _ = _resolve_public(url)
+    pages: list[CrawledPage] = []
+
+    with tempfile.TemporaryDirectory(prefix="crawlee_") as tmpdir:
+        config = Configuration(storage_dir=tmpdir, purge_on_start=True)
+        crawler = BeautifulSoupCrawler(
+            configuration=config,
+            max_requests_per_crawl=max_pages,
+            max_crawl_depth=max_depth,
+            use_session_pool=False,
+        )
+
+        @crawler.router.default_handler
+        async def handle_page(context: BeautifulSoupCrawlingContext) -> None:
+            cur_url = context.request.loaded_url or context.request.url
+            try:
+                _resolve_public(cur_url)
+            except ValueError:
+                return
+            soup = context.soup
+            title = soup.title.get_text(" ", strip=True) if soup.title else None
+            meta_tag = soup.find("meta", attrs={"name": lambda v: v and v.lower() == "description"})
+            meta_desc = meta_tag.get("content", "").strip() if meta_tag and meta_tag.get("content") else None
+            h1_tag = soup.find("h1")
+            h1 = h1_tag.get_text(" ", strip=True) if h1_tag else None
+            text = soup.get_text(" ", strip=True)
+            words = len(text.split()) if text else 0
+
+            internal = 0
+            external = 0
+            for a in soup.find_all("a", href=True):
+                href = urljoin(cur_url, a["href"])
+                hp = urlparse(href)
+                if hp.scheme not in ("http", "https"):
+                    continue
+                if hp.hostname == seed_host:
+                    internal += 1
+                else:
+                    external += 1
+
+            has_json_ld = bool(soup.find("script", attrs={"type": "application/ld+json"}))
+            pages.append(
+                CrawledPage(
+                    url=cur_url,
+                    title=title,
+                    meta_description=meta_desc,
+                    h1=h1,
+                    word_count=words,
+                    internal_links=internal,
+                    external_links=external,
+                    has_json_ld=has_json_ld,
+                )
+            )
+            if max_depth > 0:
+                await context.enqueue_links(strategy="same-hostname" if same_domain_only else "all")
+
+        await crawler.run([url])
+
+    return CrawlResponse(seed_url=url, pages_crawled=len(pages), pages=pages)
+
+
+def fetch_suggestions(
+    seed: str,
+    language: str = "en",
+    country: str = "us",
+    include_bing: bool = True,
+    transport: httpx.BaseTransport | None = None,
+) -> SuggestResponse:
+    sources: dict[str, list[str]] = {"google": [], "bing": []}
+    with httpx.Client(timeout=10.0, headers={"User-Agent": USER_AGENT}, transport=transport) as client:
+        try:
+            g = client.get(
+                "https://suggestqueries.google.com/complete/search",
+                params={"client": "firefox", "hl": language, "gl": country, "q": seed},
+            )
+            if g.status_code == 200:
+                data = g.json()
+                if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list):
+                    sources["google"] = [str(x).strip() for x in data[1] if str(x).strip()]
+        except Exception:
+            pass
+
+        if include_bing:
+            try:
+                b = client.get(
+                    "https://api.bing.com/osjson.aspx",
+                    params={"query": seed, "market": f"{language}-{country}"},
+                )
+                if b.status_code == 200:
+                    data = b.json()
+                    if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list):
+                        sources["bing"] = [str(x).strip() for x in data[1] if str(x).strip()]
+            except Exception:
+                pass
+
+    seen: set[str] = set()
+    merged: list[str] = []
+    for item in sources["google"] + sources["bing"]:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(item)
+
+    return SuggestResponse(
+        seed=seed, language=language, country=country, suggestions=merged, sources=sources
+    )
+
+
+@app.post("/crawl", response_model=CrawlResponse, dependencies=[Depends(require_token)])
+async def crawl_endpoint(req: CrawlRequest) -> CrawlResponse:
+    try:
+        return await crawl_site_clean(
+            str(req.url),
+            max_pages=req.max_pages,
+            max_depth=req.max_depth,
+            same_domain_only=req.same_domain_only,
+        )
+    except Exception as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/suggest", response_model=SuggestResponse, dependencies=[Depends(require_token)])
+def suggest_endpoint(req: SuggestRequest) -> SuggestResponse:
+    return fetch_suggestions(
+        req.seed, language=req.language, country=req.country, include_bing=req.include_bing
+    )

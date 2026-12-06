@@ -52,3 +52,43 @@ def test_extractor_connects_to_the_vetted_ip_not_the_hostname(monkeypatch):
     assert seen[0].url.host == "93.184.216.34"
     assert seen[0].headers["host"] == "example.com"
     assert seen[0].extensions["sni_hostname"] == "example.com"
+
+
+def test_suggest_merges_and_deduplicates():
+    import httpx
+    from adapters.shared.extractor_client import fetch_suggestions
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "suggestqueries.google.com" in str(request.url):
+            return httpx.Response(200, json=["seo", ["seo tools", "seo automation"]])
+        if "api.bing.com" in str(request.url):
+            return httpx.Response(200, json=["seo", ["SEO Tools", "seo checklist"]])
+        return httpx.Response(404)
+
+    res = fetch_suggestions("seo", transport=httpx.MockTransport(handler))
+    assert res.suggestions == ["seo tools", "seo automation", "seo checklist"]
+    assert len(res.sources["google"]) == 2
+    assert len(res.sources["bing"]) == 2
+
+
+def test_crawl_blocks_private_ip_and_requires_token(monkeypatch):
+    from fastapi.testclient import TestClient
+    from adapters.shared import extractor_client
+
+    monkeypatch.setenv("EXTRACTOR_TOKEN", "x" * 32)
+    client = TestClient(extractor_client.app)
+
+    r_unauth = client.post("/crawl", json={"url": "https://example.com"})
+    assert r_unauth.status_code == 401
+
+    r_ssrf = client.post(
+        "/crawl",
+        json={"url": "http://127.0.0.1/admin"},
+        headers={"Authorization": "Bearer " + "x" * 32},
+    )
+    assert r_ssrf.status_code == 422
+
+
+def test_openaeo_site_check_vendored():
+    from pathlib import Path
+    assert Path("adapters/shared/openaeo_site_check.py").is_file()

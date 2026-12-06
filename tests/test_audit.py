@@ -43,3 +43,21 @@ def test_audit_refuses_cross_host_redirect():
     handler = lambda req: httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
     with pytest.raises(RuntimeError, match="cross-host"):
         run_aeo_audit("shop.example", transport=httpx.MockTransport(handler))
+
+
+def test_openaeo_endpoint_auth_and_ssrf(monkeypatch):
+    from fastapi.testclient import TestClient
+    from worker import app as worker_app
+
+    monkeypatch.setenv("WORKER_TOKEN", "w" * 32)
+    client = TestClient(worker_app.app)
+
+    r_unauth = client.post("/audit/openaeo", json={"domain": "example.com"})
+    assert r_unauth.status_code == 401
+
+    r_ssrf = client.post(
+        "/audit/openaeo",
+        json={"domain": "127.0.0.1"},
+        headers={"Authorization": "Bearer " + "w" * 32},
+    )
+    assert r_ssrf.status_code == 422
