@@ -7,12 +7,15 @@ import os
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from adapters.base import NotSupported, PlatformError, UncertainOutcome
-from adapters.registry import get_adapter
+from adapters.registry import ADAPTERS, get_adapter
 from worker import store
+from worker.indexnow import ping_indexnow
 from worker.sanitize import sanitize_html
+from worker.schema_gate import validate_and_deduplicate_json_ld
 from worker.audit import run_aeo_audit
 from typing import Any
 
@@ -34,7 +37,60 @@ class SyncRequest(BaseModel):
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "adapters": {
+            name: {
+                "sync": cls.capabilities.sync,
+                "snapshot": cls.capabilities.snapshot,
+                "publish": cls.capabilities.publish,
+                "undo": cls.capabilities.undo,
+            }
+            for name, cls in ADAPTERS.items()
+        },
+    }
+
+
+def _unsupported_response(exc: NotSupported) -> JSONResponse:
+    return JSONResponse(status_code=200, content={"status": "unsupported", "reason": str(exc)})
+
+
+class SchemaValidationRequest(BaseModel):
+    json_ld: Any
+    existing_html: str | None = None
+    existing_json_ld: Any = None
+
+
+@app.post("/validate-schema", dependencies=[Depends(require_token)])
+def validate_schema(req: SchemaValidationRequest) -> dict:
+    return validate_and_deduplicate_json_ld(
+        req.json_ld,
+        existing_html=req.existing_html,
+        existing_json_ld=req.existing_json_ld,
+    )
+
+
+class SnapshotRequest(BaseModel):
+    site_id: UUID
+    external_id: str
+
+
+@app.post("/snapshot", dependencies=[Depends(require_token)])
+def snapshot(req: SnapshotRequest) -> Any:
+    site_id = str(req.site_id)
+    site = store.load_site(site_id)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    if not site["credentials"] and site["platform_adapter"] != "custom":
+        raise HTTPException(409, "Site has no stored credentials")
+    try:
+        adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"] or {})
+        snap = adapter.snapshot(req.external_id)
+    except NotSupported as exc:
+        return _unsupported_response(exc)
+    except PlatformError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"status": "ok", "site_id": site_id, "snapshot": snap}
 
 
 @app.post("/sync", dependencies=[Depends(require_token)])
@@ -49,7 +105,7 @@ def sync(req: SyncRequest) -> dict:
         adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"] or {})
         items = adapter.sync()
     except NotSupported as exc:
-        raise HTTPException(501, str(exc)) from exc
+        return _unsupported_response(exc)
     except PlatformError as exc:
         log.warning("sync failed for site %s: %s", site_id, exc)
         raise HTTPException(502, str(exc)) from exc
@@ -91,20 +147,32 @@ def publish(req: PublishRequest) -> dict:
             raise HTTPException(409, "Site inactive or missing credentials")
         adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"] or {})
         if item.get("published_external_id"):
-            prior_snap = adapter.snapshot(item["published_external_id"])
+            try:
+                prior_snap = adapter.snapshot(item["published_external_id"])
+            except NotSupported:
+                prior_snap = None
+        schema_report = None
+        cleaned_json_ld = item.get("draft_json_ld")
+        if cleaned_json_ld:
+            schema_report = validate_and_deduplicate_json_ld(
+                cleaned_json_ld,
+                existing_html=(prior_snap or {}).get("prior_body_html"),
+            )
+            cleaned_json_ld = schema_report.get("cleaned_json_ld")
         result = adapter.publish({
             "title": item["draft_title"],
             "slug": item["target_slug"],
             "body_html": sanitize_html(item["draft_body_html"]),
             "meta_title": item.get("draft_meta_title"),
             "meta_description": item.get("draft_meta_description"),
+            "json_ld": cleaned_json_ld,
             "existing_external_id": item.get("published_external_id"),
         })
     except HTTPException:
         raise
     except NotSupported as exc:
         store.revert_publish_claim(calendar_id)
-        raise HTTPException(501, str(exc)) from exc
+        return _unsupported_response(exc)
     except UncertainOutcome as exc:
         # The write may have landed. Reverting to awaiting_approval would invite a retry that is
         # refused by the slug check (create) or loses the original for undo (update). A human checks.
@@ -147,6 +215,25 @@ def publish(req: PublishRequest) -> dict:
             log.critical("could not mark %s needs_review either", calendar_id, exc_info=True)
         raise HTTPException(500, f"Published to {result.get('published_url')} but state was not saved; "
                                  "item flagged needs_review") from exc
+    # 301 Redirect Guard if an update changed an existing slug
+    redirect_301 = None
+    if prior_snap and prior_snap.get("slug") and prior_snap["slug"] != item["target_slug"]:
+        redirect_301 = {
+            "status_code": 301,
+            "from_slug": prior_snap["slug"],
+            "to_slug": item["target_slug"],
+            "from_url": prior_snap.get("url") or f"https://{site['domain']}/{prior_snap['slug']}",
+            "to_url": result["published_url"],
+            "applied_via_adapter": False,
+        }
+        log.info("301 redirect required for %s: %s -> %s", site["domain"], redirect_301["from_url"], redirect_301["to_url"])
+
+    # Non-blocking IndexNow auto-ping (only for live publishes, never copy-ready packages)
+    indexnow_result = {"status": "skipped", "reason": "copy_ready_package"}
+    if not result.get("package"):
+        indexnow_key = (site.get("credentials") or {}).get("indexnow_key")
+        indexnow_result = ping_indexnow(result["published_url"], indexnow_key=indexnow_key)
+
     return {
         "status": "published",
         "calendar_id": calendar_id,
@@ -154,11 +241,15 @@ def publish(req: PublishRequest) -> dict:
         "published_url": result["published_url"],
         "snapshot_id": snapshot_id,
         "seo_meta_applied": result.get("seo_meta_applied"),
+        "schema_gate": schema_report,
+        "redirect_301": redirect_301,
+        "indexnow": indexnow_result,
     }
 
 
 @app.post("/rollback", dependencies=[Depends(require_token)])
-def rollback(req: RollbackRequest) -> dict:
+@app.post("/undo", dependencies=[Depends(require_token)])
+def rollback(req: RollbackRequest) -> Any:
     snapshot_id = str(req.snapshot_id)
     snap, err = store.claim_snapshot_for_rollback(snapshot_id, req.telegram_user_id)
     if err:
@@ -174,7 +265,7 @@ def rollback(req: RollbackRequest) -> dict:
         raise
     except NotSupported as exc:
         store.release_rollback_claim(snapshot_id)
-        raise HTTPException(501, str(exc)) from exc
+        return _unsupported_response(exc)
     except PlatformError as exc:
         store.release_rollback_claim(snapshot_id)
         log.warning("rollback failed for %s: %s", snapshot_id, exc)

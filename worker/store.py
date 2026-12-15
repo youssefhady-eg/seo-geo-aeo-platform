@@ -10,6 +10,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor, execute_batch
 
 from adapters.base import ContentItem
+from worker.crypto import decrypt_credentials, encrypt_credentials
 
 COLUMNS = ("external_id", "asset_type", "language", "url", "slug", "title", "meta_title",
            "meta_description", "body_text", "in_stock", "featured_image_url", "featured_image_alt")
@@ -48,7 +49,7 @@ def load_site(site_id: str) -> dict[str, Any] | None:
     if row is None:
         return None
     site = dict(row)
-    site["credentials"] = json.loads(site["credentials"]) if site["credentials"] else None
+    site["credentials"] = decrypt_credentials(site["credentials"]) if site["credentials"] else None
     return site
 
 
@@ -61,7 +62,7 @@ def save_credentials(
 ) -> bool:
     """Encrypts and stores credentials for an active site."""
     key = _vault_key()
-    payload = json.dumps(credentials)
+    payload = encrypt_credentials(credentials)
     with transaction() as cur:
         cur.execute("SELECT 1 FROM sites WHERE site_id = %s AND is_active", (site_id,))
         if cur.fetchone() is None:
@@ -137,7 +138,7 @@ def claim_for_publish(
     with transaction() as cur:
         cur.execute(
             "SELECT calendar_id, site_id, target_slug, draft_title, draft_meta_title, "
-            "draft_meta_description, draft_body_html, published_external_id, status, draft_version "
+            "draft_meta_description, draft_body_html, draft_json_ld, published_external_id, status, draft_version "
             "FROM content_calendar WHERE calendar_id = %s FOR UPDATE",
             (calendar_id,),
         )
