@@ -22,6 +22,7 @@
       - ../db/migrations/006_draft_attempts.sql:/docker-entrypoint-initdb.d/09_mig_006.sql:ro
       - ../db/migrations/007_transient_retries.sql:/docker-entrypoint-initdb.d/10_mig_007.sql:ro
       - ../db/migrations/008_telegram_onboarding_state.sql:/docker-entrypoint-initdb.d/11_mig_008.sql:ro
+      - ../db/migrations/009_technical_plans_geo_search.sql:/docker-entrypoint-initdb.d/12_mig_009.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
@@ -87,6 +88,10 @@
       VAULT_KEY: ${VAULT_KEY:?set VAULT_KEY}
       CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
       INDEXNOW_KEY: ${INDEXNOW_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REFRESH_TOKEN: ${GOOGLE_REFRESH_TOKEN:-}
+      BING_WEBMASTER_API_KEY: ${BING_WEBMASTER_API_KEY:-}
       WORKER_TOKEN: ${WORKER_TOKEN:?set WORKER_TOKEN}
       CRAWL4AI_URL: ${CRAWL4AI_URL:-http://crawl4ai:11235}
       CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-}

@@ -13,10 +13,12 @@ from pydantic import BaseModel, Field
 from adapters.base import NotSupported, PlatformError, UncertainOutcome
 from adapters.registry import ADAPTERS, get_adapter
 from worker import store
+from worker.bot_check import check_bot_access
 from worker.indexnow import ping_indexnow
 from worker.llms_txt import build_llms_txt_item
 from worker.sanitize import sanitize_html
 from worker.schema_gate import validate_and_deduplicate_json_ld
+from worker.search_connectors import sync_bing_metrics, sync_gsc_metrics
 from worker.audit import run_aeo_audit
 from typing import Any
 
@@ -304,6 +306,34 @@ def audit_aeo(req: AuditRequest) -> dict:
         log.warning("audit failed for site %s: %s", site_id, exc)
         raise HTTPException(502, f"Audit fetch failed: {type(exc).__name__}") from exc
     return {"site_id": site_id, "domain": site["domain"], **report}
+
+
+class BotCheckRequest(BaseModel):
+    domain: str
+    include_training_bots: bool = False
+
+
+@app.post("/audit/bot-access", dependencies=[Depends(require_token)])
+def audit_bot_access(req: BotCheckRequest) -> dict:
+    return check_bot_access(req.domain, include_training_bots=req.include_training_bots)
+
+
+class SearchMetricsSyncRequest(BaseModel):
+    site_id: UUID
+
+
+@app.post("/sync/search-metrics", dependencies=[Depends(require_token)])
+def sync_search_metrics(req: SearchMetricsSyncRequest) -> dict:
+    site_id = str(req.site_id)
+    site = store.load_site(site_id)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    return {
+        "site_id": site_id,
+        "domain": site["domain"],
+        "gsc": sync_gsc_metrics(site_id, site.get("gsc_property")),
+        "bing": sync_bing_metrics(site_id, site["domain"]),
+    }
 
 class CredentialsRequest(BaseModel):
     site_id: UUID

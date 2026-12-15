@@ -3,13 +3,23 @@
   "nodes": [
     {
       "parameters": {
-        "rule": { "interval": [{ "field": "cronExpression", "expression": "0 8 * * *" }] }
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
       },
       "id": "w04_cron",
       "name": "Daily 08:00 Trigger",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [220, 300]
+      "position": [
+        220,
+        300
+      ]
     },
     {
       "parameters": {
@@ -20,7 +30,10 @@
       "name": "Load Site Alert Profiles (1-5)",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [460, 300],
+      "position": [
+        440,
+        300
+      ],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -32,23 +45,150 @@
       "parameters": {
         "method": "GET",
         "url": "={{'https://' + $json.domain + '/robots.txt'}}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
       },
       "id": "w04_robots",
       "name": "Check Live robots.txt",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [700, 300]
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/audit/bot-access",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domain: $('Load Site Alert Profiles (1-5)').item.json.domain, include_training_bots: Boolean($('Load Site Alert Profiles (1-5)').item.json.effective_rules?.check_training_bots) }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "w04_bots",
+      "onError": "continueRegularOutput",
+      "name": "Check AI Bot 403 Edge Blocks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const site = $('Load Site Alert Profiles (1-5)').item.json;\nconst bots = $json || {};\nconst blocked = Array.isArray(bots.blocked_search_bots) ? bots.blocked_search_bots : [];\nif (!blocked.length) return [];\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nreturn [{\n  json: {\n    site_id: site.site_id,\n    chat_id: site.telegram_approval_chat_id,\n    text: `🚨 <b>Site Guard Alert — ${esc(site.domain)}</b>\\nEdge/WAF blocked search/AI crawlers: ${esc(blocked.join(', '))}\\nCheck Cloudflare/WAF rules even if robots.txt allows them.`\n  }\n}];"
+      },
+      "id": "w04_eval",
+      "name": "Filter Edge Block Alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "id": "w04_tg",
+      "onError": "continueRegularOutput",
+      "name": "Send Site Guard Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
     }
   ],
   "connections": {
     "Daily 08:00 Trigger": {
-      "main": [[{"node": "Load Site Alert Profiles (1-5)", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Load Site Alert Profiles (1-5)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Load Site Alert Profiles (1-5)": {
-      "main": [[{"node": "Check Live robots.txt", "type": "main", "index": 0}]]
+      "main": [
+        [
+          {
+            "node": "Check Live robots.txt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Live robots.txt": {
+      "main": [
+        [
+          {
+            "node": "Check AI Bot 403 Edge Blocks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check AI Bot 403 Edge Blocks": {
+      "main": [
+        [
+          {
+            "node": "Filter Edge Block Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Edge Block Alerts": {
+      "main": [
+        [
+          {
+            "node": "Send Site Guard Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" }
+  "settings": {
+    "executionOrder": "v1"
+  }
 }
