@@ -44,7 +44,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        480,
+        680,
         300
       ]
     },
@@ -70,17 +70,103 @@
       },
       "id": "w07_extract",
       "name": "Clean Competitor Content Extractor",
-      "credentials": { "httpHeaderAuth": { "id": "<EXTRACTOR_AUTH_CREDENTIAL_ID>", "name": "Extractor Auth" } },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<EXTRACTOR_AUTH_CREDENTIAL_ID>",
+          "name": "Extractor Auth"
+        }
+      },
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        720,
+        1160,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "524a4f97-e93c-4d86-afd5-8572f1eb5784",
+      "name": "Load Active Sites & Seeds",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  s.site_id,\n  s.domain,\n  s.en_enabled,\n  s.ar_enabled,\n  COALESCE(\n    NULLIF(TRIM(s.niche), ''),\n    (\n      SELECT NULLIF(TRIM(title), '')\n      FROM site_brain_items\n      WHERE site_id = s.site_id\n        AND title IS NOT NULL\n        AND TRIM(title) !~* '^(hello world!?|sample page|privacy policy|home|blog|uncategorized)$'\n      ORDER BY last_synced_at DESC\n      LIMIT 1\n    ),\n    TRIM(REGEXP_REPLACE(REGEXP_REPLACE(s.domain, '^https?://(www\\.)?', '', 'i'), '[_-]+', ' ', 'g'))\n  ) AS seed_query\nFROM sites s\nWHERE s.is_active = true;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "id": "110106ff-90f5-4ab7-a6ee-14e0ab50e968",
+      "name": "Pick Top Competitor URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const results = $json.results || [];\nconst site = $('Load Active Sites & Seeds').item.json;\nconst cleanOwn = String(site.domain || '').replace(/^https?:\\/\\/(www\\.)?/i, '').split('/')[0].toLowerCase();\nconst blockedHosts = [\n  'facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'linkedin.com',\n  'youtube.com', 'tiktok.com', 'wikipedia.org', 'wikiversity.org', 'wikibooks.org',\n  'github.com', 'stackoverflow.com', 'reddit.com', 'pinterest.com', 'quora.com',\n  'imdb.com', 'rottentomatoes.com', 'netflix.com', 'play.google.com', 'myanimelist.net'\n];\n\nconst valid = results.filter(r => {\n  const url = String(r.url || '').trim();\n  const m = url.match(/^https?:\\/\\/(?:www\\.)?([^\\/?#:]+)/i);\n  if (!m) return false;\n  const host = m[1].toLowerCase();\n  if (cleanOwn && host.includes(cleanOwn)) return false;\n  if (blockedHosts.some(b => host === b || host.endsWith('.' + b))) return false;\n  return true;\n});\n\nconst picks = valid.slice(0, 3);\nif (!picks.length) return [];\n\nreturn picks.map((p, idx) => ({\n  json: {\n    site_id: site.site_id,\n    domain: site.domain,\n    en_enabled: site.en_enabled,\n    ar_enabled: site.ar_enabled,\n    seed_query: site.seed_query,\n    rank: idx + 1,\n    top_competitor_url: p.url,\n    competitor_title: p.title || '',\n    competitor_snippet: p.content || ''\n  }\n}));"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const extracted = $input.all();\nconst metaItems = $('Pick Top Competitor URL').all();\nif (!extracted.length || !metaItems.length) return [];\n\nconst firstMeta = metaItems[0].json;\nconst competitors = extracted\n  .filter(item => !item.json.error && item.json.text)\n  .map((item, i) => {\n    const m = metaItems[i]?.json || firstMeta;\n    const text = String(item.json.text || '');\n    return {\n      url: item.json.url || m.top_competitor_url,\n      title: item.json.title || m.competitor_title || '',\n      word_count: item.json.word_count || text.split(/\\s+/).filter(Boolean).length,\n      excerpt: text.slice(0, 800)\n    };\n  })\n  .filter(c => c.word_count >= 120);\n\nif (!competitors.length) return [];\n\nconst lang = firstMeta.en_enabled ? 'en' : 'ar';\nconst baseTopic = String(firstMeta.seed_query || '').trim();\nconst targetKeyword = baseTopic.toLowerCase().includes('guide')\n  ? baseTopic\n  : `${baseTopic} complete guide`;\nconst slug = targetKeyword\n  .toLowerCase()\n  .replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-')\n  .replace(/^-+|-+$/g, '')\n  .slice(0, 80);\n\nconst brief = {\n  source: 'wf07_autonomous_research',\n  seed_query: baseTopic,\n  competitor_count: competitors.length,\n  avg_competitor_words: Math.round(competitors.reduce((s, c) => s + c.word_count, 0) / competitors.length),\n  competitors\n};\n\nreturn [{\n  json: {\n    site_id: firstMeta.site_id,\n    language: lang,\n    asset_type: 'blog_post',\n    target_keyword: targetKeyword,\n    target_slug: slug || 'guide',\n    brief_json: JSON.stringify(brief)\n  }\n}];"
+      },
+      "id": "b7a1f101-0001-4000-8000-000000000001",
+      "name": "Build Calendar Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
         300
       ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO content_calendar (site_id, language, asset_type, target_keyword, target_slug, brief_json, scheduled_date, status)\nVALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, CURRENT_DATE, 'queued')\nON CONFLICT (site_id, language, target_keyword)\nDO UPDATE SET\n  brief_json = EXCLUDED.brief_json,\n  status = CASE WHEN content_calendar.status IN ('draft_failed', 'rejected') THEN 'queued' ELSE content_calendar.status END,\n  updated_at = NOW()\nRETURNING calendar_id, site_id, language, target_keyword, target_slug, status;",
+        "options": {
+          "queryReplacement": "={{ [$json.site_id, $json.language, $json.asset_type, $json.target_keyword, $json.target_slug, $json.brief_json] }}"
+        }
+      },
+      "id": "b7a1f101-0002-4000-8000-000000000002",
+      "name": "Queue Brief in Calendar",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1640,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
     }
   ],
   "connections": {
     "Monthly Research Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Active Sites & Seeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Active Sites & Seeds": {
       "main": [
         [
           {
@@ -95,7 +181,40 @@
       "main": [
         [
           {
+            "node": "Pick Top Competitor URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Top Competitor URL": {
+      "main": [
+        [
+          {
             "node": "Clean Competitor Content Extractor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Competitor Content Extractor": {
+      "main": [
+        [
+          {
+            "node": "Build Calendar Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Calendar Brief": {
+      "main": [
+        [
+          {
+            "node": "Queue Brief in Calendar",
             "type": "main",
             "index": 0
           }

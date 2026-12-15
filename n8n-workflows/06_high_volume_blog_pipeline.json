@@ -246,6 +246,9 @@
               }
             }
           ]
+        },
+        "additionalFields": {
+          "appendAttribution": false
         }
       },
       "id": "w06_tg_approval",
@@ -321,7 +324,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Loop Over Items').item.json.telegram_approval_chat_id }}",
-        "text": "=⚠️ Drafting kept failing ({{ $json.draft_attempts }} bad responses, {{ $json.transient_retries }} provider/rate-limit errors), so this item was parked as draft_failed and will not be retried automatically.\nKeyword: {{ $json.target_keyword }}\nTo retry after fixing the cause: set status='queued', draft_attempts=0 and transient_retries=0 on content_calendar row {{ $json.calendar_id }}."
+        "text": "=⚠️ Drafting kept failing ({{ $json.draft_attempts }} bad responses, {{ $json.transient_retries }} provider/rate-limit errors), so this item was parked as draft_failed and will not be retried automatically.\nKeyword: {{ $json.target_keyword }}\nTo retry after fixing the cause: set status='queued', draft_attempts=0 and transient_retries=0 on content_calendar row {{ $json.calendar_id }}.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
       },
       "id": "w06_tg_failed",
       "name": "Alert Draft Failed",

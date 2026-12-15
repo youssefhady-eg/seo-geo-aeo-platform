@@ -3,13 +3,19 @@
   "nodes": [
     {
       "parameters": {
-        "updates": ["message", "callback_query"]
+        "updates": [
+          "message",
+          "callback_query"
+        ]
       },
       "id": "w09_tg_trigger",
       "name": "Telegram Chat & Callback Trigger",
       "type": "n8n-nodes-base.telegramTrigger",
       "typeVersion": 1.1,
-      "position": [200, 320],
+      "position": [
+        200,
+        320
+      ],
       "credentials": {
         "telegramApi": {
           "id": "<TELEGRAM_CREDENTIAL_ID>",
@@ -29,7 +35,10 @@
       "name": "Enforce RBAC Scope",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [420, 320],
+      "position": [
+        420,
+        320
+      ],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -40,13 +49,21 @@
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
           "conditions": [
             {
               "id": "has_user",
               "leftValue": "={{ $json.user_id }}",
               "rightValue": "",
-              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
             }
           ],
           "combinator": "and"
@@ -56,34 +73,130 @@
       "name": "Only Authorized Users",
       "type": "n8n-nodes-base.filter",
       "typeVersion": 2.2,
-      "position": [640, 320]
+      "position": [
+        640,
+        320
+      ]
     },
     {
       "parameters": {
-        "jsCode": "const trig = $('Telegram Chat & Callback Trigger').item.json;\nconst cb = trig.callback_query?.data || '';\nconst chat_id = trig.message?.chat?.id || trig.callback_query?.message?.chat?.id;\nlet action = 'chat', target_id = '', version = '';\nif (cb.includes(':')) {\n  const parts = cb.split(':');\n  action = parts[0];\n  target_id = parts[1] || '';\n  version = parts[2] || '';\n}\nreturn [{ json: { ...$json, chat_id, action, target_id, version } }];"
+        "jsCode": "const trigger = $('Telegram Chat & Callback Trigger').first().json;\nconst msg = trigger.message || trigger.edited_message || trigger;\nconst cb = trigger.callback_query;\n\nconst chatId = cb?.message?.chat?.id || msg?.chat?.id || trigger.chat?.id || '';\nconst text = String(msg?.text || msg?.caption || trigger.text || '').trim();\nconst cbData = String(cb?.data || '').trim();\n\nlet action = 'chat';\nlet target_id = '';\nlet version = '';\nlet audit_domain = '';\n\nconst auditMatch =\n  text.match(/^\\/audit(?:@[A-Za-z0-9_]+)?\\s+(?:https?:\\/\\/)?([^\\s\\/?#]+).*$/i) ||\n  text.match(/^https?:\\/\\/([a-z0-9.-]+\\.[a-z]{2,})(?:[\\/?#].*)?$/i);\n\nif (cbData) {\n  const parts = cbData.split(':');\n  action = parts[0] || 'chat';\n  target_id = parts[1] || '';\n  version = parts[2] || '';\n} else if (auditMatch) {\n  action = 'audit';\n  audit_domain = auditMatch[1].toLowerCase().replace(/^www\\./, '');\n}\n\nreturn [{\n  json: {\n    ...$json,\n    chat_id: chatId,\n    action,\n    target_id,\n    version,\n    audit_domain\n  }\n}];\n"
       },
       "id": "w09_parse",
       "name": "Parse Action",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [860, 320]
+      "position": [
+        860,
+        320
+      ]
     },
     {
       "parameters": {
         "rules": {
           "values": [
-            { "conditions": { "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 }, "conditions": [{ "leftValue": "={{ $json.action }}", "rightValue": "approve", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "approve" },
-            { "conditions": { "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 }, "conditions": [{ "leftValue": "={{ $json.action }}", "rightValue": "reject", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "reject" },
-            { "conditions": { "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 }, "conditions": [{ "leftValue": "={{ $json.action }}", "rightValue": "undo", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "undo" }
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "approve",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "approve"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "reject",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reject"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "undo",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "undo"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "audit",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "audit"
+            }
           ]
         },
-        "options": { "fallbackOutput": "extra" }
+        "options": {
+          "fallbackOutput": "extra"
+        }
       },
       "id": "w09_switch",
       "name": "Route Action",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
-      "position": [1080, 320]
+      "position": [
+        1080,
+        320
+      ]
     },
     {
       "parameters": {
@@ -94,13 +207,23 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ calendar_id: $json.target_id, draft_version: parseInt(String($json.version).replace(/^v/, ''), 10), telegram_user_id: $('Telegram Chat & Callback Trigger').item.json.callback_query.from.id }) }}",
-        "options": { "timeout": 60000, "response": { "response": { "neverError": true } } }
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
       },
       "id": "w09_publish",
       "name": "Publish via Worker",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1340, 120],
+      "position": [
+        1340,
+        120
+      ],
       "credentials": {
         "httpHeaderAuth": {
           "id": "<WORKER_AUTH_CREDENTIAL_ID>",
@@ -128,13 +251,19 @@
               }
             }
           ]
+        },
+        "additionalFields": {
+          "appendAttribution": false
         }
       },
       "id": "w09_pub_reply",
       "name": "Notify Published with Undo",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [1580, 120],
+      "position": [
+        1580,
+        120
+      ],
       "credentials": {
         "telegramApi": {
           "id": "<TELEGRAM_CREDENTIAL_ID>",
@@ -155,7 +284,10 @@
       "name": "Mark Draft Rejected",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1340, 280],
+      "position": [
+        1340,
+        280
+      ],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -166,13 +298,19 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=❌ Draft {{ $('Parse Action').item.json.target_id }} marked as rejected."
+        "text": "=❌ Draft {{ $('Parse Action').item.json.target_id }} marked as rejected.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
       },
       "id": "w09_rej_reply",
       "name": "Notify Rejected",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [1580, 280],
+      "position": [
+        1580,
+        280
+      ],
       "credentials": {
         "telegramApi": {
           "id": "<TELEGRAM_CREDENTIAL_ID>",
@@ -189,13 +327,23 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ snapshot_id: $json.target_id, telegram_user_id: $('Telegram Chat & Callback Trigger').item.json.callback_query.from.id }) }}",
-        "options": { "timeout": 60000, "response": { "response": { "neverError": true } } }
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
       },
       "id": "w09_undo",
       "name": "Rollback via Worker",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1340, 440],
+      "position": [
+        1340,
+        440
+      ],
       "credentials": {
         "httpHeaderAuth": {
           "id": "<WORKER_AUTH_CREDENTIAL_ID>",
@@ -206,13 +354,19 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=↩️ Rolled back snapshot {{ $json.snapshot_id }}."
+        "text": "=↩️ Rolled back snapshot {{ $json.snapshot_id }}.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
       },
       "id": "w09_undo_reply",
       "name": "Notify Rolled Back",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [1580, 440],
+      "position": [
+        1580,
+        440
+      ],
       "credentials": {
         "telegramApi": {
           "id": "<TELEGRAM_CREDENTIAL_ID>",
@@ -223,13 +377,19 @@
     {
       "parameters": {
         "chatId": "={{ $json.chat_id }}",
-        "text": "=Your permitted sites: {{ $json.domains }}\nUse Approve/Reject/Undo buttons on draft notifications to publish or roll back."
+        "text": "=Your permitted sites: {{ $json.domains }}\nUse Approve/Reject/Undo buttons on draft notifications to publish or roll back.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
       },
       "id": "w09_chat_reply",
       "name": "Reply Permitted Sites",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [1340, 600],
+      "position": [
+        1340,
+        600
+      ],
       "credentials": {
         "telegramApi": {
           "id": "<TELEGRAM_CREDENTIAL_ID>",
@@ -272,7 +432,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=⚠️ Not published: {{ typeof $json.detail === 'string' ? $json.detail : JSON.stringify($json.detail ?? $json.error ?? $json) }}"
+        "text": "=⚠️ Not published: {{ typeof $json.detail === 'string' ? $json.detail : JSON.stringify($json.detail ?? $json.error ?? $json) }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
       },
       "id": "w09_pub_fail",
       "name": "Notify Publish Failed",
@@ -325,7 +488,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=⚠️ Could not reject: the draft is no longer awaiting approval, or you are not allowed to act on this site."
+        "text": "=⚠️ Could not reject: the draft is no longer awaiting approval, or you are not allowed to act on this site.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
       },
       "id": "w09_rej_fail",
       "name": "Notify Reject Failed",
@@ -378,7 +544,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=⚠️ Not rolled back: {{ typeof $json.detail === 'string' ? $json.detail : JSON.stringify($json.detail ?? $json.error ?? $json) }}"
+        "text": "=⚠️ Not rolled back: {{ typeof $json.detail === 'string' ? $json.detail : JSON.stringify($json.detail ?? $json.error ?? $json) }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
       },
       "id": "w09_undo_fail",
       "name": "Notify Undo Failed",
@@ -395,43 +564,307 @@
         }
       },
       "onError": "continueRegularOutput"
+    },
+    {
+      "id": "76d19e61-53c1-4188-945c-0f6e3af5dfd6",
+      "name": "Notify Analyzing",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1340,
+        760
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "=Analyzing {{ $json.audit_domain }} (SEO / GEO / AEO)... (~60s)",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "id": "ed64cfed-fdde-4b8b-a2cf-8990b41f0fa7",
+      "name": "Run OpenAEO Audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1580,
+        760
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/audit/openaeo",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domain: $('Parse Action').item.json.audit_domain }) }}",
+        "options": {
+          "timeout": 90000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "id": "63448321-ec48-4444-9076-3bea2f84c48e",
+      "name": "Format Audit Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        760
+      ],
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\nconst meta = $('Parse Action').first().json;\nconst domain = res.domain || meta.audit_domain || 'unknown';\n\nconst homepage = res.homepage || {};\nconst crawlers = res.crawler_fetch || res.crawlerfetch || {};\nconst llms = res.llms_txt || res.llmstxt || {};\nconst pricing = res.pricing_page || res.pricingpage || {};\nconst sitemap = res.sitemap || {};\n\nlet score = 100;\nconst deductions = [];\n\nconst totalCrawlers = Object.keys(crawlers).length;\nconst blockedCrawlers = Object.entries(crawlers)\n  .filter(([, v]) => v && (v.challenged || (v.status && v.status >= 400)))\n  .map(([k]) => k);\nif (blockedCrawlers.length > 0) {\n  const pen = Math.min(30, blockedCrawlers.length * 5);\n  score -= pen;\n  deductions.push(`-${pen} Blocked/challenged crawlers: ${blockedCrawlers.join(', ')}`);\n}\n\nconst schemas = homepage.schema_types || homepage.schematypes || [];\nif (!schemas.length) {\n  score -= 20;\n  deductions.push('-20 Missing homepage JSON-LD schema');\n}\n\nif (!llms.present) {\n  score -= 15;\n  deductions.push('-15 Missing /llms.txt');\n}\n\nconst sitemapUrls = Number(sitemap.urls_counted ?? sitemap.urlscounted ?? 0);\nif (sitemapUrls === 0) {\n  score -= 15;\n  deductions.push('-15 Sitemap has 0 indexed URLs');\n}\n\nconst prices = pricing.prices_in_raw_html || pricing.pricesinrawhtml || [];\nconst pricingUrl = pricing.url || '';\nif (!prices.length || pricingUrl.includes('/login')) {\n  score -= 15;\n  deductions.push('-15 Pricing gated or not in raw HTML');\n}\n\nconst sitemapsFound = sitemap.sitemaps_found || sitemap.sitemapsfound || [];\nconst hasSitemapFile = Array.isArray(sitemapsFound) ? sitemapsFound.length > 0 : Boolean(sitemapsFound);\nconst problems = (res.problems || []).map(p =>\n  p.includes('No sitemap found') && hasSitemapFile\n    ? `Sitemap found (${Array.isArray(sitemapsFound) ? sitemapsFound.join(', ') : sitemapsFound}) but 0 URLs parsed.`\n    : p\n);\n\nscore = Math.max(0, score);\nconst grade = score >= 85 ? 'A' : score >= 70 ? 'B' : score >= 50 ? 'C' : 'D';\nconst rawChars = homepage.raw_html_text_chars ?? homepage.rawhtmltextchars ?? 0;\n\nconst lines = [\n  `*AEO & GEO Audit: ${domain}*`,\n  `*Score:* ${score}/100 (Grade ${grade})`,\n  '',\n  `*Signals*`,\n  `- Homepage: HTTP ${homepage.status ?? '?'} (${rawChars} raw chars)`,\n  `- Schema: ${schemas.length ? schemas.join(', ') : 'None'}`,\n  `- Crawlers: ${totalCrawlers - blockedCrawlers.length}/${totalCrawlers} open`,\n  `- llms.txt: ${llms.present ? 'Present' : 'Missing'}`,\n  `- Sitemap URLs: ${sitemapUrls}`,\n  `- Pricing HTML: ${prices.length ? prices.join(', ') : (pricingUrl.includes('/login') ? 'Login-gated' : 'None detected')}`,\n];\n\nif (problems.length) {\n  lines.push('', '*Actionable Fixes*');\n  for (const p of problems) lines.push(`- ${p}`);\n}\n\nif (deductions.length) {\n  lines.push('', '*Score Breakdown*');\n  for (const d of deductions) lines.push(`- ${d}`);\n}\n\nlet text = lines.join('\\n');\nif (text.length > 3900) text = text.slice(0, 3897) + '...';\n\nreturn [{ json: { chat_id: meta.chat_id, text } }];\n"
+      }
+    },
+    {
+      "id": "1196cc78-0ef6-4b47-8585-a3b0fad3debf",
+      "name": "Send Audit Report",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2060,
+        760
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
     }
   ],
   "connections": {
-    "Telegram Chat & Callback Trigger": { "main": [[{ "node": "Enforce RBAC Scope", "type": "main", "index": 0 }]] },
-    "Enforce RBAC Scope": { "main": [[{ "node": "Only Authorized Users", "type": "main", "index": 0 }]] },
-    "Only Authorized Users": { "main": [[{ "node": "Parse Action", "type": "main", "index": 0 }]] },
-    "Parse Action": { "main": [[{ "node": "Route Action", "type": "main", "index": 0 }]] },
+    "Telegram Chat & Callback Trigger": {
+      "main": [
+        [
+          {
+            "node": "Enforce RBAC Scope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enforce RBAC Scope": {
+      "main": [
+        [
+          {
+            "node": "Only Authorized Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only Authorized Users": {
+      "main": [
+        [
+          {
+            "node": "Parse Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Action": {
+      "main": [
+        [
+          {
+            "node": "Route Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Route Action": {
       "main": [
-        [{ "node": "Publish via Worker", "type": "main", "index": 0 }],
-        [{ "node": "Mark Draft Rejected", "type": "main", "index": 0 }],
-        [{ "node": "Rollback via Worker", "type": "main", "index": 0 }],
-        [{ "node": "Reply Permitted Sites", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Publish via Worker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Draft Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rollback via Worker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Analyzing",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply Permitted Sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
-    "Publish via Worker": { "main": [[{ "node": "Publish OK?", "type": "main", "index": 0 }]] },
+    "Publish via Worker": {
+      "main": [
+        [
+          {
+            "node": "Publish OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Publish OK?": {
       "main": [
-        [{ "node": "Notify Published with Undo", "type": "main", "index": 0 }],
-        [{ "node": "Notify Publish Failed", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Notify Published with Undo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Publish Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
-    "Mark Draft Rejected": { "main": [[{ "node": "Rejected?", "type": "main", "index": 0 }]] },
+    "Mark Draft Rejected": {
+      "main": [
+        [
+          {
+            "node": "Rejected?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Rejected?": {
       "main": [
-        [{ "node": "Notify Rejected", "type": "main", "index": 0 }],
-        [{ "node": "Notify Reject Failed", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Notify Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Reject Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
-    "Rollback via Worker": { "main": [[{ "node": "Rollback OK?", "type": "main", "index": 0 }]] },
+    "Rollback via Worker": {
+      "main": [
+        [
+          {
+            "node": "Rollback OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Rollback OK?": {
       "main": [
-        [{ "node": "Notify Rolled Back", "type": "main", "index": 0 }],
-        [{ "node": "Notify Undo Failed", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Notify Rolled Back",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Undo Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Analyzing": {
+      "main": [
+        [
+          {
+            "node": "Run OpenAEO Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run OpenAEO Audit": {
+      "main": [
+        [
+          {
+            "node": "Format Audit Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Audit Report": {
+      "main": [
+        [
+          {
+            "node": "Send Audit Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" }
+  "settings": {
+    "executionOrder": "v1"
+  }
 }
