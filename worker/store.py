@@ -275,16 +275,25 @@ def mark_rolled_back(calendar_id: str | None) -> None:
         )
 
 
-def load_site_by_domain(domain: str) -> dict[str, Any] | None:
+def load_site_by_domain(domain: str, tenant_id: str | None = None) -> dict[str, Any] | None:
     clean = domain.strip().lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/", 1)[0]
     with transaction() as cur:
-        cur.execute(
-            "SELECT site_id, domain, platform_adapter, en_enabled, ar_enabled "
-            "FROM sites WHERE is_active = TRUE "
-            "AND REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', '') LIKE %s "
-            "ORDER BY (CASE WHEN LOWER(domain) = %s THEN 0 ELSE 1 END) LIMIT 1",
-            (f"%{clean}%", clean),
-        )
+        if tenant_id:
+            cur.execute(
+                "SELECT site_id, tenant_id, domain, platform_adapter, en_enabled, ar_enabled "
+                "FROM sites WHERE is_active = TRUE AND tenant_id = %s::uuid "
+                "AND REPLACE(REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', ''), 'www.', '') = %s "
+                "LIMIT 1",
+                (tenant_id, clean),
+            )
+        else:
+            cur.execute(
+                "SELECT site_id, tenant_id, domain, platform_adapter, en_enabled, ar_enabled "
+                "FROM sites WHERE is_active = TRUE "
+                "AND REPLACE(REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', ''), 'www.', '') = %s "
+                "LIMIT 1",
+                (clean,),
+            )
         row = cur.fetchone()
     return dict(row) if row else None
 

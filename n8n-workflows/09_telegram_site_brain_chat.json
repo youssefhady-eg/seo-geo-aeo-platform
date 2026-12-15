@@ -726,7 +726,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const d = $input.first().json;\nconst cmd = d.cmd || 'help';\nconst args = (d.cmd_args || '').trim();\nconst parts = args ? args.split(/\\s+/) : [];\nconst userId = d.user_id;\nconst chatId = d.chat_id;\n\nconst cleanDomain = (raw) => String(raw || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/[\\/?#].*$/, '');\nconst slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'post';\n\nlet sql = \"SELECT 'noop' AS mode;\";\nlet sql_params = [];\nlet webhookUrl = '';\nlet webhookBody = {};\nlet directReply = '';\n\nif (cmd === 'help') {\n  directReply = [\n    '<b>BoostRank Command Reference</b>',\n    '<code>/help</code> — Show all commands',\n    '<code>/sites</code> — List active sites &amp; adapters',\n    '<code>/addsite</code> — Guided setup to add a new site',\n    '<code>/editsite &lt;domain&gt;</code> — Guided update for an existing site',\n    '<code>/discover &lt;domain&gt;</code> — Discover &amp; fingerprint live subdomains',\n    '<code>/cancel</code> — Cancel active site setup',\n    '<code>/report &lt;domain&gt;</code> — Run on-demand Technical SEO + GEO/AEO Action Plan',\n    '<code>/audit &lt;domain&gt;</code> — Live OpenAEO readiness audit',\n    '<code>/cro &lt;domain&gt; [url_or_slug]</code> — UI/UX, Design, CTA &amp; CRO audit',\n    '<code>/queue [domain]</code> — View queued &amp; awaiting_approval items',\n    '<code>/pending [domain]</code> — View awaiting_approval cards with Approve/Reject buttons',\n    '<code>/approve &lt;calendar_id&gt; [ver]</code> — Approve &amp; publish a pending draft',\n    '<code>/reject &lt;calendar_id&gt;</code> — Reject a pending draft',\n    '<code>/draft &lt;domain&gt; &lt;keyword&gt;</code> — Queue a new AEO/GEO blog post',\n    '<code>/optimize &lt;domain&gt; &lt;url_or_slug&gt; [instructions]</code> — Optimize PDP/page/meta copy',\n    '<code>/sync [domain]</code> — Trigger immediate Site Brain sync + llms.txt',\n    '<code>/research [domain]</code> — Run competitor research &amp; queue brief',\n    '<code>/status</code> — System health, stuck jobs, &amp; monthly token usage',\n    '<code>/undo &lt;snapshot_id | domain [slug]&gt;</code> — Roll back a published post',\n    '',\n    '<i>Tip: You can also type naturally in English or Arabic!</i>'\n  ].join('\\n');\n} else if (cmd === 'sites') {\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, s.platform_adapter, s.en_enabled, s.ar_enabled, s.ar_dialect, s.monthly_post_quota\n    FROM sites s\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n    ORDER BY s.domain\n  ) t;`;\n  sql_params = [userId];\n} else if (cmd === 'pending' || cmd === 'approvals') {\n  const dom = parts[0] ? cleanDomain(parts[0]) : '';\n  sql = `SELECT json_agg(t) AS payload FROM (\n    SELECT c.calendar_id, s.domain, c.language, c.target_keyword, c.draft_version, c.updated_at\n    FROM content_calendar c\n    JOIN sites s ON s.site_id = c.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid\n      AND c.status = 'awaiting_approval'\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    ORDER BY c.updated_at DESC\n    LIMIT 15\n  ) t;`;\n  sql_params = [userId, dom];\n} else if (cmd === 'queue') {\n  const dom = parts[0] ? cleanDomain(parts[0]) : '';\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, cc.calendar_id, cc.status, cc.draft_version, cc.language, cc.target_keyword\n    FROM content_calendar cc\n    JOIN sites s ON s.site_id = cc.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid\n      AND cc.status IN ('queued', 'drafting', 'awaiting_approval', 'failed', 'draft_failed')\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    ORDER BY cc.updated_at DESC\n    LIMIT 12\n  ) t;`;\n  sql_params = [userId, dom];\n} else if (cmd === 'draft') {\n  const dom = cleanDomain(parts[0] || '');\n  const kw = parts.slice(1).join(' ').trim();\n  if (!dom || !kw) {\n    directReply = 'Usage: <code>/draft &lt;domain&gt; &lt;keyword&gt;</code>\\nExample: <code>/draft boostrank.net technical seo checklist</code>';\n  } else {\n    sql = `WITH target_site AS (\n      SELECT s.site_id, s.domain, CASE WHEN s.ar_enabled AND NOT s.en_enabled THEN 'ar' ELSE 'en' END AS lang\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1\n    ), ins AS (\n      INSERT INTO content_calendar (site_id, language, asset_type, target_keyword, target_slug, scheduled_date, status)\n      SELECT site_id, lang, 'blog_post', $3, $4, CURRENT_DATE, 'queued'\n      FROM target_site\n      ON CONFLICT (site_id, language, target_keyword) DO UPDATE\n        SET status = 'queued', target_slug = EXCLUDED.target_slug, updated_at = NOW()\n      RETURNING calendar_id, target_keyword, target_slug, status\n    )\n    SELECT json_agg(row_to_json(ins)) AS payload FROM ins;`;\n    sql_params = [userId, dom, kw, slugify(kw)];\n  }\n} else if (cmd === 'status') {\n  sql = `SELECT json_build_object(\n    'calendar', (\n      SELECT COALESCE(json_object_agg(status, cnt), '{}'::json)\n      FROM (\n        SELECT cc.status, COUNT(*) AS cnt\n        FROM content_calendar cc\n        JOIN user_site_access usa ON usa.site_id = cc.site_id\n        WHERE usa.user_id = $1::uuid\n        GROUP BY cc.status\n      ) c\n    ),\n    'stuck', (\n      SELECT COUNT(*)\n      FROM content_calendar cc\n      JOIN user_site_access usa ON usa.site_id = cc.site_id\n      WHERE usa.user_id = $1::uuid\n        AND cc.status IN ('drafting', 'publishing')\n        AND cc.updated_at < NOW() - INTERVAL '15 minutes'\n    ),\n    'tokens_month', (\n      SELECT COALESCE(SUM(s.tokens_used_current_month), 0)\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n    ),\n    'token_cap', (\n      SELECT COALESCE(SUM(s.monthly_token_cap), 0)\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n    ),\n    'llm_month', (\n      SELECT json_build_object(\n        'calls', COUNT(*),\n        'tokens', COALESCE(SUM(l.prompt_tokens + l.completion_tokens), 0),\n        'fallbacks', COUNT(*) FILTER (WHERE l.fallback_used),\n        'cost_usd', COALESCE(ROUND(SUM(l.estimated_cost_usd)::numeric, 4), 0)\n      )\n      FROM llm_usage_logs l\n      WHERE l.created_at >= date_trunc('month', NOW())\n        AND (l.site_id IS NULL OR l.site_id IN (SELECT site_id FROM user_site_access WHERE user_id = $1::uuid))\n    )\n  ) AS payload;`;\n  sql_params = [userId];\n} else if (cmd === 'sync') {\n  const dom = cleanDomain(parts[0] || '');\n  sql = `SELECT json_build_object('domain', s.domain) AS payload\n    FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    LIMIT 1;`;\n  sql_params = [userId, dom];\n  webhookUrl = 'http://n8n:5678/webhook/sync-site-brain';\n  webhookBody = { domain: dom, requested_by: userId };\n} else if (cmd === 'research') {\n  const dom = cleanDomain(parts[0] || '');\n  sql = `SELECT json_build_object('domain', s.domain) AS payload\n    FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    LIMIT 1;`;\n  sql_params = [userId, dom];\n  webhookUrl = 'http://n8n:5678/webhook/research-calendar';\n  webhookBody = { domain: dom, requested_by: userId };\n} else if (cmd === 'report') {\n  const dom = cleanDomain(parts[0] || '');\n  if (!dom) {\n    directReply = 'Usage: <code>/report &lt;domain&gt;</code>\\nExample: <code>/report boostrank.net</code>';\n  } else {\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain) AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1;`;\n    sql_params = [userId, dom];\n    webhookUrl = 'http://n8n:5678/webhook/run-audit-report';\n    webhookBody = { domain: dom, chat_id: String(chatId) };\n  }\n} else if (cmd === 'optimize') {\n  const dom = cleanDomain(parts[0] || '');\n  const target = parts[1] || '';\n  const instructions = parts.slice(2).join(' ').trim();\n  if (!dom || !target) {\n    directReply = 'Usage: <code>/optimize &lt;domain&gt; &lt;url_or_slug&gt; [instructions]</code>\\nExample: <code>/optimize boostrank.net /pricing highlight ROI</code>';\n  } else {\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain) AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1;`;\n    sql_params = [userId, dom];\n    webhookUrl = 'http://n8n:5678/webhook/onpage-optimize';\n    webhookBody = { domain: dom, target, mode: 'context', instructions, chat_id: String(chatId) };\n  }\n} else if (cmd === 'approve') {\n  directReply = 'Usage: <code>/approve &lt;calendar_id&gt; [version]</code>\\nTip: run <code>/pending</code> for clickable buttons.';\n} else if (cmd === 'reject') {\n  directReply = 'Usage: <code>/reject &lt;calendar_id&gt;</code>\\nTip: run <code>/pending</code> for clickable buttons.';\n} else if (cmd === 'cro') {\n  directReply = 'Usage: <code>/cro &lt;domain&gt; [url_or_slug]</code>\\nExample: <code>/cro boostrank.net</code>';\n} else if (cmd === 'discover') {\n  directReply = 'Usage: <code>/discover &lt;domain&gt;</code>\\nExample: <code>/discover boostrank.net</code>';\n} else if (cmd === 'audit') {\n  directReply = 'Usage: <code>/audit &lt;domain&gt;</code>\\nExample: <code>/audit boostrank.net</code>';\n} else {\n  directReply = `Unknown command <code>/${cmd}</code>. Send <code>/help</code> to see available commands.`;\n}\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    cmd,\n    cmd_args: args,\n    sql,\n    sql_params,\n    webhookUrl,\n    webhookBody,\n    directReply\n  }\n}];"
+        "jsCode": "const d = $input.first().json;\nconst cmd = d.cmd || 'help';\nconst args = (d.cmd_args || '').trim();\nconst parts = args ? args.split(/\\s+/) : [];\nconst userId = d.user_id;\nconst chatId = d.chat_id;\n\nconst cleanDomain = (raw) => String(raw || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/[\\/?#].*$/, '');\nconst slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'post';\n\nlet sql = \"SELECT 'noop' AS mode;\";\nlet sql_params = [];\nlet webhookUrl = '';\nlet webhookBody = {};\nlet directReply = '';\n\nif (cmd === 'help') {\n  directReply = [\n    '<b>BoostRank Command Reference</b>',\n    '<code>/help</code> — Show all commands',\n    '<code>/sites</code> — List active sites &amp; adapters',\n    '<code>/addsite</code> — Guided setup to add a new site',\n    '<code>/editsite &lt;domain&gt;</code> — Guided update for an existing site',\n    '<code>/discover &lt;domain&gt;</code> — Discover &amp; fingerprint live subdomains',\n    '<code>/cancel</code> — Cancel active site setup',\n    '<code>/report &lt;domain&gt;</code> — Run on-demand Technical SEO + GEO/AEO Action Plan',\n    '<code>/audit &lt;domain&gt;</code> — Live OpenAEO readiness audit',\n    '<code>/cro &lt;domain&gt; [url_or_slug]</code> — UI/UX, Design, CTA &amp; CRO audit',\n    '<code>/queue [domain]</code> — View queued &amp; awaiting_approval items',\n    '<code>/pending [domain]</code> — View awaiting_approval cards with Approve/Reject buttons',\n    '<code>/approve &lt;calendar_id&gt; [ver]</code> — Approve &amp; publish a pending draft',\n    '<code>/reject &lt;calendar_id&gt;</code> — Reject a pending draft',\n    '<code>/draft &lt;domain&gt; &lt;keyword&gt;</code> — Queue a new AEO/GEO blog post',\n    '<code>/optimize &lt;domain&gt; &lt;url_or_slug&gt; [instructions]</code> — Optimize PDP/page/meta copy',\n    '<code>/sync [domain]</code> — Trigger immediate Site Brain sync + llms.txt',\n    '<code>/research [domain]</code> — Run competitor research &amp; queue brief',\n    '<code>/status</code> — System health, stuck jobs, &amp; monthly token usage',\n    '<code>/undo &lt;snapshot_id | domain [slug]&gt;</code> — Roll back a published post',\n    '',\n    '<i>Tip: You can also type naturally in English or Arabic!</i>'\n  ].join('\\n');\n} else if (cmd === 'sites') {\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, s.platform_adapter, s.en_enabled, s.ar_enabled, s.ar_dialect, s.monthly_post_quota\n    FROM sites s\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n    ORDER BY s.domain\n  ) t;`;\n  sql_params = [userId];\n} else if (cmd === 'pending' || cmd === 'approvals') {\n  const dom = parts[0] ? cleanDomain(parts[0]) : '';\n  sql = `SELECT json_agg(t) AS payload FROM (\n    SELECT c.calendar_id, s.domain, c.language, c.target_keyword, c.draft_version, c.updated_at\n    FROM content_calendar c\n    JOIN sites s ON s.site_id = c.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid\n      AND c.status = 'awaiting_approval'\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    ORDER BY c.updated_at DESC\n    LIMIT 15\n  ) t;`;\n  sql_params = [userId, dom];\n} else if (cmd === 'queue') {\n  const dom = parts[0] ? cleanDomain(parts[0]) : '';\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, cc.calendar_id, cc.status, cc.draft_version, cc.language, cc.target_keyword\n    FROM content_calendar cc\n    JOIN sites s ON s.site_id = cc.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid\n      AND cc.status IN ('queued', 'drafting', 'awaiting_approval', 'failed', 'draft_failed')\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    ORDER BY cc.updated_at DESC\n    LIMIT 12\n  ) t;`;\n  sql_params = [userId, dom];\n} else if (cmd === 'draft') {\n  const dom = cleanDomain(parts[0] || '');\n  const kw = parts.slice(1).join(' ').trim();\n  if (!dom || !kw) {\n    directReply = 'Usage: <code>/draft &lt;domain&gt; &lt;keyword&gt;</code>\\nExample: <code>/draft boostrank.net technical seo checklist</code>';\n  } else {\n    sql = `WITH target_site AS (\n      SELECT s.site_id, s.domain, CASE WHEN s.ar_enabled AND NOT s.en_enabled THEN 'ar' ELSE 'en' END AS lang\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1\n    ), ins AS (\n      INSERT INTO content_calendar (site_id, language, asset_type, target_keyword, target_slug, scheduled_date, status)\n      SELECT site_id, lang, 'blog_post', $3, $4, CURRENT_DATE, 'queued'\n      FROM target_site\n      ON CONFLICT (site_id, language, target_keyword) DO UPDATE\n        SET status = 'queued', target_slug = EXCLUDED.target_slug, updated_at = NOW()\n      RETURNING calendar_id, target_keyword, target_slug, status\n    )\n    SELECT json_agg(row_to_json(ins)) AS payload FROM ins;`;\n    sql_params = [userId, dom, kw, slugify(kw)];\n  }\n} else if (cmd === 'status') {\n  sql = `SELECT json_build_object(\n    'calendar', (\n      SELECT COALESCE(json_object_agg(status, cnt), '{}'::json)\n      FROM (\n        SELECT cc.status, COUNT(*) AS cnt\n        FROM content_calendar cc\n        JOIN user_site_access usa ON usa.site_id = cc.site_id\n        WHERE usa.user_id = $1::uuid\n        GROUP BY cc.status\n      ) c\n    ),\n    'stuck', (\n      SELECT COUNT(*)\n      FROM content_calendar cc\n      JOIN user_site_access usa ON usa.site_id = cc.site_id\n      WHERE usa.user_id = $1::uuid\n        AND cc.status IN ('drafting', 'publishing')\n        AND cc.updated_at < NOW() - INTERVAL '15 minutes'\n    ),\n    'tokens_month', (\n      SELECT COALESCE(SUM(s.tokens_used_current_month), 0)\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n    ),\n    'token_cap', (\n      SELECT COALESCE(SUM(s.monthly_token_cap), 0)\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n    ),\n    'llm_month', (\n      SELECT json_build_object(\n        'calls', COUNT(*),\n        'tokens', COALESCE(SUM(l.prompt_tokens + l.completion_tokens), 0),\n        'fallbacks', COUNT(*) FILTER (WHERE l.fallback_used),\n        'cost_usd', COALESCE(ROUND(SUM(l.estimated_cost_usd)::numeric, 4), 0)\n      )\n      FROM llm_usage_logs l\n      WHERE l.created_at >= date_trunc('month', NOW())\n        AND (l.site_id IS NULL OR l.site_id IN (SELECT site_id FROM user_site_access WHERE user_id = $1::uuid))\n    )\n  ) AS payload;`;\n  sql_params = [userId];\n} else if (cmd === 'sync') {\n  const dom = cleanDomain(parts[0] || '');\n  sql = `SELECT json_build_object('domain', s.domain) AS payload\n    FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    LIMIT 1;`;\n  sql_params = [userId, dom];\n  webhookUrl = 'http://n8n:5678/webhook/sync-site-brain';\n  webhookBody = { domain: dom, requested_by: userId, chat_id: String(chatId) };\n} else if (cmd === 'research') {\n  const dom = cleanDomain(parts[0] || '');\n  sql = `SELECT json_build_object('domain', s.domain) AS payload\n    FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    LIMIT 1;`;\n  sql_params = [userId, dom];\n  webhookUrl = 'http://n8n:5678/webhook/research-calendar';\n  webhookBody = { domain: dom, requested_by: userId, chat_id: String(chatId) };\n} else if (cmd === 'report') {\n  const dom = cleanDomain(parts[0] || '');\n  if (!dom) {\n    directReply = 'Usage: <code>/report &lt;domain&gt;</code>\\nExample: <code>/report boostrank.net</code>';\n  } else {\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain) AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1;`;\n    sql_params = [userId, dom];\n    webhookUrl = 'http://n8n:5678/webhook/run-audit-report';\n    webhookBody = { domain: dom, chat_id: String(chatId) };\n  }\n} else if (cmd === 'optimize') {\n  const dom = cleanDomain(parts[0] || '');\n  const target = parts[1] || '';\n  const instructions = parts.slice(2).join(' ').trim();\n  if (!dom || !target) {\n    directReply = 'Usage: <code>/optimize &lt;domain&gt; &lt;url_or_slug&gt; [instructions]</code>\\nExample: <code>/optimize boostrank.net /pricing highlight ROI</code>';\n  } else {\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain) AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1;`;\n    sql_params = [userId, dom];\n    webhookUrl = 'http://n8n:5678/webhook/onpage-optimize';\n    webhookBody = { domain: dom, target, mode: 'context', instructions, chat_id: String(chatId) };\n  }\n} else if (cmd === 'approve') {\n  directReply = 'Usage: <code>/approve &lt;calendar_id&gt; [version]</code>\\nTip: run <code>/pending</code> for clickable buttons.';\n} else if (cmd === 'reject') {\n  directReply = 'Usage: <code>/reject &lt;calendar_id&gt;</code>\\nTip: run <code>/pending</code> for clickable buttons.';\n} else if (cmd === 'cro') {\n  directReply = 'Usage: <code>/cro &lt;domain&gt; [url_or_slug]</code>\\nExample: <code>/cro boostrank.net</code>';\n} else if (cmd === 'discover') {\n  directReply = 'Usage: <code>/discover &lt;domain&gt;</code>\\nExample: <code>/discover boostrank.net</code>';\n} else if (cmd === 'audit') {\n  directReply = 'Usage: <code>/audit &lt;domain&gt;</code>\\nExample: <code>/audit boostrank.net</code>';\n} else {\n  directReply = `Unknown command <code>/${cmd}</code>. Send <code>/help</code> to see available commands.`;\n}\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    cmd,\n    cmd_args: args,\n    sql,\n    sql_params,\n    webhookUrl,\n    webhookBody,\n    directReply\n  }\n}];"
       },
       "id": "w09_cmd_prepare",
       "name": "Prepare Command",
@@ -1051,9 +1051,9 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO user_site_access (user_id, site_id, can_approve, can_chat) SELECT $1::uuid, site_id, true, true FROM sites WHERE domain = $2 ON CONFLICT (user_id, site_id) DO NOTHING;",
+        "query": "INSERT INTO user_site_access (user_id, site_id, can_approve, can_chat) SELECT $1::uuid, site_id, true, true FROM sites WHERE domain = $2 AND tenant_id = $3::uuid AND is_active ON CONFLICT (user_id, site_id) DO NOTHING;",
         "options": {
-          "queryReplacement": "={{ [$('Process Onboarding Step').first().json.user_id, $('Process Onboarding Step').first().json.sync_body.domain] }}"
+          "queryReplacement": "={{ [$('Process Onboarding Step').first().json.user_id, $('Process Onboarding Step').first().json.sync_body.domain, $('Process Onboarding Step').first().json.provision_body.tenant_id] }}"
         }
       },
       "id": "w09_onb_rbac",
@@ -1080,7 +1080,9 @@
         "jsonBody": "={{ JSON.stringify($('Process Onboarding Step').first().json.sync_body) }}",
         "options": {
           "timeout": 15000
-        }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "w09_onb_wf02",
       "name": "Trigger Initial Sync WF 02",
@@ -1090,7 +1092,13 @@
         2440,
         1000
       ],
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
+          "name": "Webhook Header Auth"
+        }
+      }
     },
     {
       "parameters": {
@@ -1521,7 +1529,7 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT $1::text AS target_domain, $2::bigint AS chat_id,\n  EXISTS(\n    SELECT 1 FROM users u\n    LEFT JOIN user_site_access usa ON usa.user_id = u.user_id\n    LEFT JOIN sites s ON s.site_id = usa.site_id\n    WHERE u.user_id = $3::uuid AND u.is_active\n      AND (u.role IN ('owner', 'admin') OR REPLACE(REPLACE(LOWER(COALESCE(s.domain,'')), 'https://', ''), 'http://', '') LIKE '%' || LOWER($1) || '%')\n  ) AS allowed,\n  COALESCE((SELECT json_agg(LOWER(domain)) FROM sites WHERE is_active), '[]'::json) AS existing_domains;",
+        "query": "SELECT $1::text AS target_domain, $2::bigint AS chat_id,\n  EXISTS(\n    SELECT 1 FROM users u\n    LEFT JOIN user_site_access usa ON usa.user_id = u.user_id\n    LEFT JOIN sites s ON s.site_id = usa.site_id AND s.tenant_id = u.tenant_id\n    WHERE u.user_id = $3::uuid AND u.is_active\n      AND (u.role IN ('owner', 'admin') OR REPLACE(REPLACE(LOWER(COALESCE(s.domain,'')), 'https://', ''), 'http://', '') LIKE '%' || LOWER($1) || '%')\n  ) AS allowed,\n  COALESCE((\n    SELECT json_agg(LOWER(s2.domain))\n    FROM sites s2\n    JOIN users u2 ON u2.tenant_id = s2.tenant_id\n    WHERE u2.user_id = $3::uuid AND s2.is_active\n  ), '[]'::json) AS existing_domains;",
         "options": {
           "queryReplacement": "={{ [$json.audit_domain || '', Number($json.chat_id || 0), $json.user_id] }}"
         }
@@ -2245,6 +2253,63 @@
         2440,
         1140
       ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "prov_ok",
+              "leftValue": "={{ Boolean($json.site_id) && !$json.error }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w09_onb_prov_ok",
+      "name": "Provision Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2110,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Process Onboarding Step').first().json.chat_id }}",
+        "text": "=⛔ Could not provision <code>{{ $('Process Onboarding Step').first().json.sync_body.domain }}</code>. It may already belong to another tenant or failed validation.",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "id": "w09_onb_prov_fail",
+      "name": "Send Provision Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2330,
+        920
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
     }
   ],
   "connections": {
@@ -2619,7 +2684,7 @@
       "main": [
         [
           {
-            "node": "Grant User Site Access",
+            "node": "Provision Succeeded?",
             "type": "main",
             "index": 0
           }
@@ -3000,6 +3065,24 @@
           }
         ],
         []
+      ]
+    },
+    "Provision Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Grant User Site Access",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Provision Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },

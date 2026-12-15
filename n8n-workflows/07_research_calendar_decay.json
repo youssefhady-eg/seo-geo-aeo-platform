@@ -160,7 +160,8 @@
       "parameters": {
         "httpMethod": "POST",
         "path": "research-calendar",
-        "options": {}
+        "options": {},
+        "authentication": "headerAuth"
       },
       "id": "wh_research_calendar",
       "name": "Webhook Research Trigger",
@@ -170,7 +171,13 @@
         240,
         480
       ],
-      "webhookId": "research-calendar"
+      "webhookId": "research-calendar",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
+          "name": "Webhook Header Auth"
+        }
+      }
     },
     {
       "parameters": {

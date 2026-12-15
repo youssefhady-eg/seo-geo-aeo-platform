@@ -24,7 +24,7 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT site_id, domain\nFROM sites\nWHERE is_active = TRUE\n  AND (\n    COALESCE(NULLIF(TRIM($1), ''), '') = ''\n    OR REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER(TRIM($1)) || '%'\n  );",
+        "query": "SELECT site_id, domain, platform_adapter, telegram_approval_chat_id\nFROM sites\nWHERE is_active = TRUE\n  AND (\n    COALESCE(NULLIF(TRIM($1), ''), '') = ''\n    OR REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER(TRIM($1)) || '%'\n  );",
         "options": {
           "queryReplacement": "={{ [$json.body?.domain || $json.domain || ''] }}"
         }
@@ -81,22 +81,10 @@
     },
     {
       "parameters": {
-        "jsCode": "const failed = $input.all().filter(i => i.json.error);\nif (failed.length) {\n  throw new Error(`${failed.length} site sync(s) failed: ${failed.map(i => i.json.error.message || i.json.error).join(' | ')}`.slice(0, 900));\n}\nreturn $input.all();"
-      },
-      "id": "w02_check",
-      "name": "Report Failed Syncs",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        940,
-        300
-      ]
-    },
-    {
-      "parameters": {
         "httpMethod": "POST",
         "path": "sync-site-brain",
-        "options": {}
+        "options": {},
+        "authentication": "headerAuth"
       },
       "id": "wh_sync_site_brain",
       "name": "Webhook Sync Site Brain",
@@ -106,7 +94,51 @@
         240,
         480
       ],
-      "webhookId": "sync-site-brain"
+      "webhookId": "sync-site-brain",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
+          "name": "Webhook Header Auth"
+        }
+      }
+    },
+    {
+      "id": "6c7200d0-9059-49f3-b15f-a721d245e168",
+      "name": "Format Sync Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        940,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const results = $input.all();\nconst sites = $('Load Active Sites').all();\nlet whChatId = null;\nlet isManual = false;\ntry {\n  const wh = $('Webhook Sync Site Brain').first()?.json;\n  if (wh) {\n    isManual = true;\n    whChatId = wh.body?.chat_id || null;\n  }\n} catch {}\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '\\x26amp;').replace(/</g, '\\x26lt;').replace(/>/g, '\\x26gt;');\nconst out = [];\n\nresults.forEach((item, i) => {\n  const res = item.json || {};\n  const site = sites[i]?.json || {};\n  const chatId = whChatId || site.telegram_approval_chat_id;\n  if (!chatId) return;\n\n  const domain = site.domain || res.site_id || 'unknown';\n  const adapter = site.platform_adapter || 'unknown';\n  const errObj = res.error;\n\n  if (errObj) {\n    const rawMsg = typeof errObj === 'string'\n      ? errObj\n      : (errObj.description || errObj.message || JSON.stringify(errObj));\n    const hint = /409|no stored credentials/i.test(rawMsg)\n      ? '\\n<b>Action:</b> Store API credentials for this adapter or switch <code>platform_adapter</code> to <code>custom</code> for public sitemap crawling.'\n      : '';\n    const text = [\n      `<b>\\u274c Site Brain Sync Failed \\u2014 ${esc(domain)}</b>`,\n      `<b>Adapter:</b> <code>${esc(adapter)}</code>`,\n      `<b>Error:</b> <code>${esc(String(rawMsg).slice(0, 400))}</code>${hint}`\n    ].join('\\n');\n    out.push({ json: { chat_id: chatId, text } });\n    return;\n  }\n\n  // On 6-hour scheduled runs, stay quiet for healthy sites\n  if (!isManual) return;\n\n  const synced = res.saved ?? res.upserted ?? res.total ?? res.count ?? 0;\n  const llmsChars = res.llms_txt_chars ?? 0;\n  const text = [\n    `<b>\\u2705 Site Brain Synced \\u2014 ${esc(domain)}</b>`,\n    `<b>Adapter:</b> <code>${esc(adapter)}</code>`,\n    `<b>Pages Synced:</b> ${esc(synced)} | <b>llms.txt:</b> ${esc(llmsChars)} chars`\n  ].join('\\n');\n  out.push({ json: { chat_id: chatId, text } });\n});\n\nreturn out;"
+      }
+    },
+    {
+      "id": "9202f175-f810-4edd-bc89-73cb907219cb",
+      "name": "Send Sync Summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1180,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      }
     }
   ],
   "connections": {
@@ -136,7 +168,7 @@
       "main": [
         [
           {
-            "node": "Report Failed Syncs",
+            "node": "Format Sync Summary",
             "type": "main",
             "index": 0
           }
@@ -148,6 +180,17 @@
         [
           {
             "node": "Load Active Sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Sync Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Sync Summary",
             "type": "main",
             "index": 0
           }
