@@ -38,7 +38,7 @@ def load_site(site_id: str) -> dict[str, Any] | None:
     key = _vault_key()
     with transaction() as cur:
         cur.execute(
-            "SELECT s.domain, s.platform_adapter, "
+            "SELECT s.domain, s.platform_adapter, s.niche, "
             "CASE WHEN c.encrypted_payload IS NOT NULL "
             "THEN pgp_sym_decrypt(c.encrypted_payload, %s) END AS credentials "
             "FROM sites s LEFT JOIN site_credentials c USING (site_id) "
@@ -106,6 +106,25 @@ def save_items(site_id: str, prefix: str, items: list[ContentItem]) -> dict[str,
                 f"INSERT INTO site_brain_items ({names}) VALUES ({values}) "
                 f"ON CONFLICT (site_id, url) DO UPDATE SET {updates}, last_synced_at = NOW()", rows)
     return {"synced": len(rows), "removed": removed}
+
+
+def save_llms_txt(site_id: str, item: ContentItem) -> int:
+    """Persists the auto-generated llms.txt as a system_llms_txt row in site_brain_items."""
+    row = item.as_row()
+    row["site_id"] = site_id
+    row["content_hash"] = hashlib.sha256(
+        json.dumps(row, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+    names = ", ".join(("site_id", *COLUMNS, "content_hash"))
+    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash"))
+    updates = ", ".join(f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash") if n != "url")
+    with transaction() as cur:
+        cur.execute(
+            f"INSERT INTO site_brain_items ({names}) VALUES ({values}) "
+            f"ON CONFLICT (site_id, url) DO UPDATE SET {updates}, last_synced_at = NOW()",
+            row,
+        )
+    return len(item.body_text)
 
 
 APPROVER_ROLES = ["owner", "admin", "editor"]

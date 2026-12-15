@@ -14,6 +14,7 @@ from adapters.base import NotSupported, PlatformError, UncertainOutcome
 from adapters.registry import ADAPTERS, get_adapter
 from worker import store
 from worker.indexnow import ping_indexnow
+from worker.llms_txt import build_llms_txt_item
 from worker.sanitize import sanitize_html
 from worker.schema_gate import validate_and_deduplicate_json_ld
 from worker.audit import run_aeo_audit
@@ -109,7 +110,10 @@ def sync(req: SyncRequest) -> dict:
     except PlatformError as exc:
         log.warning("sync failed for site %s: %s", site_id, exc)
         raise HTTPException(502, str(exc)) from exc
-    return {"site_id": site_id, **store.save_items(site_id, adapter.external_id_prefix, items)}
+    saved = store.save_items(site_id, adapter.external_id_prefix, items)
+    llms_item = build_llms_txt_item(site["domain"], site.get("niche"), items)
+    llms_chars = store.save_llms_txt(site_id, llms_item)
+    return {"site_id": site_id, **saved, "llms_txt_chars": llms_chars}
 
 class PublishRequest(BaseModel):
     calendar_id: UUID
