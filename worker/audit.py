@@ -16,6 +16,13 @@ def analyze_html(url: str, html_text: str) -> dict[str, Any]:
         html_text, re.I | re.S,
     )
     canonical = re.search(r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\'](.*?)["\']', html_text, re.I)
+    canonical_url = canonical.group(1).strip() if canonical else None
+    hreflangs = sorted(set(
+        m.lower() for m in re.findall(
+            r'<link[^>]+rel=["\']alternate["\'][^>]+hreflang=["\']([a-zA-Z0-9_-]+)["\']',
+            html_text, re.I,
+        )
+    ))
     noindex = bool(re.search(r'<meta[^>]+name=["\']robots["\'][^>]+content=["\'][^"\']*noindex', html_text, re.I))
     h1_count = len(re.findall(r"<h1\b", html_text, re.I))
     h2_count = len(re.findall(r"<h2\b", html_text, re.I))
@@ -52,9 +59,15 @@ def analyze_html(url: str, html_text: str) -> dict[str, Any]:
     if not meta_desc or not meta_desc.group(1).strip():
         issues.append("Missing meta description")
         score -= 10
-    if not canonical:
+    if not canonical_url:
         issues.append("Missing canonical link tag")
         score -= 5
+    else:
+        c_host = (urlparse(canonical_url).hostname or "").lower().removeprefix("www.")
+        u_host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        if c_host and u_host and c_host != u_host:
+            issues.append(f"Cross-domain canonical points to {c_host}")
+            score -= 10
     if h1_count != 1:
         issues.append(f"Expected 1 H1 tag, found {h1_count}")
         score -= 10
@@ -76,7 +89,9 @@ def analyze_html(url: str, html_text: str) -> dict[str, Any]:
         "h2_count": h2_count,
         "schema_types": sorted(set(schema_types)),
         "has_faq_schema": has_faq_schema,
-        "has_canonical": bool(canonical),
+        "has_canonical": bool(canonical_url),
+        "canonical_url": canonical_url,
+        "hreflangs": hreflangs,
         "noindex": noindex,
         "issues": issues,
     }
@@ -89,6 +104,7 @@ def run_aeo_audit(domain: str, transport: httpx.BaseTransport | None = None) -> 
     bare = domain.lower().removeprefix("www.")
     allowed_hosts = {bare, f"www.{bare}"}
     url = f"https://{domain}"
+    redirect_chain: list[dict[str, Any]] = []
     with httpx.Client(timeout=20.0, follow_redirects=False, transport=transport) as client:
         for _ in range(4):
             resp = client.get(url, headers={"User-Agent": "BoostRank-AuditBot/1.0"})
@@ -100,9 +116,16 @@ def run_aeo_audit(domain: str, transport: httpx.BaseTransport | None = None) -> 
                 parsed = urlparse(next_url)
                 if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in allowed_hosts:
                     raise RuntimeError(f"Refusing cross-host redirect to {next_url}")
+                redirect_chain.append({"from": url, "to": next_url, "status": resp.status_code})
                 url = next_url
                 continue
             if resp.status_code != 200:
                 raise RuntimeError(f"Homepage returned HTTP {resp.status_code}")
-            return analyze_html(url, resp.text)
+            result = analyze_html(url, resp.text)
+            result["redirect_hops"] = len(redirect_chain)
+            result["redirect_chain"] = redirect_chain
+            if len(redirect_chain) > 1:
+                result["issues"].append(f"Multi-hop redirect chain ({len(redirect_chain)} hops) to {url}")
+                result["aeo_score"] = max(0, int(result["aeo_score"]) - 5)
+            return result
     raise RuntimeError("Too many redirects")

@@ -311,6 +311,35 @@
           "name": "Telegram Bot"
         }
       }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/sync/search-metrics",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ site_id: $('Load Active Sites').item.json.site_id }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "wf03-sync-search-metrics",
+      "name": "Sync GSC & Bing Metrics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
     }
   ],
   "connections": {
@@ -373,7 +402,7 @@
       "main": [
         [
           {
-            "node": "GEO Citation Probe (SearXNG)",
+            "node": "Sync GSC & Bing Metrics",
             "type": "main",
             "index": 0
           }
@@ -440,6 +469,17 @@
         [
           {
             "node": "Send Weekly Audit Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync GSC & Bing Metrics": {
+      "main": [
+        [
+          {
+            "node": "GEO Citation Probe (SearXNG)",
             "type": "main",
             "index": 0
           }

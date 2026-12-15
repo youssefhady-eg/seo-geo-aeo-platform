@@ -261,7 +261,7 @@ def _fallback_static_metrics(html: str, width: int, height: int) -> dict[str, An
 
     return {
         "viewport": {"width": width, "height": height},
-        "horizontal_overflow": False,
+        "horizontal_overflow": None,
         "total_ctas": len(ctas),
         "above_fold_ctas": min(len(ctas), 3),
         "weak_cta_labels": [c["label"] or "(empty)" for c in ctas if c["weak_label"]][:8],
@@ -271,9 +271,9 @@ def _fallback_static_metrics(html: str, width: int, height: int) -> dict[str, An
         "inputs_missing_autocomplete": missing_ac,
         "total_images": len(imgs),
         "images_missing_alt": missing_alt,
-        "broken_image_count": 0,
-        "small_tap_targets": 0,
-        "body_font_size_px": 16,
+        "broken_image_count": None,
+        "small_tap_targets": None,
+        "body_font_size_px": None,
         "h1_text": h1_text,
         "h1_above_fold": bool(h1_text),
         "detected_lang": detected_lang,
