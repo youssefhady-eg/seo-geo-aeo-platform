@@ -85,6 +85,8 @@
       PGPASSWORD: ${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD}
       VAULT_KEY: ${VAULT_KEY:?set VAULT_KEY}
       WORKER_TOKEN: ${WORKER_TOKEN:?set WORKER_TOKEN}
+      CRAWL4AI_URL: ${CRAWL4AI_URL:-http://crawl4ai:11235}
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-}
     deploy:
       resources:
         limits:
@@ -123,6 +125,23 @@
       resources:
         limits:
           memory: 1G
+    networks:
+      - seo_net
+
+  crawl4ai:
+    image: unclecode/crawl4ai:latest
+    container_name: seo_crawl4ai
+    profiles: ["crawler"]
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      MAX_CONCURRENT_TASKS: "2"
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:?set CRAWL4AI_API_TOKEN}
+      CRAWL4AI_NO_CLOUD_NOTICE: "1"
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
     networks:
       - seo_net
 
