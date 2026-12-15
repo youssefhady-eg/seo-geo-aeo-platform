@@ -16,9 +16,9 @@ log = logging.getLogger("worker.llm_orchestrator")
 
 # Default task profiles (overridable via LLM_PROFILES_JSON env var)
 DEFAULT_PROFILES: dict[str, list[str]] = {
-    "tier1_writer": ["deepseek/deepseek-v4.1-flash", "qwen/qwen4-35b-a3b", "qwen/qwen4-max", "openrouter/free"],
-    "tier1_vision": ["qwen/qwen4-max", "qwen/qwen4-35b-a3b"],
-    "tier2_fast": ["deepseek/deepseek-v4.1-flash", "qwen/qwen4-35b-a3b", "openrouter/free"],
+    "tier1_writer": ["openai/gpt-4.1-mini", "openai/gpt-4o-mini", "google/gemini-2.5-flash-lite", "openrouter/free"],
+    "tier1_vision": ["openai/gpt-4.1-mini", "openai/gpt-4o-mini", "google/gemini-2.5-flash-lite"],
+    "tier2_fast": ["openai/gpt-4.1-nano", "google/gemini-2.5-flash-lite", "openai/gpt-4o-mini", "openrouter/free"],
 }
 
 _TASK_TIMEOUT_SEC: dict[str, float] = {
@@ -29,10 +29,10 @@ _TASK_TIMEOUT_SEC: dict[str, float] = {
 
 # Approximate blended $/1M tokens (input, output) for cost governance estimates
 _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
-    "google/gemini-4-hydrogen": (0.30, 1.20),
-    "qwen/qwen4-max": (0.40, 1.60),
-    "qwen/qwen4-35b-a3b": (0.10, 0.30),
-    "deepseek/deepseek-v4.1-flash": (0.07, 0.25),
+    "openai/gpt-4.1-mini": (0.40, 1.60),
+    "openai/gpt-4.1-nano": (0.10, 0.40),
+    "openai/gpt-4o-mini": (0.15, 0.60),
+    "google/gemini-2.5-flash-lite": (0.10, 0.40),
     "openrouter/free": (0.0, 0.0),
 }
 
@@ -145,18 +145,23 @@ def _log_usage(
 
 def _repair_json(raw: str) -> str:
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
-    # Try direct parse first
-    try:
-        json.loads(cleaned)
-        return cleaned
-    except json.JSONDecodeError:
-        pass
+    # Try direct parse first (and strict=False for unescaped control chars/newlines)
+    for strict in (True, False):
+        try:
+            obj = json.loads(cleaned, strict=strict)
+            return json.dumps(obj, ensure_ascii=False)
+        except json.JSONDecodeError:
+            pass
     # Extract outermost {...} or [...]
     m = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", cleaned)
     if m:
         candidate = m.group(1)
-        json.loads(candidate)  # raises if still invalid
-        return candidate
+        for strict in (True, False):
+            try:
+                obj = json.loads(candidate, strict=strict)
+                return json.dumps(obj, ensure_ascii=False)
+            except json.JSONDecodeError:
+                pass
     raise ValueError("LLM output is not valid JSON")
 
 
@@ -246,6 +251,7 @@ def complete(
             raw_content = str((data.get("choices") or [{}])[0].get("message", {}).get("content") or "")
             if not raw_content:
                 last_err = f"{model}: empty content"
+                log.warning("LLM empty content (%s) -> trying next model", model)
                 continue
             content = _repair_json(raw_content) if json_mode else raw_content
 
