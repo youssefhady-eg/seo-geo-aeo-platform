@@ -16,8 +16,8 @@ log = logging.getLogger("worker.llm_orchestrator")
 
 # Default task profiles (overridable via LLM_PROFILES_JSON env var)
 DEFAULT_PROFILES: dict[str, list[str]] = {
-    "tier1_writer": ["qwen/qwen4-max", "qwen/qwen4-35b-a3b", "deepseek/deepseek-v4.1-flash"],
-    "tier1_vision": ["qwen/qwen4-max"],
+    "tier1_writer": ["deepseek/deepseek-v4.1-flash", "qwen/qwen4-35b-a3b", "qwen/qwen4-max", "openrouter/free"],
+    "tier1_vision": ["qwen/qwen4-max", "qwen/qwen4-35b-a3b"],
     "tier2_fast": ["deepseek/deepseek-v4.1-flash", "qwen/qwen4-35b-a3b", "openrouter/free"],
 }
 
@@ -221,7 +221,7 @@ def complete(
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        if json_mode:
+        if json_mode and model != "openrouter/free":
             payload["response_format"] = {"type": "json_object"}
 
         attempt_start = time.monotonic()

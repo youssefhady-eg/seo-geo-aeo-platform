@@ -117,7 +117,7 @@
         300
       ],
       "parameters": {
-        "jsCode": "const inputs = $input.all();\nconst sites = $('Load Active Sites & Seeds').all();\nconst discovered = $('Discover Autonomous Keywords').all();\nconst blockedHosts = [\n  'facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'linkedin.com',\n  'youtube.com', 'tiktok.com', 'wikipedia.org', 'wikiversity.org', 'wikibooks.org',\n  'github.com', 'stackoverflow.com', 'reddit.com', 'pinterest.com', 'quora.com',\n  'imdb.com', 'rottentomatoes.com', 'netflix.com', 'play.google.com', 'myanimelist.net'\n];\n\nconst out = [];\ninputs.forEach((item, siteIdx) => {\n  const results = item.json.results || [];\n  const site = sites[siteIdx]?.json;\n  const disc = discovered[siteIdx]?.json || {};\n  if (!site) return;\n  const cleanOwn = String(site.domain || '').replace(/^https?:\\/\\/(www\\.)?/i, '').split('/')[0].toLowerCase();\n  const effectiveSeed = (disc.primary_keyword && String(disc.primary_keyword).trim()) || site.seed_query;\n\n  const valid = results.filter(r => {\n    const url = String(r.url || '').trim();\n    const m = url.match(/^https?:\\/\\/(?:www\\.)?([^\\/?#:]+)/i);\n    if (!m) return false;\n    const host = m[1].toLowerCase();\n    if (cleanOwn && host.includes(cleanOwn)) return false;\n    if (blockedHosts.some(b => host === b || host.endsWith('.' + b))) return false;\n    return true;\n  });\n\n  valid.slice(0, 3).forEach((p, idx) => {\n    out.push({\n      json: {\n        site_id: site.site_id,\n        domain: site.domain,\n        telegram_approval_chat_id: site.telegram_approval_chat_id || null,\n        en_enabled: site.en_enabled,\n        ar_enabled: site.ar_enabled,\n        seed_query: effectiveSeed,\n        discovered_candidates: Number(disc.raw_candidates_count || 0),\n        discovered_keywords: Array.isArray(disc.selected_keywords) ? disc.selected_keywords : [],\n        existing_topics: Array.isArray(site.existing_topics) ? site.existing_topics : [],\n        rank: idx + 1,\n        top_competitor_url: p.url,\n        competitor_title: p.title || '',\n        competitor_snippet: p.content || ''\n      }\n    });\n  });\n});\n\nreturn out;"
+        "jsCode": "const inputs = $input.all();\nconst sites = $('Load Active Sites & Seeds').all();\nconst discovered = $('Discover Autonomous Keywords').all();\nlet whChatId = null;\nlet isManual = false;\ntry {\n  const wh = $('Webhook Research Trigger').first()?.json;\n  if (wh) {\n    isManual = true;\n    whChatId = wh.body?.chat_id || null;\n  }\n} catch {}\n\nconst blockedHosts = [\n  'facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'linkedin.com',\n  'youtube.com', 'tiktok.com', 'wikipedia.org', 'wikiversity.org', 'wikibooks.org',\n  'github.com', 'stackoverflow.com', 'reddit.com', 'pinterest.com', 'quora.com',\n  'imdb.com', 'rottentomatoes.com', 'netflix.com', 'play.google.com', 'myanimelist.net'\n];\n\nconst out = [];\ninputs.forEach((item, siteIdx) => {\n  const results = item.json.results || [];\n  const site = sites[siteIdx]?.json;\n  const disc = discovered[siteIdx]?.json || {};\n  if (!site) return;\n  const cleanOwn = String(site.domain || '').replace(/^https?:\\/\\/(www\\.)?/i, '').split('/')[0].toLowerCase();\n  const effectiveSeed = (disc.primary_keyword && String(disc.primary_keyword).trim()) || site.seed_query;\n\n  const valid = results.filter(r => {\n    const url = String(r.url || '').trim();\n    const m = url.match(/^https?:\\/\\/(?:www\\.)?([^\\/?#:]+)/i);\n    if (!m) return false;\n    const host = m[1].toLowerCase();\n    if (cleanOwn && host.includes(cleanOwn)) return false;\n    if (blockedHosts.some(b => host === b || host.endsWith('.' + b))) return false;\n    return true;\n  });\n\n  valid.slice(0, 3).forEach((p, idx) => {\n    out.push({\n      json: {\n        _has_competitors: true,\n        site_id: site.site_id,\n        domain: site.domain,\n        telegram_approval_chat_id: site.telegram_approval_chat_id || null,\n        en_enabled: site.en_enabled,\n        ar_enabled: site.ar_enabled,\n        seed_query: effectiveSeed,\n        discovered_candidates: Number(disc.raw_candidates_count || 0),\n        discovered_keywords: Array.isArray(disc.selected_keywords) ? disc.selected_keywords : [],\n        existing_topics: Array.isArray(site.existing_topics) ? site.existing_topics : [],\n        rank: idx + 1,\n        top_competitor_url: p.url,\n        competitor_title: p.title || '',\n        competitor_snippet: p.content || ''\n      }\n    });\n  });\n});\n\nif (!out.length && isManual) {\n  const firstSite = sites[0]?.json || {};\n  const chatId = whChatId || firstSite.telegram_approval_chat_id || null;\n  if (chatId) {\n    out.push({\n      json: {\n        _has_competitors: false,\n        chat_id: chatId,\n        domain: firstSite.domain || 'requested domain',\n        reason: 'SearXNG returned 0 non-blocked competitor URLs for the discovered keyword.'\n      }\n    });\n  }\n}\n\nreturn out;\n"
       }
     },
     {
@@ -332,6 +332,37 @@
         1540,
         480
       ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "comp-found-check",
+              "leftValue": "={{ $json._has_competitors }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "wf07-competitors-found-if",
+      "name": "Competitors Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
     }
   ],
   "connections": {
@@ -372,7 +403,7 @@
       "main": [
         [
           {
-            "node": "Clean Competitor Content Extractor",
+            "node": "Competitors Found?",
             "type": "main",
             "index": 0
           }
@@ -490,6 +521,24 @@
         [
           {
             "node": "Send Research Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Competitors Found?": {
+      "main": [
+        [
+          {
+            "node": "Clean Competitor Content Extractor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Research Empty",
             "type": "main",
             "index": 0
           }
