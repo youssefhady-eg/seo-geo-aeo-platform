@@ -133,7 +133,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify($json.request_body) }}",
         "options": {
-          "timeout": 120000
+          "timeout": 180000
         }
       },
       "id": "w06_llm",
@@ -325,9 +325,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Loop Over Items').item.json.telegram_approval_chat_id }}",
-        "text": "=⚠️ Drafting kept failing ({{ $json.draft_attempts }} bad responses, {{ $json.transient_retries }} provider/rate-limit errors), so this item was parked as draft_failed and will not be retried automatically.\nKeyword: {{ $json.target_keyword }}\nTo retry after fixing the cause: set status='queued', draft_attempts=0 and transient_retries=0 on content_calendar row {{ $json.calendar_id }}.",
+        "text": "=⚠️ <b>Drafting Failed</b>\nAttempts: {{ $json.draft_attempts ?? 0 }} bad responses, {{ $json.transient_retries ?? 0 }} provider/rate-limit errors.\nStatus: <code>draft_failed</code>\nKeyword: <code>{{ String($json.target_keyword || 'unknown').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\nLast error: <code>{{ String($json.last_error || 'LLM timeout/error').slice(0, 300).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "w06_tg_failed",

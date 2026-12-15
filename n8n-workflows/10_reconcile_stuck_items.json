@@ -48,7 +48,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const r = $json;\nconst flagged = r.needs_review || [];\nif (!flagged.length) return [];   // nothing needs a human; requeued drafting items heal themselves\nreturn [{ json: { text: `⚠️ ${flagged.length} item(s) were stuck in 'publishing' and are now needs_review. The post may ALREADY be live: check the site before re-queuing.\\nIDs: ${flagged.join(', ')}` } }];"
+        "jsCode": "const r = $json;\nconst flagged = r.needs_review || [];\nif (!flagged.length) return [];\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nreturn [{\n  json: {\n    text: `⚠️ <b>${flagged.length} item(s)</b> were stuck in <code>publishing</code> and are now <code>needs_review</code>. The post may ALREADY be live: check the site before re-queuing.\\n<b>IDs:</b> <code>${esc(flagged.join(', '))}</code>`\n  }\n}];"
       },
       "id": "w10_check",
       "name": "Needs a Human?",
@@ -62,7 +62,11 @@
     {
       "parameters": {
         "chatId": "<TELEGRAM_ADMIN_CHAT_ID>",
-        "text": "={{ $json.text }}"
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
       },
       "id": "w10_alert",
       "name": "Alert Admin",

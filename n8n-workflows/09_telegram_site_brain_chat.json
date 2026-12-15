@@ -322,7 +322,7 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=✅ Published!\nURL: {{ $json.published_url }}\nSnapshot ID: {{ $json.snapshot_id }}{{ $json.seo_meta_applied === false ? '\\n⚠️ The SEO title/description were NOT saved by WordPress (the SEO plugin does not expose them to the REST API). Set them manually.' : '' }}",
+        "text": "={{ $json.delivery_mode === 'copy_ready' ? '📦 <b>Copy-Ready Package Ready!</b>\\n' + '<b>Title:</b> ' + String($json.copy_ready_summary?.title || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '\\n' + '<b>Slug:</b> <code>' + String($json.copy_ready_summary?.slug || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</code>\\n' + '<b>Length:</b> ' + ($json.copy_ready_summary?.html_chars || 0) + ' HTML chars\\n' + '<b>Status:</b> Saved in DB (manual CMS paste required for this adapter).' : '✅ <b>Published Live!</b>\\n' + '<b>URL:</b> ' + String($json.published_url || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '\\n' + '<b>Snapshot ID:</b> <code>' + String($json.snapshot_id || '') + '</code>' + ($json.seo_meta_applied === false ? '\\n⚠️ SEO title/description were NOT saved by WordPress REST API. Set them manually.' : '') }}",
         "replyMarkup": "inlineKeyboard",
         "inlineKeyboard": {
           "rows": [
@@ -341,7 +341,8 @@
           ]
         },
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "w09_pub_reply",
@@ -386,9 +387,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=❌ Draft {{ $('Parse Action').item.json.target_id }} marked as rejected.",
+        "text": "=❌ Draft <code>{{ $('Parse Action').item.json.target_id }}</code> marked as rejected.",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "w09_rej_reply",
@@ -442,9 +444,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=↩️ Rolled back snapshot {{ $json.snapshot_id }}.",
+        "text": "=↩️ Rolled back snapshot <code>{{ $json.snapshot_id }}</code>.",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "w09_undo_reply",
@@ -497,9 +500,10 @@
     {
       "parameters": {
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
-        "text": "=⚠️ Not published: {{ typeof $json.detail === 'string' ? $json.detail : JSON.stringify($json.detail ?? $json.error ?? $json) }}",
+        "text": "=⚠️ <b>Not published:</b> <code>{{ String(typeof $json.detail === 'string' ? $json.detail : JSON.stringify($json.detail ?? $json.error ?? $json)).slice(0, 600).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "w09_pub_fail",
@@ -555,7 +559,8 @@
         "chatId": "={{ $('Parse Action').item.json.chat_id }}",
         "text": "=⚠️ Could not reject: the draft is no longer awaiting approval, or you are not allowed to act on this site.",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "w09_rej_fail",
@@ -641,9 +646,10 @@
       ],
       "parameters": {
         "chatId": "={{ $json.chat_id }}",
-        "text": "=Analyzing {{ $json.audit_domain }} (SEO / GEO / AEO)... (~60s)",
+        "text": "=⏳ Analyzing <code>{{ String($json.audit_domain || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code> (SEO / GEO / AEO)... (~60s)",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "credentials": {
@@ -696,7 +702,7 @@
         760
       ],
       "parameters": {
-        "jsCode": "const res = $input.first().json;\nconst meta = $('Parse Action').first().json;\nconst domain = res.domain || meta.audit_domain || 'unknown';\n\nconst homepage = res.homepage || {};\nconst crawlers = res.crawler_fetch || res.crawlerfetch || {};\nconst llms = res.llms_txt || res.llmstxt || {};\nconst pricing = res.pricing_page || res.pricingpage || {};\nconst sitemap = res.sitemap || {};\n\nlet score = 100;\nconst deductions = [];\n\nconst totalCrawlers = Object.keys(crawlers).length;\nconst blockedCrawlers = Object.entries(crawlers)\n  .filter(([, v]) => v && (v.challenged || (v.status && v.status >= 400)))\n  .map(([k]) => k);\nif (blockedCrawlers.length > 0) {\n  const pen = Math.min(30, blockedCrawlers.length * 5);\n  score -= pen;\n  deductions.push(`-${pen} Blocked/challenged crawlers: ${blockedCrawlers.join(', ')}`);\n}\n\nconst schemas = homepage.schema_types || homepage.schematypes || [];\nif (!schemas.length) {\n  score -= 20;\n  deductions.push('-20 Missing homepage JSON-LD schema');\n}\n\nif (!llms.present) {\n  score -= 15;\n  deductions.push('-15 Missing /llms.txt');\n}\n\nconst sitemapUrls = Number(sitemap.urls_counted ?? sitemap.urlscounted ?? 0);\nif (sitemapUrls === 0) {\n  score -= 15;\n  deductions.push('-15 Sitemap has 0 indexed URLs');\n}\n\nconst prices = pricing.prices_in_raw_html || pricing.pricesinrawhtml || [];\nconst pricingUrl = pricing.url || '';\nif (!prices.length || pricingUrl.includes('/login')) {\n  score -= 15;\n  deductions.push('-15 Pricing gated or not in raw HTML');\n}\n\nconst sitemapsFound = sitemap.sitemaps_found || sitemap.sitemapsfound || [];\nconst hasSitemapFile = Array.isArray(sitemapsFound) ? sitemapsFound.length > 0 : Boolean(sitemapsFound);\nconst problems = (res.problems || []).map(p =>\n  p.includes('No sitemap found') && hasSitemapFile\n    ? `Sitemap found (${Array.isArray(sitemapsFound) ? sitemapsFound.join(', ') : sitemapsFound}) but 0 URLs parsed.`\n    : p\n);\n\nscore = Math.max(0, score);\nconst grade = score >= 85 ? 'A' : score >= 70 ? 'B' : score >= 50 ? 'C' : 'D';\nconst rawChars = homepage.raw_html_text_chars ?? homepage.rawhtmltextchars ?? 0;\n\nconst lines = [\n  `*AEO & GEO Audit: ${domain}*`,\n  `*Score:* ${score}/100 (Grade ${grade})`,\n  '',\n  `*Signals*`,\n  `- Homepage: HTTP ${homepage.status ?? '?'} (${rawChars} raw chars)`,\n  `- Schema: ${schemas.length ? schemas.join(', ') : 'None'}`,\n  `- Crawlers: ${totalCrawlers - blockedCrawlers.length}/${totalCrawlers} open`,\n  `- llms.txt: ${llms.present ? 'Present' : 'Missing'}`,\n  `- Sitemap URLs: ${sitemapUrls}`,\n  `- Pricing HTML: ${prices.length ? prices.join(', ') : (pricingUrl.includes('/login') ? 'Login-gated' : 'None detected')}`,\n];\n\nif (problems.length) {\n  lines.push('', '*Actionable Fixes*');\n  for (const p of problems) lines.push(`- ${p}`);\n}\n\nif (deductions.length) {\n  lines.push('', '*Score Breakdown*');\n  for (const d of deductions) lines.push(`- ${d}`);\n}\n\nlet text = lines.join('\\n');\nif (text.length > 3900) text = text.slice(0, 3897) + '...';\n\nreturn [{ json: { chat_id: meta.chat_id, text } }];\n"
+        "jsCode": "const res = $input.first().json;\nconst meta = $('Parse Action').first().json;\nconst domain = res.domain || meta.audit_domain || 'unknown';\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst homepage = res.homepage || {};\nconst crawlers = res.crawler_fetch || res.crawlerfetch || {};\nconst llms = res.llms_txt || res.llmstxt || {};\nconst pricing = res.pricing_page || res.pricingpage || {};\nconst sitemap = res.sitemap || {};\n\nlet score = 100;\nconst deductions = [];\n\nconst totalCrawlers = Object.keys(crawlers).length;\nconst blockedCrawlers = Object.entries(crawlers)\n  .filter(([, v]) => v && (v.challenged || (v.status && v.status >= 400)))\n  .map(([k]) => k);\nif (blockedCrawlers.length > 0) {\n  const pen = Math.min(30, blockedCrawlers.length * 5);\n  score -= pen;\n  deductions.push(`-${pen} Blocked/challenged crawlers: ${blockedCrawlers.join(', ')}`);\n}\n\nconst schemas = homepage.schema_types || homepage.schematypes || [];\nif (!schemas.length) {\n  score -= 20;\n  deductions.push('-20 Missing homepage JSON-LD schema');\n}\n\nif (!llms.present) {\n  score -= 15;\n  deductions.push('-15 Missing /llms.txt');\n}\n\nconst sitemapUrls = Number(sitemap.urls_counted ?? sitemap.urlscounted ?? 0);\nif (sitemapUrls === 0) {\n  score -= 15;\n  deductions.push('-15 Sitemap has 0 indexed URLs');\n}\n\nconst prices = pricing.prices_in_raw_html || pricing.pricesinrawhtml || [];\nconst pricingUrl = pricing.url || '';\nif (!prices.length || pricingUrl.includes('/login')) {\n  score -= 15;\n  deductions.push('-15 Pricing gated or not in raw HTML');\n}\n\nconst sitemapsFound = sitemap.sitemaps_found || sitemap.sitemapsfound || [];\nconst hasSitemapFile = Array.isArray(sitemapsFound) ? sitemapsFound.length > 0 : Boolean(sitemapsFound);\nconst problems = (res.problems || []).map(p =>\n  p.includes('No sitemap found') && hasSitemapFile\n    ? `Sitemap found (${Array.isArray(sitemapsFound) ? sitemapsFound.join(', ') : sitemapsFound}) but 0 URLs parsed.`\n    : p\n);\n\nscore = Math.max(0, score);\nconst grade = score >= 85 ? 'A' : score >= 70 ? 'B' : score >= 50 ? 'C' : 'D';\nconst rawChars = homepage.raw_html_text_chars ?? homepage.rawhtmltextchars ?? 0;\n\nconst lines = [\n  `<b>AEO &amp; GEO Audit: ${esc(domain)}</b>`,\n  `<b>Score:</b> ${score}/100 (Grade ${grade})`,\n  '',\n  `<b>Signals</b>`,\n  `- Homepage: HTTP ${esc(homepage.status ?? '?')} (${esc(rawChars)} raw chars)`,\n  `- Schema: ${esc(schemas.length ? schemas.join(', ') : 'None')}`,\n  `- Crawlers: ${totalCrawlers - blockedCrawlers.length}/${totalCrawlers} open`,\n  `- llms.txt: ${llms.present ? 'Present' : 'Missing'}`,\n  `- Sitemap URLs: ${esc(sitemapUrls)}`,\n  `- Pricing HTML: ${esc(prices.length ? prices.join(', ') : (pricingUrl.includes('/login') ? 'Login-gated' : 'None detected'))}`,\n];\n\nif (problems.length) {\n  lines.push('', '<b>Actionable Fixes</b>');\n  for (const p of problems) lines.push(`- ${esc(p)}`);\n}\n\nif (deductions.length) {\n  lines.push('', '<b>Score Breakdown</b>');\n  for (const d of deductions) lines.push(`- ${esc(d)}`);\n}\n\nlet text = lines.join('\\n');\nif (text.length > 3900) text = text.slice(0, 3897) + '...';\n\nreturn [{ json: { chat_id: meta.chat_id, text } }];\n"
       }
     },
     {
@@ -711,10 +717,9 @@
       "parameters": {
         "chatId": "={{ $json.chat_id }}",
         "text": "={{ $json.text }}",
-        "replyMarkup": "={{ $json.reply_markup_mode || 'none' }}",
-        "inlineKeyboard": "={{ $json.inlineKeyboard || { rows: [] } }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "credentials": {

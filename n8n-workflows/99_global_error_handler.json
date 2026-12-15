@@ -15,7 +15,11 @@
     {
       "parameters": {
         "chatId": "<TELEGRAM_ADMIN_CHAT_ID>",
-        "text": "🚨 n8n Workflow Error\nWorkflow: {{$json.workflow.name}}\nNode: {{$json.execution.lastNodeExecuted}}\nError: {{$json.execution.error.message}}"
+        "text": "=🚨 <b>n8n Workflow Error</b>\n<b>Workflow:</b> <code>{{ String($json.workflow?.name || 'unknown').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\n<b>Node:</b> <code>{{ String($json.execution?.lastNodeExecuted || 'unknown').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\n<b>Error:</b> <code>{{ String($json.execution?.error?.message || 'unknown').slice(0, 600).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
       },
       "id": "w99_tg_alert",
       "name": "Alert Admin in Telegram",

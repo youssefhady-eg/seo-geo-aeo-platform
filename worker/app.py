@@ -244,8 +244,22 @@ def publish(req: PublishRequest) -> dict:
         indexnow_key = (site.get("credentials") or {}).get("indexnow_key")
         indexnow_result = ping_indexnow(result["published_url"], indexnow_key=indexnow_key)
 
+    is_copy_ready = bool(result.get("package"))
+    copy_ready_summary = None
+    if is_copy_ready:
+        pkg = result.get("package") or {}
+        copy_ready_summary = {
+            "title": pkg.get("title") or item.get("draft_title") or "",
+            "slug": pkg.get("slug") or item.get("target_slug") or "",
+            "meta_title": pkg.get("meta_title") or "",
+            "meta_description": pkg.get("meta_description") or "",
+            "html_chars": len(str(pkg.get("body_html") or item.get("draft_body_html") or "")),
+        }
+
     return {
         "status": "published",
+        "delivery_mode": "copy_ready" if is_copy_ready else "live",
+        "copy_ready_summary": copy_ready_summary,
         "calendar_id": calendar_id,
         "external_id": result["external_id"],
         "published_url": result["published_url"],

@@ -16,9 +16,15 @@ log = logging.getLogger("worker.llm_orchestrator")
 
 # Default task profiles (overridable via LLM_PROFILES_JSON env var)
 DEFAULT_PROFILES: dict[str, list[str]] = {
-    "tier1_writer": ["qwen/qwen4-max", "qwen/qwen4-35b-a3b", "google/gemini-4-hydrogen"],
-    "tier1_vision": ["qwen/qwen4-max", "google/gemini-4-hydrogen"],
+    "tier1_writer": ["qwen/qwen4-max", "qwen/qwen4-35b-a3b", "deepseek/deepseek-v4.1-flash"],
+    "tier1_vision": ["qwen/qwen4-max"],
     "tier2_fast": ["deepseek/deepseek-v4.1-flash", "qwen/qwen4-35b-a3b", "openrouter/free"],
+}
+
+_TASK_TIMEOUT_SEC: dict[str, float] = {
+    "tier1_writer": 110.0,
+    "tier1_vision": 110.0,
+    "tier2_fast": 35.0,
 }
 
 # Approximate blended $/1M tokens (input, output) for cost governance estimates
@@ -219,8 +225,9 @@ def complete(
             payload["response_format"] = {"type": "json_object"}
 
         attempt_start = time.monotonic()
+        attempt_timeout = _TASK_TIMEOUT_SEC.get(task, 60.0)
         try:
-            with httpx.Client(timeout=60.0) as client:
+            with httpx.Client(timeout=attempt_timeout) as client:
                 resp = client.post(
                     f"{base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},

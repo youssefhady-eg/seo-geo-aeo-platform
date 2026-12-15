@@ -70,7 +70,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify($json.request_body) }}",
         "options": {
-          "timeout": 90000
+          "timeout": 180000
         }
       },
       "id": "w08_llm",
@@ -91,7 +91,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const ctx = $('Build Optimization Prompt').item.json;\nlet parsed = null;\ntry {\n  const raw = $json.content || $json.choices?.[0]?.message?.content;\n  if (raw) {\n    parsed = JSON.parse(raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim());\n  }\n} catch {}\nif (!parsed || typeof parsed !== 'object') {\n  throw new Error('Optimization LLM returned invalid JSON: ' + String($json.error?.message || $json.error || 'empty').slice(0, 200));\n}\nconst isMetaOnly = String(ctx.mode || '').toLowerCase() === 'meta';\nconst priorBody = String(ctx.prior_body_text || '').trim();\nconst bodyHtml = isMetaOnly\n  ? priorBody\n  : String(parsed.body_html || priorBody).replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, '').trim();\n\nconst assetType = ctx.mode === 'pdp' ? 'pdp_rewrite' : (isMetaOnly ? 'meta_ctr' : 'content_refresh');\nconst truncNote = (!isMetaOnly && priorBody.length > 6500) ? ' [Note: source body >6500 chars; verify full-page completeness before approval]' : '';\n\nreturn [{\n  json: {\n    ...ctx,\n    asset_type: assetType,\n    draft_title: parsed.title || ctx.prior_title || ctx.target_slug,\n    draft_meta_title: parsed.meta_title || parsed.title || ctx.prior_meta_title || '',\n    draft_meta_description: parsed.meta_description || ctx.prior_meta_description || '',\n    draft_body_html: bodyHtml,\n    raw_json_ld: isMetaOnly ? null : (parsed.json_ld || null),\n    change_summary: String(parsed.change_summary || 'Optimized on-page SEO/AEO copy and metadata.') + truncNote,\n    tokens_used: $json.usage?.total_tokens || 0\n  }\n}];"
+        "jsCode": "const ctx = $('Build Optimization Prompt').item.json;\nlet parsed = null;\nlet errMsg = '';\ntry {\n  if ($json.error) {\n    errMsg = typeof $json.error === 'string'\n      ? $json.error\n      : ($json.error.description || $json.error.message || JSON.stringify($json.error));\n  } else {\n    const raw = $json.content || $json.choices?.[0]?.message?.content;\n    if (raw) {\n      parsed = JSON.parse(String(raw).replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/```\\s*$/, '').trim());\n    } else {\n      errMsg = 'LLM returned empty content.';\n    }\n  }\n} catch (e) {\n  errMsg = `Could not parse LLM JSON output: ${e.message || e}`;\n}\n\nif (!parsed) {\n  return [{\n    json: {\n      ok: false,\n      chat_id: ctx.chat_id || null,\n      domain: ctx.domain || 'unknown',\n      target_url: ctx.target_url || ctx.target_slug || '',\n      mode: ctx.mode || 'context',\n      error_msg: (errMsg || 'Optimization model returned invalid JSON.').slice(0, 400)\n    }\n  }];\n}\n\nconst isMetaOnly = ctx.mode === 'meta';\nconst priorBody = String(ctx.prior_body_html || '');\nlet bodyHtml = isMetaOnly\n  ? priorBody\n  : String(parsed.body_html || priorBody);\n\n// Strip any accidental <script> tags from body_html (JSON-LD is handled separately)\nbodyHtml = bodyHtml.replace(/<script[\\s\\S]*?<\\/script>/gi, '').trim();\n\nconst assetType = ctx.mode === 'pdp' ? 'pdp_rewrite' : (isMetaOnly ? 'meta_ctr' : 'content_refresh');\nconst truncNote = (!isMetaOnly && priorBody.length > 6500) ? ' [Note: source body >6500 chars; verify full-page completeness before approval]' : '';\n\nreturn [{\n  json: {\n    ...ctx,\n    ok: true,\n    asset_type: assetType,\n    draft_title: parsed.title || ctx.prior_title || ctx.target_slug,\n    draft_meta_title: parsed.meta_title || parsed.title || ctx.prior_meta_title || '',\n    draft_meta_description: parsed.meta_description || ctx.prior_meta_description || '',\n    draft_body_html: bodyHtml,\n    raw_json_ld: isMetaOnly ? null : (parsed.json_ld || null),\n    change_summary: String(parsed.change_summary || 'Optimized on-page SEO/AEO copy and metadata.') + truncNote,\n    tokens_used: $json.usage?.total_tokens || 0\n  }\n}];\n"
       },
       "id": "w08_parse",
       "name": "Parse Optimization Output",
@@ -214,6 +214,61 @@
           "name": "Telegram Bot"
         }
       }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "opt-valid-check",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "wf08-opt-valid-if",
+      "name": "Optimization Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "=❌ <b>Optimization Failed — {{ String($json.domain || 'unknown').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</b>\n<b>Target:</b> <code>{{ String($json.target_url || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\n<b>Error:</b> <code>{{ String($json.error_msg || 'Unknown LLM error').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\nPlease retry in a moment.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "wf08-send-opt-failed",
+      "name": "Send Optimization Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1340,
+        480
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram account"
+        }
+      }
     }
   ],
   "connections": {
@@ -265,7 +320,7 @@
       "main": [
         [
           {
-            "node": "Validate JSON-LD via Worker",
+            "node": "Optimization Valid?",
             "type": "main",
             "index": 0
           }
@@ -299,6 +354,24 @@
         [
           {
             "node": "Send Optimization Approval Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Optimization Valid?": {
+      "main": [
+        [
+          {
+            "node": "Validate JSON-LD via Worker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Optimization Failed",
             "type": "main",
             "index": 0
           }

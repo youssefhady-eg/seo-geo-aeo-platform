@@ -122,7 +122,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const extracted = $input.all();\nconst metaItems = $('Pick Top Competitor URL').all();\nif (!extracted.length || !metaItems.length) return [];\n\nconst bySite = new Map();\nextracted.forEach((item, i) => {\n  const m = metaItems[i]?.json;\n  if (!m || item.json.error || !item.json.text) return;\n  const text = String(item.json.text || '');\n  const wc = item.json.word_count || text.split(/\\s+/).filter(Boolean).length;\n  if (wc < 120) return;\n\n  if (!bySite.has(m.site_id)) {\n    bySite.set(m.site_id, { meta: m, competitors: [] });\n  }\n  bySite.get(m.site_id).competitors.push({\n    url: item.json.url || m.top_competitor_url,\n    title: item.json.title || m.competitor_title || '',\n    word_count: wc,\n    excerpt: text.slice(0, 900)\n  });\n});\n\nconst out = [];\nfor (const { meta, competitors } of bySite.values()) {\n  if (!competitors.length) continue;\n  const lang = meta.en_enabled ? 'en' : 'ar';\n  const baseTopic = String(meta.seed_query || '').trim();\n  const hasDiscovered = Array.isArray(meta.discovered_keywords) && meta.discovered_keywords.length > 0;\n  const targetKeyword = hasDiscovered ? baseTopic : (\n    lang === 'ar'\n      ? (baseTopic.includes('\\u062f\\u0644\\u064a\\u0644') ? baseTopic : `\\u062f\\u0644\\u064a\\u0644 ${baseTopic} \\u0627\\u0644\\u0634\\u0627\\u0645\\u0644`)\n      : (baseTopic.toLowerCase().includes('guide') ? baseTopic : `${baseTopic} complete guide`)\n  );\n  const slug = targetKeyword\n    .toLowerCase()\n    .replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-')\n    .replace(/^-+|-+$/g, '')\n    .slice(0, 80);\n\n  const existingTopics = Array.isArray(meta.existing_topics) ? meta.existing_topics.slice(0, 40) : [];\n  const brief = {\n    source: 'wf07_autonomous_research',\n    seed_query: baseTopic,\n    discovered_candidates: Number(meta.discovered_candidates || 0),\n    discovered_keywords: meta.discovered_keywords || [],\n    competitor_count: competitors.length,\n    avg_competitor_words: Math.round(competitors.reduce((s, c) => s + c.word_count, 0) / competitors.length),\n    competitors\n  };\n\n  out.push({\n    json: {\n      site_id: meta.site_id,\n      domain: meta.domain,\n      telegram_approval_chat_id: meta.telegram_approval_chat_id || null,\n      language: lang,\n      asset_type: 'blog_post',\n      target_keyword: targetKeyword,\n      target_slug: slug || 'guide',\n      existing_topics_json: JSON.stringify(existingTopics),\n      brief_json: JSON.stringify(brief)\n    }\n  });\n}\n\nreturn out;"
+        "jsCode": "const extracted = $input.all();\nconst metaItems = $('Pick Top Competitor URL').all();\nlet sitesLoaded = [];\ntry { sitesLoaded = $('Load Active Sites & Seeds').all(); } catch {}\nlet whChatId = null;\nlet isManual = false;\ntry {\n  const wh = $('Webhook Research Trigger').first()?.json;\n  if (wh) {\n    isManual = true;\n    whChatId = wh.body?.chat_id || null;\n  }\n} catch {}\n\nconst bySite = new Map();\nextracted.forEach((item, i) => {\n  const m = metaItems[i]?.json;\n  if (!m || item.json.error || !item.json.text) return;\n  const text = String(item.json.text || '');\n  const wc = item.json.word_count || text.split(/\\s+/).filter(Boolean).length;\n  if (wc < 120) return;\n\n  if (!bySite.has(m.site_id)) {\n    bySite.set(m.site_id, { meta: m, competitors: [] });\n  }\n  bySite.get(m.site_id).competitors.push({\n    url: item.json.url || m.top_competitor_url,\n    title: item.json.title || m.competitor_title || '',\n    word_count: wc,\n    excerpt: text.slice(0, 900)\n  });\n});\n\nconst out = [];\nfor (const { meta, competitors } of bySite.values()) {\n  if (!competitors.length) continue;\n  const lang = meta.en_enabled ? 'en' : 'ar';\n  const baseTopic = String(meta.seed_query || '').trim();\n  const hasDiscovered = Array.isArray(meta.discovered_keywords) && meta.discovered_keywords.length > 0;\n  const targetKeyword = hasDiscovered ? baseTopic : (\n    lang === 'ar'\n      ? (baseTopic.includes('دليل') ? baseTopic : `دليل ${baseTopic} الشامل`)\n      : (baseTopic.toLowerCase().includes('guide') ? baseTopic : `${baseTopic} complete guide`)\n  );\n  const slug = targetKeyword\n    .toLowerCase()\n    .replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-')\n    .replace(/^-+|-+$/g, '')\n    .slice(0, 80);\n\n  const existingTopics = Array.isArray(meta.existing_topics) ? meta.existing_topics.slice(0, 40) : [];\n  const brief = {\n    source: 'wf07_autonomous_research',\n    seed_query: baseTopic,\n    discovered_candidates: Number(meta.discovered_candidates || 0),\n    discovered_keywords: meta.discovered_keywords || [],\n    competitor_count: competitors.length,\n    avg_competitor_words: Math.round(competitors.reduce((s, c) => s + c.word_count, 0) / competitors.length),\n    competitors\n  };\n\n  out.push({\n    json: {\n      _has_brief: true,\n      site_id: meta.site_id,\n      domain: meta.domain,\n      telegram_approval_chat_id: meta.telegram_approval_chat_id || null,\n      language: lang,\n      asset_type: 'blog_post',\n      target_keyword: targetKeyword,\n      target_slug: slug || 'guide',\n      existing_topics_json: JSON.stringify(existingTopics),\n      brief_json: JSON.stringify(brief)\n    }\n  });\n}\n\nif (!out.length && isManual) {\n  const firstSite = sitesLoaded[0]?.json || metaItems[0]?.json || {};\n  const chatId = whChatId || firstSite.telegram_approval_chat_id || null;\n  if (chatId) {\n    out.push({\n      json: {\n        _has_brief: false,\n        chat_id: chatId,\n        domain: firstSite.domain || 'requested domain',\n        reason: extracted.length\n          ? `Fetched ${extracted.length} competitor page(s), but none had >= 120 clean words after extraction.`\n          : 'No qualifying competitor SERP pages were returned by SearXNG for this seed query.'\n      }\n    });\n  }\n}\n\nreturn out;\n"
       },
       "id": "b7a1f101-0001-4000-8000-000000000001",
       "name": "Build Calendar Brief",
@@ -154,7 +154,8 @@
           "id": "<POSTGRES_CREDENTIAL_ID>",
           "name": "PostgreSQL Site Brain"
         }
-      }
+      },
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
@@ -231,7 +232,7 @@
         300
       ],
       "parameters": {
-        "jsCode": "const queued = $input.all();\nconst enriched = $('Merge Enriched Brief').all();\nlet whChatId = null;\ntry {\n  whChatId = $('Webhook Research Trigger').first()?.json?.body?.chat_id || null;\n} catch {}\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '\\x26amp;').replace(/</g, '\\x26lt;').replace(/>/g, '\\x26gt;');\nconst out = [];\n\nqueued.forEach((item, i) => {\n  const q = item.json || {};\n  const meta = enriched[i]?.json || enriched.find(e => e.json?.site_id === q.site_id && e.json?.target_keyword === q.target_keyword)?.json || {};\n  const chatId = whChatId || meta.telegram_approval_chat_id;\n  if (!chatId) return;\n\n  let brief = {};\n  try { brief = JSON.parse(meta.brief_json || '{}'); } catch {}\n\n  const qs = Array.isArray(brief.aeo_questions) && brief.aeo_questions.length\n    ? brief.aeo_questions.slice(0, 4).map(x => '- ' + esc(x)).join('\\n')\n    : '- None';\n  const gaps = Array.isArray(brief.competitor_gaps) && brief.competitor_gaps.length\n    ? brief.competitor_gaps.slice(0, 4).map(x => '- ' + esc(x)).join('\\n')\n    : '- None';\n  const ents = Array.isArray(brief.required_entities) && brief.required_entities.length\n    ? brief.required_entities.slice(0, 8).map(x => esc(x)).join(', ')\n    : 'None';\n\n  const text = [\n    `<b>\\ud83d\\udd0d Research Brief Queued \\u2014 ${esc(meta.domain || q.site_id)}</b>`,\n    `<b>Keyword:</b> <code>${esc(q.target_keyword || meta.target_keyword)}</code> (${esc(String(q.language || meta.language || 'en').toUpperCase())})`,\n    `<b>Intent:</b> ${esc(brief.search_intent || 'N/A')} | <b>Status:</b> ${esc(q.status || 'queued')}`,\n    `<b>Demand Mined:</b> ${esc(brief.discovered_candidates || 0)} real queries | <b>Competitors:</b> ${esc(brief.competitor_count || 0)} scraped (avg ${esc(brief.avg_competitor_words || 0)} words)`,\n    `<b>Angle:</b> ${esc(brief.editorial_angle || 'N/A')}`,\n    '',\n    `<b>AEO Questions:</b>\\n${qs}`,\n    '',\n    `<b>Competitor Gaps:</b>\\n${gaps}`,\n    '',\n    `<b>Entities:</b> ${ents}`,\n    ...(brief.enrich_error ? [`<b>⚠️ Enrich Error:</b> <code>${esc(brief.enrich_error)}</code>`] : []),\n    `<b>Calendar ID:</b> <code>${esc(q.calendar_id || 'N/A')}</code>`\n  ].join('\\n').slice(0, 3850);\n\n  out.push({ json: { chat_id: chatId, text } });\n});\n\nreturn out;"
+        "jsCode": "const queued = $input.all();\nconst enriched = $('Merge Enriched Brief').all();\nlet whChatId = null;\ntry {\n  whChatId = $('Webhook Research Trigger').first()?.json?.body?.chat_id || null;\n} catch {}\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst out = [];\n\nqueued.forEach((item, i) => {\n  const row = item.json || {};\n  const src = enriched[i]?.json || {};\n  const chatId = whChatId || src.telegram_approval_chat_id;\n  if (!chatId) return;\n\n  if (row.error) {\n    const errMsg = typeof row.error === 'string' ? row.error : (row.error.message || JSON.stringify(row.error));\n    out.push({\n      json: {\n        chat_id: chatId,\n        text: [\n          `<b>❌ Research Queue Failed — ${esc(src.domain || 'unknown')}</b>`,\n          `<b>Error:</b> <code>${esc(String(errMsg).slice(0, 350))}</code>`\n        ].join('\\n')\n      }\n    });\n    return;\n  }\n\n  let brief = {};\n  try { brief = JSON.parse(src.brief_json || '{}'); } catch {}\n\n  const lines = [\n    `<b>🔍 Research Complete — ${esc(src.domain || 'unknown')}</b>`,\n    `<b>Queued Keyword:</b> <code>${esc(row.target_keyword || src.target_keyword || '')}</code>`,\n    `<b>Language:</b> ${esc(String(row.language || src.language || 'en').toUpperCase())} | <b>Competitors Analyzed:</b> ${esc(brief.competitor_count || 0)}`,\n    row.calendar_id ? `<b>Calendar ID:</b> <code>${esc(row.calendar_id)}</code>` : '',\n    brief.search_intent ? `<b>Search Intent:</b> ${esc(brief.search_intent)}` : '',\n    Array.isArray(brief.unique_angles) && brief.unique_angles.length\n      ? `<b>Unique Angles:</b> ${esc(brief.unique_angles.slice(0, 2).join('; '))}`\n      : '',\n    `\\nUse <code>/draft ${esc(src.domain || '')}</code> to generate the article now.`\n  ].filter(Boolean);\n\n  out.push({ json: { chat_id: chatId, text: lines.join('\\n') } });\n});\n\nreturn out;\n"
       }
     },
     {
@@ -287,6 +288,50 @@
           "timeout": 60000
         }
       }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "brief-built-check",
+              "leftValue": "={{ $json._has_brief }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "wf07-brief-built-if",
+      "name": "Brief Built?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nreturn $input.all().filter((i) => i.json.chat_id).map((i) => ({\n  json: {\n    chat_id: i.json.chat_id,\n    text: [\n      `<b>ℹ️ Research Complete — ${esc(i.json.domain || 'unknown')}</b>`,\n      `No new competitor brief was queued.`,\n      `<b>Reason:</b> ${esc(i.json.reason || 'No qualifying competitor content found.')}`,\n      `\\nTip: Try passing a specific seed topic or verify the site's niche keywords via <code>/editsite</code>.`\n    ].join('\\n')\n  }\n}));"
+      },
+      "id": "wf07-format-research-empty",
+      "name": "Format Research Empty",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        480
+      ]
     }
   ],
   "connections": {
@@ -349,7 +394,7 @@
       "main": [
         [
           {
-            "node": "Enrich Brief via LLM",
+            "node": "Brief Built?",
             "type": "main",
             "index": 0
           }
@@ -416,6 +461,35 @@
         [
           {
             "node": "Query Self-Hosted SearXNG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Brief Built?": {
+      "main": [
+        [
+          {
+            "node": "Enrich Brief via LLM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Research Empty",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Research Empty": {
+      "main": [
+        [
+          {
+            "node": "Send Research Summary",
             "type": "main",
             "index": 0
           }
