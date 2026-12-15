@@ -88,6 +88,22 @@
         940,
         300
       ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sync-site-brain",
+        "options": {}
+      },
+      "id": "wh_sync_site_brain",
+      "name": "Webhook Sync Site Brain",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        480
+      ],
+      "webhookId": "sync-site-brain"
     }
   ],
   "connections": {
@@ -118,6 +134,17 @@
         [
           {
             "node": "Report Failed Syncs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Sync Site Brain": {
+      "main": [
+        [
+          {
+            "node": "Load Active Sites",
             "type": "main",
             "index": 0
           }

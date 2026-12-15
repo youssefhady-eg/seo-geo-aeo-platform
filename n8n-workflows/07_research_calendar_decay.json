@@ -152,6 +152,22 @@
           "name": "PostgreSQL Site Brain"
         }
       }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "research-calendar",
+        "options": {}
+      },
+      "id": "wh_research_calendar",
+      "name": "Webhook Research Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        480
+      ],
+      "webhookId": "research-calendar"
     }
   ],
   "connections": {
@@ -215,6 +231,17 @@
         [
           {
             "node": "Queue Brief in Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Research Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Active Sites & Seeds",
             "type": "main",
             "index": 0
           }

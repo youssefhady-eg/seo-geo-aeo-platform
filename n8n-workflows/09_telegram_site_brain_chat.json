@@ -80,7 +80,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const trigger = $('Telegram Chat & Callback Trigger').first().json;\nconst msg = trigger.message || trigger.edited_message || trigger;\nconst cb = trigger.callback_query;\n\nconst chatId = cb?.message?.chat?.id || msg?.chat?.id || trigger.chat?.id || '';\nconst text = String(msg?.text || msg?.caption || trigger.text || '').trim();\nconst cbData = String(cb?.data || '').trim();\n\nlet action = 'chat';\nlet target_id = '';\nlet version = '';\nlet audit_domain = '';\n\nconst auditMatch =\n  text.match(/^\\/audit(?:@[A-Za-z0-9_]+)?\\s+(?:https?:\\/\\/)?([^\\s\\/?#]+).*$/i) ||\n  text.match(/^https?:\\/\\/([a-z0-9.-]+\\.[a-z]{2,})(?:[\\/?#].*)?$/i);\n\nif (cbData) {\n  const parts = cbData.split(':');\n  action = parts[0] || 'chat';\n  target_id = parts[1] || '';\n  version = parts[2] || '';\n} else if (auditMatch) {\n  action = 'audit';\n  audit_domain = auditMatch[1].toLowerCase().replace(/^www\\./, '');\n}\n\nreturn [{\n  json: {\n    ...$json,\n    chat_id: chatId,\n    action,\n    target_id,\n    version,\n    audit_domain\n  }\n}];\n"
+        "jsCode": "const trigger = $('Telegram Chat & Callback Trigger').first().json;\nconst msg = trigger.message || trigger.edited_message || trigger;\nconst cb = trigger.callback_query;\n\nconst chatId = cb?.message?.chat?.id || msg?.chat?.id || trigger.chat?.id || '';\nconst text = String(msg?.text || msg?.caption || trigger.text || '').trim();\nconst cbData = String(cb?.data || '').trim();\n\nlet action = 'chat';\nlet target_id = '';\nlet version = '';\nlet audit_domain = '';\nlet cmd = '';\nlet cmd_args = '';\n\nconst auditMatch =\n  text.match(/^\\/audit(?:@[A-Za-z0-9_]+)?\\s+(?:https?:\\/\\/)?([^\\s\\/?#]+).*$/i) ||\n  text.match(/^https?:\\/\\/([a-z0-9.-]+\\.[a-z]{2,})(?:[\\/?#].*)?$/i);\n\nconst slashMatch = text.match(/^\\/([a-z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\\s+(.*))?$/i);\n\nif (cbData) {\n  const parts = cbData.split(':');\n  action = parts[0] || 'chat';\n  target_id = parts[1] || '';\n  version = parts[2] || '';\n} else if (auditMatch) {\n  action = 'audit';\n  audit_domain = auditMatch[1].toLowerCase().replace(/^www\\./, '');\n} else if (slashMatch) {\n  cmd = slashMatch[1].toLowerCase();\n  cmd_args = String(slashMatch[2] || '').trim();\n  if (cmd === 'undo' && cmd_args) {\n    action = 'undo';\n    target_id = cmd_args.split(/\\s+/)[0];\n  } else {\n    action = 'cmd';\n  }\n}\n\nreturn [{\n  json: {\n    ...$json,\n    chat_id: chatId,\n    raw_text: text,\n    action,\n    target_id,\n    version,\n    audit_domain,\n    cmd,\n    cmd_args\n  }\n}];"
       },
       "id": "w09_parse",
       "name": "Parse Action",
@@ -182,6 +182,28 @@
               },
               "renameOutput": true,
               "outputKey": "audit"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "cmd",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "cmd"
             }
           ]
         },
@@ -656,6 +678,141 @@
           "name": "Telegram Bot"
         }
       }
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst cmd = d.cmd || 'help';\nconst args = (d.cmd_args || '').trim();\nconst parts = args ? args.split(/\\s+/) : [];\nconst userId = d.user_id;\n\nconst cleanDomain = (raw) => String(raw || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/[\\/?#].*$/, '');\nconst slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'post';\n\nlet sql = \"SELECT 'noop' AS mode;\";\nlet webhookUrl = '';\nlet webhookBody = {};\nlet directReply = '';\n\nif (cmd === 'help') {\n  directReply = [\n    '*BoostRank Command Reference*',\n    '`/help` ? Show all commands',\n    '`/sites` ? List active sites & adapters',\n    '`/audit <domain>` ? Live AEO & GEO readiness audit',\n    '`/queue [domain]` ? View queued & awaiting\\\\_approval items',\n    '`/draft <domain> <keyword>` ? Queue a new AEO/GEO blog post',\n    '`/optimize <domain> <url_or_path>` ? Optimize on-page/PDP meta',\n    '`/sync [domain]` ? Trigger immediate Site Brain sync',\n    '`/research [domain]` ? Run competitor research & queue brief',\n    '`/status` ? System health, stuck jobs, & monthly token usage',\n    '`/undo <snapshot_id>` ? Roll back a published post'\n  ].join('\\n');\n} else if (cmd === 'sites') {\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, s.platform_adapter, s.en_enabled, s.ar_enabled, s.ar_dialect, s.monthly_post_quota\n    FROM sites s\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = '${userId}'::uuid AND s.is_active\n    ORDER BY s.domain\n  ) t;`;\n} else if (cmd === 'queue') {\n  const dom = parts[0] ? cleanDomain(parts[0]).replace(/'/g, \"''\") : '';\n  const domFilter = dom ? `AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%${dom}%'` : '';\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, cc.calendar_id, cc.status, cc.draft_version, cc.language, cc.target_keyword\n    FROM content_calendar cc\n    JOIN sites s ON s.site_id = cc.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = '${userId}'::uuid\n      AND cc.status IN ('queued', 'drafting', 'awaiting_approval', 'failed')\n      ${domFilter}\n    ORDER BY cc.updated_at DESC\n    LIMIT 12\n  ) t;`;\n} else if (cmd === 'draft') {\n  const dom = cleanDomain(parts[0] || '');\n  const kw = parts.slice(1).join(' ').trim();\n  if (!dom || !kw) {\n    directReply = 'Usage: `/draft <domain> <keyword>`\\nExample: `/draft boostrank.net technical seo checklist`';\n  } else {\n    const safeDom = dom.replace(/'/g, \"''\");\n    const safeKw = kw.replace(/'/g, \"''\");\n    const safeSlug = slugify(kw).replace(/'/g, \"''\");\n    sql = `WITH target_site AS (\n      SELECT s.site_id, s.domain, CASE WHEN s.ar_enabled AND NOT s.en_enabled THEN 'ar' ELSE 'en' END AS lang\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = '${userId}'::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%${safeDom}%'\n      LIMIT 1\n    ), ins AS (\n      INSERT INTO content_calendar (site_id, language, asset_type, target_keyword, target_slug, scheduled_for, status)\n      SELECT site_id, lang, 'blog_post', '${safeKw}', '${safeSlug}', NOW(), 'queued'\n      FROM target_site\n      ON CONFLICT (site_id, language, target_slug) DO UPDATE\n        SET status = 'queued', target_keyword = EXCLUDED.target_keyword, updated_at = NOW()\n      RETURNING calendar_id, target_keyword, target_slug, status\n    )\n    SELECT json_agg(row_to_json(ins)) AS payload FROM ins;`;\n  }\n} else if (cmd === 'status') {\n  sql = `SELECT json_build_object(\n    'calendar', (\n      SELECT COALESCE(json_object_agg(status, cnt), '{}'::json)\n      FROM (\n        SELECT cc.status, COUNT(*) AS cnt\n        FROM content_calendar cc\n        JOIN user_site_access usa ON usa.site_id = cc.site_id\n        WHERE usa.user_id = '${userId}'::uuid\n        GROUP BY cc.status\n      ) c\n    ),\n    'tokens_month', (\n      SELECT COALESCE(SUM(total_tokens), 0)\n      FROM llm_usage_log l\n      JOIN user_site_access usa ON usa.site_id = l.site_id\n      WHERE usa.user_id = '${userId}'::uuid\n        AND l.created_at >= date_trunc('month', NOW())\n    )\n  ) AS payload;`;\n} else if (cmd === 'sync') {\n  webhookUrl = 'http://n8n:5678/webhook/sync-site-brain';\n  webhookBody = { domain: cleanDomain(parts[0] || ''), requested_by: userId };\n} else if (cmd === 'research') {\n  webhookUrl = 'http://n8n:5678/webhook/research-calendar';\n  webhookBody = { domain: cleanDomain(parts[0] || ''), requested_by: userId };\n} else if (cmd === 'optimize') {\n  const dom = cleanDomain(parts[0] || '');\n  const targetUrl = parts[1] || '';\n  if (!dom || !targetUrl) {\n    directReply = 'Usage: `/optimize <domain> <url_or_path>`\\nExample: `/optimize boostrank.net /pricing`';\n  } else {\n    const fullUrl = targetUrl.startsWith('http') ? targetUrl : `https://${dom}${targetUrl.startsWith('/') ? '' : '/'}${targetUrl}`;\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain, 'url', '${fullUrl.replace(/'/g, \"''\")}') AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = '${userId}'::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%${dom.replace(/'/g, \"''\")}%'\n      LIMIT 1;`;\n    webhookUrl = 'http://n8n:5678/webhook/onpage-optimize';\n  }\n} else {\n  directReply = `Unknown command \\`/${cmd}\\`. Send \\`/help\\` to see available commands.`;\n}\n\nreturn [{\n  json: {\n    chat_id: d.chat_id,\n    cmd,\n    cmd_args: args,\n    sql,\n    webhookUrl,\n    webhookBody,\n    directReply\n  }\n}];"
+      },
+      "id": "w09_cmd_prepare",
+      "name": "Prepare Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      },
+      "id": "w09_cmd_sql",
+      "name": "Execute Command SQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1560,
+        820
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Prepare Command').first().json;\nconst sqlRow = $input.first().json || {};\nlet payload = sqlRow.payload;\nif (typeof payload === 'string') {\n  try { payload = JSON.parse(payload); } catch (e) {}\n}\n\nlet body = meta.webhookBody || {};\nif (meta.cmd === 'optimize' && payload && payload.site_id) {\n  body = { site_id: payload.site_id, url: payload.url, domain: payload.domain };\n}\n\nreturn [{\n  json: {\n    ...meta,\n    payload,\n    webhookBody: body\n  }\n}];"
+      },
+      "id": "w09_cmd_format",
+      "name": "Format Command Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1780,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.webhookUrl }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w09_cmd_wh_if",
+      "name": "Has Webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2000,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.webhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.webhookBody || {}) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "w09_cmd_wh_http",
+      "name": "Trigger Workflow Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2220,
+        740
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Format Command Output').first().json;\nconst cmd = meta.cmd;\nconst payload = meta.payload;\nlet text = meta.directReply || '';\n\nif (!text) {\n  if (cmd === 'sites') {\n    const rows = Array.isArray(payload) ? payload : [];\n    if (!rows.length) {\n      text = 'No active sites linked to your account yet.';\n    } else {\n      text = '*Permitted Active Sites*\\n' + rows.map(r =>\n        `- \\`${r.domain}\\` (${r.platform_adapter} | EN:${r.en_enabled ? 'on' : 'off'} AR:${r.ar_enabled ? r.ar_dialect : 'off'} | quota:${r.monthly_post_quota}/mo)`\n      ).join('\\n');\n    }\n  } else if (cmd === 'queue') {\n    const rows = Array.isArray(payload) ? payload : [];\n    if (!rows.length) {\n      text = 'Content calendar queue is currently empty.';\n    } else {\n      text = '*Content Queue (Recent)*\\n' + rows.map(r =>\n        `- [${r.status}] \\`${r.domain}\\`: *${r.target_keyword}* (v${r.draft_version || 0})`\n      ).join('\\n');\n    }\n  } else if (cmd === 'draft') {\n    const rows = Array.isArray(payload) ? payload : [];\n    if (!rows.length) {\n      text = 'Could not queue draft ? check domain name or permissions.';\n    } else {\n      const r = rows[0];\n      text = `? Queued brief for *${r.target_keyword}* (\\`${r.target_slug}\\`).\\nWF 06 will generate the draft and send the Telegram approval card automatically.`;\n    }\n  } else if (cmd === 'status') {\n    const cal = payload?.calendar || {};\n    const tokens = Number(payload?.tokens_month || 0).toLocaleString();\n    const calLines = Object.entries(cal).map(([k, v]) => `- ${k}: ${v}`).join('\\n') || '- No calendar items';\n    text = `*Platform Status*\\n*Calendar States:*\\n${calLines}\\n\\n*Monthly LLM Tokens:* ${tokens}`;\n  } else if (cmd === 'sync') {\n    text = `?? Triggered immediate Site Brain sync${meta.webhookBody?.domain ? ` for \\`${meta.webhookBody.domain}\\`` : ''}.`;\n  } else if (cmd === 'research') {\n    text = `?? Triggered SERP competitor research${meta.webhookBody?.domain ? ` for \\`${meta.webhookBody.domain}\\`` : ''}. New brief will queue into \\`content_calendar\\`.`;\n  } else if (cmd === 'optimize') {\n    if (!payload || !payload.site_id) {\n      text = 'Site not found or you do not have approve permissions on that domain.';\n    } else {\n      text = `? Triggered on-page optimization for \\`${payload.url}\\` (rollback snapshot will be saved automatically).`;\n    }\n  } else {\n    text = 'Command processed.';\n  }\n}\n\nif (text.length > 3900) text = text.slice(0, 3897) + '...';\nreturn [{ json: { chat_id: meta.chat_id, text } }];"
+      },
+      "id": "w09_cmd_render",
+      "name": "Render Command Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2440,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "w09_cmd_send",
+      "name": "Send Command Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2660,
+        820
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
     }
   ],
   "connections": {
@@ -729,6 +886,13 @@
         [
           {
             "node": "Notify Analyzing",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Command",
             "type": "main",
             "index": 0
           }
@@ -856,6 +1020,79 @@
         [
           {
             "node": "Send Audit Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Command": {
+      "main": [
+        [
+          {
+            "node": "Execute Command SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Command SQL": {
+      "main": [
+        [
+          {
+            "node": "Format Command Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Command Output": {
+      "main": [
+        [
+          {
+            "node": "Has Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Webhook?": {
+      "main": [
+        [
+          {
+            "node": "Trigger Workflow Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Render Command Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Workflow Webhook": {
+      "main": [
+        [
+          {
+            "node": "Render Command Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Command Reply": {
+      "main": [
+        [
+          {
+            "node": "Send Command Reply",
             "type": "main",
             "index": 0
           }
