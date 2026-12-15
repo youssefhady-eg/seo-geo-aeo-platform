@@ -80,7 +80,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const trigger = $('Telegram Chat & Callback Trigger').first().json;\nconst msg = trigger.message || trigger.edited_message || trigger;\nconst cb = trigger.callback_query;\n\nconst chatId = cb?.message?.chat?.id || msg?.chat?.id || trigger.chat?.id || '';\nconst telegramUserId = cb?.from?.id || msg?.from?.id || trigger.from?.id || $json.telegram_user_id || '';\nconst text = String(msg?.text || msg?.caption || trigger.text || '').trim();\nconst cbData = String(cb?.data || '').trim();\nconst onbState = $json.onboarding_state || null;\n\nlet action = 'chat';\nlet target_id = '';\nlet version = '';\nlet audit_domain = '';\nlet cmd = '';\nlet cmd_args = '';\n\nconst auditMatch =\n  text.match(/^\\/audit(?:@[A-Za-z0-9_]+)?\\s+(?:https?:\\/\\/)?([^\\s\\/?#]+).*$/i) ||\n  text.match(/^https?:\\/\\/([a-z0-9.-]+\\.[a-z]{2,})(?:[\\/?#].*)?$/i);\n\nconst slashMatch = text.match(/^\\/([a-z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\\s+(.*))?$/i);\n\nif (cbData) {\n  const parts = cbData.split(':');\n  const rawAct = parts[0] || 'chat';\n  if (rawAct === 'confirm_approve') {\n    action = 'approve'; target_id = parts[1] || ''; version = parts[2] || '1';\n  } else if (rawAct === 'confirm_reject') {\n    action = 'reject'; target_id = parts[1] || ''; version = parts[2] || '1';\n  } else if (rawAct === 'confirm_undo') {\n    action = 'undo'; target_id = parts[1] || '';\n  } else if (rawAct === 'confirm_addsite') {\n    action = 'onboard'; cmd = 'addsite';\n  } else if (rawAct === 'confirm_editsite') {\n    action = 'onboard'; cmd = 'editsite'; cmd_args = parts[1] || '';\n  } else if (rawAct === 'confirm_cancel') {\n    action = 'onboard'; cmd = 'cancel';\n  } else if (rawAct === 'cro_opt') {\n    action = 'cmd'; cmd = 'optimize';\n    const optDom = parts[1] || ''; const optPath = parts.slice(2).join(':') || '/';\n    cmd_args = `${optDom} ${optPath} Apply top CRO, CTA & UX improvements from latest /cro audit`;\n  } else if (rawAct === 'add_sub') {\n    action = 'onboard'; cmd = 'add_sub'; target_id = parts[1] || ''; version = parts[2] || 'custom'; audit_domain = parts[3] || '';\n  } else if (rawAct === 'sub_toggle' || rawAct === 'sub_continue' || rawAct === 'sub_skip') {\n    action = 'onboard'; cmd = rawAct; cmd_args = parts[1] || '';\n  } else {\n    action = rawAct;\n    target_id = parts[1] || '';\n    version = parts[2] || '';\n  }\n} else if (slashMatch) {\n  cmd = slashMatch[1].toLowerCase();\n  cmd_args = String(slashMatch[2] || '').trim();\n  if (cmd === 'audit' && cmd_args) {\n    action = 'audit';\n    audit_domain = cmd_args.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n  } else if (cmd === 'cro' && cmd_args) {\n    const croParts = cmd_args.split(/\\s+/);\n    action = 'cro';\n    audit_domain = croParts[0].replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n    cmd_args = croParts[1] || '';\n  } else if (cmd === 'discover' && cmd_args) {\n    action = 'discover';\n    audit_domain = cmd_args.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n  } else if (cmd === 'undo' && cmd_args) {\n    action = 'undo';\n    target_id = cmd_args;\n  } else if ((cmd === 'approve' || cmd === 'reject') && cmd_args) {\n    const argParts = cmd_args.split(/\\s+/);\n    action = cmd;\n    target_id = argParts[0];\n    version = argParts[1] || '1';\n  } else if (cmd === 'addsite' || cmd === 'editsite' || cmd === 'cancel') {\n    action = 'onboard';\n  } else {\n    action = 'cmd';\n  }\n} else if (onbState && onbState.step) {\n  action = 'onboard';\n  cmd = 'reply';\n  cmd_args = text;\n} else if (auditMatch) {\n  action = 'audit';\n  audit_domain = auditMatch[1].toLowerCase().replace(/^www\\./, '');\n}\n\nreturn [{\n  json: {\n    ...$json,\n    chat_id: chatId,\n    telegram_user_id: telegramUserId,\n    raw_text: text,\n    action,\n    target_id,\n    version,\n    audit_domain,\n    cmd,\n    cmd_args\n  }\n}];"
+        "jsCode": "const trigger = $('Telegram Chat & Callback Trigger').first().json;\nconst msg = trigger.message || trigger.edited_message || trigger;\nconst cb = trigger.callback_query;\n\nconst chatId = cb?.message?.chat?.id || msg?.chat?.id || trigger.chat?.id || '';\nconst telegramUserId = cb?.from?.id || msg?.from?.id || trigger.from?.id || $json.telegram_user_id || '';\nconst text = String(msg?.text || msg?.caption || trigger.text || '').trim();\nconst cbData = String(cb?.data || '').trim();\nconst onbState = $json.onboarding_state || null;\n\nlet action = 'chat';\nlet target_id = '';\nlet version = '';\nlet audit_domain = '';\nlet cmd = '';\nlet cmd_args = '';\n\nconst auditMatch =\n  text.match(/^\\/audit(?:@[A-Za-z0-9_]+)?\\s+(?:https?:\\/\\/)?([^\\s\\/?#]+).*$/i) ||\n  text.match(/^https?:\\/\\/([a-z0-9.-]+\\.[a-z]{2,})(?:[\\/?#].*)?$/i);\n\nconst slashMatch = text.match(/^\\/([a-z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\\s+(.*))?$/i);\n\nif (cbData) {\n  const parts = cbData.split(':');\n  const rawAct = parts[0] || 'chat';\n  if (rawAct === 'confirm_approve') {\n    action = 'approve'; target_id = parts[1] || ''; version = parts[2] || '1';\n  } else if (rawAct === 'confirm_reject') {\n    action = 'reject'; target_id = parts[1] || ''; version = parts[2] || '1';\n  } else if (rawAct === 'confirm_undo') {\n    action = 'undo'; target_id = parts[1] || '';\n  } else if (rawAct === 'confirm_addsite') {\n    action = 'onboard'; cmd = 'addsite';\n  } else if (rawAct === 'confirm_editsite') {\n    action = 'onboard'; cmd = 'editsite'; cmd_args = parts[1] || '';\n  } else if (rawAct === 'confirm_cancel') {\n    action = 'onboard'; cmd = 'cancel';\n  } else if (rawAct === 'cro_opt') {\n    action = 'cmd'; cmd = 'optimize';\n    const optDom = parts[1] || ''; const optPath = parts.slice(2).join(':') || '/';\n    cmd_args = `${optDom} ${optPath} Apply top CRO, CTA & UX improvements from latest /cro audit`;\n  } else if (rawAct === 'add_sub') {\n    action = 'onboard'; cmd = 'add_sub'; target_id = parts[1] || ''; version = parts[2] || 'custom'; audit_domain = parts[3] || '';\n  } else if (rawAct === 'onb_plat') {\n    action = 'onboard'; cmd = 'onb_plat'; cmd_args = parts[1] || '';\n  } else if (rawAct === 'sub_toggle' || rawAct === 'sub_continue' || rawAct === 'sub_skip') {\n    action = 'onboard'; cmd = rawAct; cmd_args = parts[1] || '';\n  } else {\n    action = rawAct;\n    target_id = parts[1] || '';\n    version = parts[2] || '';\n  }\n} else if (slashMatch) {\n  cmd = slashMatch[1].toLowerCase();\n  cmd_args = String(slashMatch[2] || '').trim();\n  if (cmd === 'audit' && cmd_args) {\n    action = 'audit';\n    audit_domain = cmd_args.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n  } else if (cmd === 'cro' && cmd_args) {\n    const croParts = cmd_args.split(/\\s+/);\n    action = 'cro';\n    audit_domain = croParts[0].replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n    cmd_args = croParts[1] || '';\n  } else if (cmd === 'discover' && cmd_args) {\n    action = 'discover';\n    audit_domain = cmd_args.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n  } else if (cmd === 'undo' && cmd_args) {\n    action = 'undo';\n    target_id = cmd_args;\n  } else if ((cmd === 'approve' || cmd === 'reject') && cmd_args) {\n    const argParts = cmd_args.split(/\\s+/);\n    action = cmd;\n    target_id = argParts[0];\n    version = argParts[1] || '1';\n  } else if (cmd === 'addsite' || cmd === 'editsite' || cmd === 'cancel') {\n    action = 'onboard';\n  } else {\n    action = 'cmd';\n  }\n} else if (onbState && onbState.step) {\n  action = 'onboard';\n  cmd = 'reply';\n  cmd_args = text;\n} else if (auditMatch) {\n  action = 'audit';\n  audit_domain = auditMatch[1].toLowerCase().replace(/^www\\./, '');\n}\n\nreturn [{\n  json: {\n    ...$json,\n    chat_id: chatId,\n    telegram_user_id: telegramUserId,\n    raw_text: text,\n    action,\n    target_id,\n    version,\n    audit_domain,\n    cmd,\n    cmd_args\n  }\n}];"
       },
       "id": "w09_parse",
       "name": "Parse Action",
@@ -975,7 +975,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const d = $input.first().json;\nconst chatId = Number(d.chat_id);\nconst cmd = d.cmd || '';\nconst args = String(d.cmd_args || '').trim();\nconst state = d.onboarding_state || null;\nconst cleanDomain = (raw) => String(raw || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/[\\/?#].*$/, '').trim();\nconst validDomain = (dom) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(dom);\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst CRED_HINTS = {\n  wordpress: 'Send <code>app_user:app_password</code> (or raw JSON), or <code>skip</code>.',\n  shopify: 'Send <code>admin_access_token</code> (or <code>admin_access_token blog_id</code>, or JSON), or <code>skip</code>.',\n  vondera: 'Send <code>api_key</code> (or <code>api_key mcp_endpoint mcp_token</code>, or JSON), or <code>skip</code>.',\n  salla: 'Send <code>oauth_token</code> (or raw JSON), or <code>skip</code>.',\n  zid: 'Send <code>manager_token:access_token</code> (or raw JSON), or <code>skip</code>.'\n};\n\nconst parseCreds = (plat, rawArgs) => {\n  if (rawArgs.toLowerCase() === 'skip') return null;\n  try { return JSON.parse(rawArgs); } catch {}\n  if (plat === 'wordpress' && rawArgs.includes(':')) {\n    const [u, ...rest] = rawArgs.split(':');\n    return { app_user: u.trim(), app_password: rest.join(':').trim(), has_cms_write: true };\n  }\n  if (plat === 'shopify') {\n    const toks = rawArgs.split(/\\s+/);\n    return { admin_access_token: toks[0], ...(toks[1] ? { blog_id: toks[1] } : {}), has_cms_write: true };\n  }\n  if (plat === 'vondera') {\n    const toks = rawArgs.split(/\\s+/);\n    return { api_key: toks[0], ...(toks[1] && toks[2] ? { mcp_endpoint: toks[1], mcp_token: toks[2] } : {}), has_cms_write: true };\n  }\n  if (plat === 'salla') return { oauth_token: rawArgs, has_cms_write: true };\n  if (plat === 'zid' && rawArgs.includes(':')) {\n    const [mt, ...rest] = rawArgs.split(':');\n    return { manager_token: mt.trim(), access_token: rest.join(':').trim(), has_cms_write: true };\n  }\n  return { access_token: rawArgs, has_cms_write: true };\n};\n\nlet sql = \"SELECT 'noop' AS op;\";\nlet sql_params = [];\nlet reply_text = '';\nlet completed = false;\nlet run_discover = false;\nlet discover_domain = '';\nlet provision_body = {};\nlet sync_body = {};\nlet has_sub_buttons = false;\nlet sub_btn1_label = '';\nlet sub_btn1_cb = '';\nlet sub_btn2_label = '';\nlet sub_btn2_cb = '';\n\nconst setSaveState = (mode, step, payload) => {\n  sql = \"INSERT INTO telegram_onboarding_state (chat_id, mode, step, payload, updated_at) VALUES ($1::bigint, $2, $3, $4::jsonb, NOW()) ON CONFLICT (chat_id) DO UPDATE SET mode = EXCLUDED.mode, step = EXCLUDED.step, payload = EXCLUDED.payload, updated_at = NOW();\";\n  sql_params = [chatId, mode, step, JSON.stringify(payload)];\n};\nconst setClearState = () => {\n  sql = \"DELETE FROM telegram_onboarding_state WHERE chat_id = $1::bigint;\";\n  sql_params = [chatId];\n};\n\nconst finishOrQueueNextSub = (mode, payload, justProvisionedMsg) => {\n  const queue = Array.isArray(payload.pending_subdomains) ? [...payload.pending_subdomains] : [];\n  if (!queue.length) {\n    setClearState();\n    reply_text = justProvisionedMsg;\n    return;\n  }\n  const nextSub = queue.shift();\n  const nextPayload = { ...payload, pending_subdomains: queue, current_sub: nextSub };\n  if (nextSub.detected_adapter === 'custom') {\n    setSaveState(mode, 'sub_confirm_custom', nextPayload);\n    reply_text = `${justProvisionedMsg}\\n\\n🌐 Next selected subdomain: <code>${esc(nextSub.domain)}</code> (<b>custom</b>, parent: <code>${esc(payload.domain)}</code>).\\nReply <code>ok</code> to provision &amp; sync it now, or <code>/cancel</code>.`;\n  } else {\n    setSaveState(mode, 'sub_credentials', nextPayload);\n    reply_text = `${justProvisionedMsg}\\n\\n🌐 Next selected subdomain: <code>${esc(nextSub.domain)}</code> (<b>${esc(nextSub.detected_adapter)}</b>, parent: <code>${esc(payload.domain)}</code>).\\n${CRED_HINTS[nextSub.detected_adapter] || 'Send credentials JSON or skip.'}`;\n  }\n};\n\nif (cmd === 'cancel') {\n  setClearState();\n  reply_text = '❌ Action cancelled.';\n} else if (cmd === 'addsite') {\n  const payload = { tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId };\n  setSaveState('add', 'domain', payload);\n  reply_text = '🧭 <b>Add New Site (Step 1/6)</b>\\nSend the site domain (e.g. <code>example.com</code>).\\nSend <code>/cancel</code> anytime to abort.';\n} else if (cmd === 'editsite') {\n  const dom = cleanDomain(args.split(/\\s+/)[0] || '');\n  if (!dom || !validDomain(dom)) {\n    reply_text = 'Usage: <code>/editsite &lt;domain&gt;</code>\\nExample: <code>/editsite boostrank.net</code>';\n  } else {\n    const payload = { tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId, domain: dom };\n    setSaveState('edit', 'niche', payload);\n    reply_text = `✏️ <b>Edit Site: <code>${esc(dom)}</code> (Step 2/6)</b>\\nSend the updated niche &amp; seed keywords.\\nSend <code>/cancel</code> anytime to abort.`;\n  }\n} else if (cmd === 'add_sub') {\n  const subDom = cleanDomain(d.target_id || '');\n  const plat = String(d.version || 'custom').toLowerCase();\n  const parentDom = cleanDomain(d.audit_domain || '');\n  if (!subDom || !validDomain(subDom)) {\n    reply_text = '⚠️ Invalid subdomain.';\n  } else if (plat === 'custom') {\n    completed = true;\n    setClearState();\n    provision_body = {\n      tenant_id: d.tenant_id, domain: subDom, platform_adapter: 'custom', parent_domain: parentDom,\n      niche: '', telegram_approval_chat_id: chatId, monthly_post_quota: 10, monthly_token_cap: 2500000,\n      en_enabled: true, ar_enabled: true, ar_dialect: 'msa'\n    };\n    sync_body = { domain: subDom };\n    reply_text = `✅ Provisioned subdomain <code>${esc(subDom)}</code> (custom, parent: <code>${esc(parentDom)}</code>) and triggered initial Site Brain sync!`;\n  } else {\n    const payload = {\n      tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId,\n      domain: parentDom || subDom,\n      current_sub: { domain: subDom, detected_adapter: plat },\n      pending_subdomains: []\n    };\n    setSaveState('add', 'sub_credentials', payload);\n    reply_text = `🌐 <b>Add Subdomain: <code>${esc(subDom)}</code></b> (<b>${esc(plat)}</b>, parent: <code>${esc(parentDom)}</code>)\\n${CRED_HINTS[plat] || 'Send credentials JSON or skip.'}`;\n  }\n} else if ((cmd === 'sub_toggle' || cmd === 'sub_continue' || cmd === 'sub_skip') && state && state.payload) {\n  const mode = state.mode || 'add';\n  const payload = { ...(state.payload || {}), tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId };\n  const discovered = Array.isArray(payload.discovered_subdomains) ? payload.discovered_subdomains : [];\n  let selected = Array.isArray(payload.selected_subdomains) ? [...payload.selected_subdomains] : [];\n\n  if (cmd === 'sub_toggle') {\n    const idx = parseInt(args, 10);\n    if (!Number.isNaN(idx) && discovered[idx]) {\n      const dom = discovered[idx].domain;\n      selected = selected.includes(dom) ? selected.filter(x => x !== dom) : [...selected, dom];\n    }\n    payload.selected_subdomains = selected;\n    setSaveState(mode, 'subdomains_select', payload);\n    const lines = discovered.map((s, i) => `${selected.includes(s.domain) ? '✅' : '⬜'} <code>${esc(s.domain)}</code> (${esc(s.detected_adapter)})`);\n    reply_text = `🌐 <b>Selected Subdomains for <code>${esc(payload.domain)}</code> (${selected.length}/${discovered.length})</b>\\n${lines.join('\\n')}\\n\\nClick Continue when ready, or Skip Subdomains.`;\n    has_sub_buttons = true;\n    sub_btn1_label = `Continue ➡️ (${selected.length})`;\n    sub_btn1_cb = 'sub_continue:';\n    sub_btn2_label = 'Skip Subdomains';\n    sub_btn2_cb = 'sub_skip:';\n  } else {\n    if (cmd === 'sub_skip') {\n      payload.selected_subdomains = [];\n      payload.pending_subdomains = [];\n    } else {\n      payload.pending_subdomains = discovered.filter(s => selected.includes(s.domain));\n    }\n    setSaveState(mode, 'niche', payload);\n    reply_text = `✅ Root domain: <code>${esc(payload.domain)}</code> (${(payload.pending_subdomains || []).length} subdomain(s) queued)\\n\\n<b>Step 2/6 — Niche &amp; Seed Keywords</b>\\nDescribe the site's niche and core seed keywords.`;\n  }\n} else if (cmd === 'reply' && state && state.step) {\n  const mode = state.mode || 'add';\n  const step = state.step;\n  const payload = { ...(state.payload || {}), tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId };\n\n  if (step === 'domain') {\n    const dom = cleanDomain(args);\n    if (!validDomain(dom)) {\n      reply_text = '⚠️ Please send a valid bare domain (e.g. <code>example.com</code>), or <code>/cancel</code>.';\n    } else {\n      payload.domain = dom;\n      setSaveState(mode, 'subdomains_select', payload);\n      run_discover = true;\n      discover_domain = dom;\n      reply_text = `✅ Domain: <code>${esc(dom)}</code>\\n\\n<b>Step 2/6 — Niche &amp; Seed Keywords</b>\\nDescribe the site's niche and core seed keywords.`;\n    }\n  } else if (step === 'subdomains_select') {\n    payload.niche = args;\n    setSaveState(mode, 'languages', payload);\n    reply_text = '<b>Step 3/6 — Languages</b>\\nReply with one of: <code>EN</code>, <code>AR</code>, or <code>EN + AR</code>';\n  } else if (step === 'niche') {\n    payload.niche = args;\n    setSaveState(mode, 'languages', payload);\n    reply_text = '<b>Step 3/6 — Languages</b>\\nReply with one of: <code>EN</code>, <code>AR</code>, or <code>EN + AR</code>';\n  } else if (step === 'languages') {\n    const low = args.toLowerCase();\n    const en = low.includes('en') || low.includes('both');\n    const ar = low.includes('ar') || low.includes('both');\n    if (!en && !ar) {\n      reply_text = '⚠️ Please reply <code>EN</code>, <code>AR</code>, or <code>EN + AR</code>.';\n    } else {\n      payload.en_enabled = en;\n      payload.ar_enabled = ar;\n      payload.ar_dialect = 'msa';\n      setSaveState(mode, 'quota', payload);\n      reply_text = '<b>Step 4/6 — Monthly Post Quota &amp; Token Cap</b>\\nSend <code>&lt;posts&gt; &lt;tokens&gt;</code> (e.g. <code>20 2500000</code>) or <code>default</code>.';\n    }\n  } else if (step === 'quota') {\n    const nums = args.match(/\\d+/g) || [];\n    payload.monthly_post_quota = args.toLowerCase() === 'default' ? 10 : (parseInt(nums[0] || '10', 10) || 10);\n    payload.monthly_token_cap = args.toLowerCase() === 'default' ? 2500000 : (parseInt(nums[1] || '2500000', 10) || 2500000);\n    setSaveState(mode, 'platform', payload);\n    reply_text = '<b>Step 5/6 — Platform / CMS</b>\\nReply one of: <code>WordPress</code> | <code>Shopify</code> | <code>Vondera</code> | <code>Salla</code> | <code>Zid</code> | <code>Custom</code>';\n  } else if (step === 'platform') {\n    const plat = args.toLowerCase().trim();\n    const allowed = ['wordpress', 'shopify', 'vondera', 'salla', 'zid', 'custom'];\n    if (!allowed.includes(plat)) {\n      reply_text = '⚠️ Unsupported platform. Reply one of: <code>WordPress</code>, <code>Shopify</code>, <code>Vondera</code>, <code>Salla</code>, <code>Zid</code>, or <code>Custom</code>.';\n    } else {\n      payload.platform_adapter = plat;\n      if (plat === 'custom') {\n        completed = true;\n        provision_body = {\n          tenant_id: payload.tenant_id, domain: payload.domain, platform_adapter: 'custom',\n          niche: payload.niche || '', telegram_approval_chat_id: chatId,\n          monthly_post_quota: payload.monthly_post_quota || 10, monthly_token_cap: payload.monthly_token_cap || 2500000,\n          en_enabled: payload.en_enabled !== false, ar_enabled: payload.ar_enabled !== false, ar_dialect: payload.ar_dialect || 'msa'\n        };\n        sync_body = { domain: payload.domain };\n        finishOrQueueNextSub(mode, payload, `✅ Provisioned <code>${esc(payload.domain)}</code> (custom) and triggered initial Site Brain sync!`);\n      } else {\n        setSaveState(mode, 'credentials', payload);\n        reply_text = `<b>Step 6/6 — ${esc(plat.toUpperCase())} Credentials</b>\\n${CRED_HINTS[plat] || 'Send credentials JSON or skip.'}`;\n      }\n    }\n  } else if (step === 'credentials') {\n    const creds = parseCreds(payload.platform_adapter, args);\n    completed = true;\n    provision_body = {\n      tenant_id: payload.tenant_id, domain: payload.domain, platform_adapter: payload.platform_adapter,\n      niche: payload.niche || '', telegram_approval_chat_id: chatId,\n      monthly_post_quota: payload.monthly_post_quota || 10, monthly_token_cap: payload.monthly_token_cap || 2500000,\n      en_enabled: payload.en_enabled !== false, ar_enabled: payload.ar_enabled !== false, ar_dialect: payload.ar_dialect || 'msa',\n      ...(creds ? { credentials: creds } : {})\n    };\n    sync_body = { domain: payload.domain };\n    finishOrQueueNextSub(mode, payload, `✅ Provisioned <code>${esc(payload.domain)}</code> (${esc(payload.platform_adapter)})${creds ? ' with encrypted credentials' : ''} and triggered initial Site Brain sync!`);\n  } else if (step === 'sub_credentials' || step === 'sub_confirm_custom') {\n    const curSub = payload.current_sub || {};\n    const plat = curSub.detected_adapter || 'custom';\n    const creds = step === 'sub_credentials' ? parseCreds(plat, args) : null;\n    completed = true;\n    provision_body = {\n      tenant_id: payload.tenant_id, domain: curSub.domain, platform_adapter: plat,\n      parent_domain: payload.domain, niche: payload.niche || '',\n      telegram_approval_chat_id: chatId,\n      monthly_post_quota: payload.monthly_post_quota || 10, monthly_token_cap: payload.monthly_token_cap || 2500000,\n      en_enabled: payload.en_enabled !== false, ar_enabled: payload.ar_enabled !== false, ar_dialect: payload.ar_dialect || 'msa',\n      ...(creds ? { credentials: creds } : {})\n    };\n    sync_body = { domain: curSub.domain };\n    finishOrQueueNextSub(mode, payload, `✅ Provisioned subdomain <code>${esc(curSub.domain)}</code> (${esc(plat)}, parent: <code>${esc(payload.domain)}</code>) and triggered initial Site Brain sync!`);\n  }\n}\n\nreturn [{\n  json: {\n    chat_id: chatId, user_id: d.user_id, sql, sql_params, reply_text,\n    completed, run_discover, discover_domain, provision_body, sync_body,\n    has_sub_buttons, sub_btn1_label, sub_btn1_cb, sub_btn2_label, sub_btn2_cb\n  }\n}];"
+        "jsCode": "const d = $input.first().json;\nconst chatId = Number(d.chat_id);\nconst cmd = d.cmd || '';\nconst args = String(d.cmd_args || '').trim();\nconst state = d.onboarding_state || null;\nconst cleanDomain = (raw) => String(raw || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/[\\/?#].*$/, '').trim();\nconst validDomain = (dom) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(dom);\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst VALID_ADAPTERS = ['wordpress', 'custom', 'shopify', 'vondera', 'salla', 'zid'];\n\nconst CRED_HINTS = {\n  wordpress: 'Send <code>app_user:app_password</code> (or raw JSON), or <code>skip</code>.',\n  shopify: 'Send <code>admin_access_token</code> (or <code>admin_access_token blog_id</code>, or JSON), or <code>skip</code>.',\n  vondera: 'Send <code>api_key</code> (or <code>api_key mcp_endpoint mcp_token</code>, or JSON), or <code>skip</code>.',\n  salla: 'Send <code>oauth_token</code> (or raw JSON), or <code>skip</code>.',\n  zid: 'Send <code>manager_token:access_token</code> (or raw JSON), or <code>skip</code>.'\n};\n\nconst parseCreds = (plat, rawArgs) => {\n  if (rawArgs.toLowerCase() === 'skip') return null;\n  try { return JSON.parse(rawArgs); } catch {}\n  if (plat === 'wordpress' && rawArgs.includes(':')) {\n    const [u, ...rest] = rawArgs.split(':');\n    return { app_user: u.trim(), app_password: rest.join(':').trim(), has_cms_write: true };\n  }\n  if (plat === 'shopify') {\n    const toks = rawArgs.split(/\\s+/);\n    return { admin_access_token: toks[0], ...(toks[1] ? { blog_id: toks[1] } : {}), has_cms_write: true };\n  }\n  if (plat === 'vondera') {\n    const toks = rawArgs.split(/\\s+/);\n    return { api_key: toks[0], ...(toks[1] && toks[2] ? { mcp_endpoint: toks[1], mcp_token: toks[2] } : {}), has_cms_write: true };\n  }\n  if (plat === 'salla') return { oauth_token: rawArgs, has_cms_write: true };\n  if (plat === 'zid' && rawArgs.includes(':')) {\n    const [mt, ...rest] = rawArgs.split(':');\n    return { manager_token: mt.trim(), access_token: rest.join(':').trim(), has_cms_write: true };\n  }\n  return { access_token: rawArgs, has_cms_write: true };\n};\n\nlet sql = \"SELECT 'noop' AS op;\";\nlet sql_params = [];\nlet reply_text = '';\nlet completed = false;\nlet run_discover = false;\nlet discover_domain = '';\nlet provision_body = {};\nlet sync_body = {};\nlet show_platform_buttons = false;\nlet skip_reply = false;\n\nconst setSaveState = (mode, step, payload) => {\n  sql = \"INSERT INTO telegram_onboarding_state (chat_id, mode, step, payload, updated_at) VALUES ($1::bigint, $2, $3, $4::jsonb, NOW()) ON CONFLICT (chat_id) DO UPDATE SET mode = EXCLUDED.mode, step = EXCLUDED.step, payload = EXCLUDED.payload, updated_at = NOW();\";\n  sql_params = [chatId, mode, step, JSON.stringify(payload)];\n};\nconst setClearState = () => {\n  sql = \"DELETE FROM telegram_onboarding_state WHERE chat_id = $1::bigint;\";\n  sql_params = [chatId];\n};\n\n// Deduplicate rapid duplicate callback clicks within 2 seconds on the same state\nconst isCbCmd = ['sub_toggle', 'sub_continue', 'sub_skip', 'onb_plat'].includes(cmd);\nconst updatedMs = state?.updated_at ? Date.parse(state.updated_at) : 0;\nconst ageMs = updatedMs ? (Date.now() - updatedMs) : 999999;\n\nconst finishOrQueueNextSub = (mode, payload, justProvisionedMsg) => {\n  const queue = Array.isArray(payload.pending_subdomains) ? [...payload.pending_subdomains] : [];\n  if (!queue.length) {\n    setClearState();\n    reply_text = justProvisionedMsg;\n    return;\n  }\n  const nextSub = queue.shift();\n  const nextPayload = { ...payload, pending_subdomains: queue, current_sub: nextSub };\n  if (nextSub.detected_adapter === 'custom') {\n    setSaveState(mode, 'sub_confirm_custom', nextPayload);\n    reply_text = `${justProvisionedMsg}\\n\\n🌐 Next selected subdomain: <code>${esc(nextSub.domain)}</code> (<b>custom</b>, parent: <code>${esc(payload.domain)}</code>).\\nReply <code>ok</code> to provision &amp; sync it now, or <code>/cancel</code>.`;\n  } else {\n    setSaveState(mode, 'sub_credentials', nextPayload);\n    reply_text = `${justProvisionedMsg}\\n\\n🌐 Next selected subdomain: <code>${esc(nextSub.domain)}</code> (<b>${esc(nextSub.detected_adapter)}</b>, parent: <code>${esc(payload.domain)}</code>).\\n${CRED_HINTS[nextSub.detected_adapter] || 'Send credentials JSON or skip.'}`;\n  }\n};\n\nconst handlePlatformSelection = (mode, payload, rawPlat) => {\n  const plat = String(rawPlat || '').toLowerCase().trim();\n  if (!VALID_ADAPTERS.includes(plat)) {\n    // Keep step = 'platform' — never advance on non-adapter input (e.g. quota numbers)\n    show_platform_buttons = true;\n    reply_text = '⚠️ Please choose one of the 6 registered platforms: <code>wordpress</code>, <code>shopify</code>, <code>vondera</code>, <code>salla</code>, <code>zid</code>, or <code>custom</code>.';\n    return;\n  }\n  payload.platform_adapter = plat;\n  if (plat === 'custom') {\n    completed = true;\n    provision_body = {\n      tenant_id: payload.tenant_id, domain: payload.domain, platform_adapter: 'custom',\n      niche: payload.niche || '', telegram_approval_chat_id: chatId,\n      monthly_post_quota: payload.monthly_post_quota || 10, monthly_token_cap: payload.monthly_token_cap || 2500000,\n      en_enabled: payload.en_enabled !== false, ar_enabled: payload.ar_enabled !== false, ar_dialect: payload.ar_dialect || 'msa'\n    };\n    sync_body = { domain: payload.domain };\n    finishOrQueueNextSub(mode, payload, `✅ Provisioned <code>${esc(payload.domain)}</code> (custom) and triggered initial Site Brain sync!`);\n  } else {\n    setSaveState(mode, 'credentials', payload);\n    reply_text = `<b>Step 6/6 — ${esc(plat.toUpperCase())} Credentials</b>\\n${CRED_HINTS[plat] || 'Send credentials JSON or skip.'}`;\n  }\n};\n\nif (isCbCmd && ageMs < 2000) {\n  // Ignore duplicate callback delivered within 2 seconds of last state update\n  skip_reply = true;\n} else if (cmd === 'cancel') {\n  setClearState();\n  reply_text = '❌ Action cancelled.';\n} else if (cmd === 'addsite') {\n  const payload = { tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId };\n  setSaveState('add', 'domain', payload);\n  reply_text = '🧭 <b>Add New Site (Step 1/6)</b>\\nSend the site domain (e.g. <code>example.com</code>).\\nSend <code>/cancel</code> anytime to abort.';\n} else if (cmd === 'editsite') {\n  const dom = cleanDomain(args.split(/\\s+/)[0] || '');\n  if (!dom || !validDomain(dom)) {\n    reply_text = 'Usage: <code>/editsite &lt;domain&gt;</code>\\nExample: <code>/editsite boostrank.net</code>';\n  } else {\n    const payload = { tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId, domain: dom };\n    setSaveState('edit', 'niche', payload);\n    reply_text = `✏️ <b>Edit Site: <code>${esc(dom)}</code> (Step 2/6)</b>\\nSend the updated niche &amp; seed keywords.\\nSend <code>/cancel</code> anytime to abort.`;\n  }\n} else if (cmd === 'add_sub') {\n  const subDom = cleanDomain(d.target_id || '');\n  const plat = VALID_ADAPTERS.includes(String(d.version || '').toLowerCase()) ? String(d.version).toLowerCase() : 'custom';\n  const parentDom = cleanDomain(d.audit_domain || '');\n  if (!subDom || !validDomain(subDom)) {\n    reply_text = '⚠️ Invalid subdomain.';\n  } else if (plat === 'custom') {\n    completed = true;\n    setClearState();\n    provision_body = {\n      tenant_id: d.tenant_id, domain: subDom, platform_adapter: 'custom', parent_domain: parentDom,\n      niche: '', telegram_approval_chat_id: chatId, monthly_post_quota: 10, monthly_token_cap: 2500000,\n      en_enabled: true, ar_enabled: true, ar_dialect: 'msa'\n    };\n    sync_body = { domain: subDom };\n    reply_text = `✅ Provisioned subdomain <code>${esc(subDom)}</code> (custom, parent: <code>${esc(parentDom)}</code>) and triggered initial Site Brain sync!`;\n  } else {\n    const payload = {\n      tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId,\n      domain: parentDom || subDom,\n      current_sub: { domain: subDom, detected_adapter: plat },\n      pending_subdomains: []\n    };\n    setSaveState('add', 'sub_credentials', payload);\n    reply_text = `🌐 <b>Add Subdomain: <code>${esc(subDom)}</code></b> (<b>${esc(plat)}</b>, parent: <code>${esc(parentDom)}</code>)\\n${CRED_HINTS[plat] || 'Send credentials JSON or skip.'}`;\n  }\n} else if (cmd === 'onb_plat') {\n  if (!state || state.step !== 'platform') {\n    skip_reply = true;\n  } else {\n    const payload = { ...(state.payload || {}), tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId };\n    handlePlatformSelection(state.mode || 'add', payload, args);\n  }\n} else if (cmd === 'sub_toggle' || cmd === 'sub_continue' || cmd === 'sub_skip') {\n  if (!state || state.step !== 'subdomains_select') {\n    skip_reply = true;\n  } else {\n    const mode = state.mode || 'add';\n    const payload = { ...(state.payload || {}), tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId };\n    const discovered = Array.isArray(payload.discovered_subdomains) ? payload.discovered_subdomains : [];\n    let selected = Array.isArray(payload.selected_subdomains) ? [...payload.selected_subdomains] : [];\n    if (cmd === 'sub_toggle') {\n      const idx = parseInt(args, 10);\n      if (!Number.isNaN(idx) && discovered[idx]) {\n        const dom = discovered[idx].domain;\n        selected = selected.includes(dom) ? selected.filter(x => x !== dom) : [...selected, dom];\n      }\n      payload.selected_subdomains = selected;\n      setSaveState(mode, 'subdomains_select', payload);\n      const lines = discovered.map((s) => `${selected.includes(s.domain) ? '✅' : '⬜'} <code>${esc(s.domain)}</code> (${esc(s.detected_adapter)})`);\n      reply_text = `🌐 <b>Selected Subdomains for <code>${esc(payload.domain)}</code> (${selected.length}/${discovered.length})</b>\\n${lines.join('\\n')}\\n\\nClick Continue ➡️ or Skip Subdomains.`;\n    } else {\n      if (cmd === 'sub_skip') {\n        payload.selected_subdomains = [];\n        payload.pending_subdomains = [];\n      } else {\n        payload.pending_subdomains = discovered.filter(s => selected.includes(s.domain));\n      }\n      setSaveState(mode, 'niche', payload);\n      reply_text = `✅ Root domain: <code>${esc(payload.domain)}</code> (${(payload.pending_subdomains || []).length} subdomain(s) queued)\\n\\n<b>Step 2/6 — Niche &amp; Seed Keywords</b>\\nDescribe the site's niche and core seed keywords.`;\n    }\n  }\n} else if (cmd === 'reply' && state && state.step) {\n  const mode = state.mode || 'add';\n  const step = state.step;\n  const payload = { ...(state.payload || {}), tenant_id: d.tenant_id, user_id: d.user_id, telegram_approval_chat_id: chatId };\n\n  if (step === 'domain') {\n    const dom = cleanDomain(args);\n    if (!validDomain(dom)) {\n      reply_text = '⚠️ Please send a valid bare domain (e.g. <code>example.com</code>), or <code>/cancel</code>.';\n    } else {\n      payload.domain = dom;\n      setSaveState(mode, 'subdomains_select', payload);\n      run_discover = true;\n      discover_domain = dom;\n      reply_text = `✅ Domain: <code>${esc(dom)}</code>`;\n    }\n  } else if (step === 'subdomains_select') {\n    reply_text = '⚠️ Please click <b>Continue ➡️</b> or <b>Skip Subdomains</b> above (or send <code>/cancel</code>).';\n  } else if (step === 'niche') {\n    payload.niche = args;\n    setSaveState(mode, 'languages', payload);\n    reply_text = '<b>Step 3/6 — Languages</b>\\nReply with one of: <code>EN</code>, <code>AR</code>, or <code>EN + AR</code>';\n  } else if (step === 'languages') {\n    const low = args.toLowerCase();\n    const en = low.includes('en') || low.includes('both');\n    const ar = low.includes('ar') || low.includes('both');\n    if (!en && !ar) {\n      reply_text = '⚠️ Please reply <code>EN</code>, <code>AR</code>, or <code>EN + AR</code>.';\n    } else {\n      payload.en_enabled = en;\n      payload.ar_enabled = ar;\n      payload.ar_dialect = 'msa';\n      setSaveState(mode, 'quota', payload);\n      reply_text = '<b>Step 4/6 — Monthly Post Quota &amp; Token Cap</b>\\nSend <code>&lt;posts&gt; &lt;tokens&gt;</code> (e.g. <code>20 2500000</code>) or <code>default</code>.';\n    }\n  } else if (step === 'quota') {\n    const isDef = args.toLowerCase() === 'default';\n    const nums = args.match(/\\d+/g) || [];\n    if (!isDef && !nums.length) {\n      reply_text = '⚠️ Please send <code>&lt;posts&gt; &lt;tokens&gt;</code> (e.g. <code>20 2500000</code>) or <code>default</code>.';\n    } else {\n      payload.monthly_post_quota = isDef ? 10 : (parseInt(nums[0], 10) || 10);\n      payload.monthly_token_cap = isDef ? 2500000 : (parseInt(nums[1] || '2500000', 10) || 2500000);\n      setSaveState(mode, 'platform', payload);\n      show_platform_buttons = true;\n      reply_text = `✅ Quota saved: <b>${payload.monthly_post_quota} posts/mo</b> | <b>${payload.monthly_token_cap.toLocaleString()} tokens/mo</b>\\n\\n<b>Step 5/6 — Platform / CMS Adapter</b>\\nChoose the site's platform below (or reply with the adapter name):`;\n    }\n  } else if (step === 'platform') {\n    handlePlatformSelection(mode, payload, args);\n  } else if (step === 'credentials') {\n    const creds = parseCreds(payload.platform_adapter, args);\n    completed = true;\n    provision_body = {\n      tenant_id: payload.tenant_id, domain: payload.domain, platform_adapter: payload.platform_adapter,\n      niche: payload.niche || '', telegram_approval_chat_id: chatId,\n      monthly_post_quota: payload.monthly_post_quota || 10, monthly_token_cap: payload.monthly_token_cap || 2500000,\n      en_enabled: payload.en_enabled !== false, ar_enabled: payload.ar_enabled !== false, ar_dialect: payload.ar_dialect || 'msa',\n      ...(creds ? { credentials: creds } : {})\n    };\n    sync_body = { domain: payload.domain };\n    finishOrQueueNextSub(mode, payload, `✅ Provisioned <code>${esc(payload.domain)}</code> (${esc(payload.platform_adapter)})${creds ? ' with encrypted credentials' : ''} and triggered initial Site Brain sync!`);\n  } else if (step === 'sub_credentials' || step === 'sub_confirm_custom') {\n    const curSub = payload.current_sub || {};\n    const plat = curSub.detected_adapter || 'custom';\n    const creds = step === 'sub_credentials' ? parseCreds(plat, args) : null;\n    completed = true;\n    provision_body = {\n      tenant_id: payload.tenant_id, domain: curSub.domain, platform_adapter: plat,\n      parent_domain: payload.domain, niche: payload.niche || '',\n      telegram_approval_chat_id: chatId,\n      monthly_post_quota: payload.monthly_post_quota || 10, monthly_token_cap: payload.monthly_token_cap || 2500000,\n      en_enabled: payload.en_enabled !== false, ar_enabled: payload.ar_enabled !== false, ar_dialect: payload.ar_dialect || 'msa',\n      ...(creds ? { credentials: creds } : {})\n    };\n    sync_body = { domain: curSub.domain };\n    finishOrQueueNextSub(mode, payload, `✅ Provisioned subdomain <code>${esc(curSub.domain)}</code> (${esc(plat)}, parent: <code>${esc(payload.domain)}</code>) and triggered initial Site Brain sync!`);\n  }\n}\n\nreturn [{\n  json: {\n    chat_id: chatId, user_id: d.user_id, sql, sql_params, reply_text,\n    completed, run_discover, discover_domain, provision_body, sync_body,\n    show_platform_buttons, skip_reply\n  }\n}];"
       },
       "id": "w09_onb_step",
       "name": "Process Onboarding Step",
@@ -2069,6 +2069,205 @@
           "name": "Telegram Bot"
         }
       }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is_cb",
+              "leftValue": "={{ $('Telegram Chat & Callback Trigger').first().json.callback_query?.id || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w09_is_cb_if",
+      "name": "Is Callback Query?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        860,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $('Telegram Chat & Callback Trigger').first().json.callback_query.id }}",
+        "additionalFields": {}
+      },
+      "id": "w09_answer_cb",
+      "name": "Answer Callback Query",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1080,
+        120
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "show_plat_btns",
+              "leftValue": "={{ $('Process Onboarding Step').first().json.show_platform_buttons }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w09_onb_plat_if",
+      "name": "Show Platform Buttons?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        1080
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Process Onboarding Step').first().json.chat_id }}",
+        "text": "={{ $('Process Onboarding Step').first().json.reply_text }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "WordPress",
+                    "additionalFields": {
+                      "callback_data": "onb_plat:wordpress"
+                    }
+                  },
+                  {
+                    "text": "Shopify",
+                    "additionalFields": {
+                      "callback_data": "onb_plat:shopify"
+                    }
+                  },
+                  {
+                    "text": "Vondera",
+                    "additionalFields": {
+                      "callback_data": "onb_plat:vondera"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Salla",
+                    "additionalFields": {
+                      "callback_data": "onb_plat:salla"
+                    }
+                  },
+                  {
+                    "text": "Zid",
+                    "additionalFields": {
+                      "callback_data": "onb_plat:zid"
+                    }
+                  },
+                  {
+                    "text": "Custom",
+                    "additionalFields": {
+                      "callback_data": "onb_plat:custom"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "id": "w09_onb_plat_send",
+      "name": "Send Platform Selector",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2440,
+        1020
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has_onb_reply",
+              "leftValue": "={{ $('Process Onboarding Step').first().json.skip_reply !== true && Boolean($('Process Onboarding Step').first().json.reply_text) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w09_onb_skip_if",
+      "name": "Has Onboarding Reply?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2440,
+        1140
+      ]
     }
   ],
   "connections": {
@@ -2099,6 +2298,11 @@
         [
           {
             "node": "Parse Action",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is Callback Query?",
             "type": "main",
             "index": 0
           }
@@ -2670,7 +2874,7 @@
         ],
         [
           {
-            "node": "Send Onboarding Reply",
+            "node": "Show Platform Buttons?",
             "type": "main",
             "index": 0
           }
@@ -2777,6 +2981,48 @@
             "index": 0
           }
         ]
+      ]
+    },
+    "Is Callback Query?": {
+      "main": [
+        [
+          {
+            "node": "Answer Callback Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Show Platform Buttons?": {
+      "main": [
+        [
+          {
+            "node": "Send Platform Selector",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has Onboarding Reply?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Onboarding Reply?": {
+      "main": [
+        [
+          {
+            "node": "Send Onboarding Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
       ]
     }
   },

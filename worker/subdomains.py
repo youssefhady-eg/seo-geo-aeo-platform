@@ -21,15 +21,19 @@ _NOISE_PREFIXES = {
     "ns1", "ns2", "ns3", "ns4", "autodiscover", "autoconfig",
     "_dmarc", "_domainkey", "staging", "dev", "test", "localhost",
     "ftp", "vpn",
+    "api", "dashboard", "admin", "auth", "login", "sso",
+    "cdn", "static", "assets", "img", "images", "media-cdn",
+    "ws", "socket", "webhook", "webhooks", "internal",
+    "metrics", "grafana", "kibana",
 }
 
 _COMMON_WEB_PREFIXES: tuple[str, ...] = (
     "blog", "shop", "store", "docs", "help", "support", "ar", "en",
     "app", "portal", "academy", "learn", "community", "forum", "news",
-    "media", "events", "jobs", "careers", "status", "api", "developers",
+    "media", "events", "jobs", "careers", "status", "developers",
     "partners", "b2b", "wholesale", "catalog", "menu", "booking",
     "reservations", "courses", "lms", "hub", "tools", "ai", "labs",
-    "pro", "vip", "cloud", "dashboard", "my", "account", "orders",
+    "pro", "vip", "cloud", "my", "account", "orders",
     "pay", "deals", "offers", "promo", "landing", "info", "about", "contact",
 )
 
@@ -252,7 +256,15 @@ def _detect_adapter(client: httpx.Client, host: str, headers: dict[str, str], ht
         return "salla"
     if "zid.store" in hdr_blob or "zid.sa" in hdr_blob or "zid.store" in low_html or "zid.sa" in low_html:
         return "zid"
-    if "vondera" in hdr_blob or "vondera.app" in low_html or "vondera" in low_html:
+    # Require explicit Vondera merchant storefront markers and never false-positive on *.vondera.app itself
+    is_vondera_platform_host = host == "vondera.app" or host.endswith(".vondera.app")
+    if not is_vondera_platform_host and (
+        "x-vondera-store" in hdr_blob
+        or "production.api.vondera.app" in low_html
+        or "vondera-storefront" in low_html
+        or "vondera-checkout" in low_html
+        or "cdn.vondera.app/stores" in low_html
+    ):
         return "vondera"
     if "wp-content/" in low_html or "wp-includes/" in low_html or "x-pingback" in hdr_blob:
         return "wordpress"
