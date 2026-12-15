@@ -464,29 +464,6 @@
     },
     {
       "parameters": {
-        "chatId": "={{ $json.chat_id }}",
-        "text": "=Your permitted sites: {{ $json.domains }}\nUse Approve/Reject/Undo buttons on draft notifications to publish or roll back.",
-        "additionalFields": {
-          "appendAttribution": false
-        }
-      },
-      "id": "w09_chat_reply",
-      "name": "Reply Permitted Sites",
-      "type": "n8n-nodes-base.telegram",
-      "typeVersion": 1.2,
-      "position": [
-        1340,
-        600
-      ],
-      "credentials": {
-        "telegramApi": {
-          "id": "<TELEGRAM_CREDENTIAL_ID>",
-          "name": "Telegram Bot"
-        }
-      }
-    },
-    {
-      "parameters": {
         "conditions": {
           "options": {
             "caseSensitive": true,
