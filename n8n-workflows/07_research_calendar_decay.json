@@ -30,7 +30,7 @@
           "parameters": [
             {
               "name": "q",
-              "value": "={{$json.seed_query}}"
+              "value": "={{($json.primary_keyword || $('Load Active Sites & Seeds').item.json.seed_query)}}"
             },
             {
               "name": "format",
@@ -95,7 +95,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT\n  s.site_id,\n  s.domain,\n  s.en_enabled,\n  s.ar_enabled,\n  COALESCE(\n    NULLIF(TRIM(s.niche), ''),\n    (\n      SELECT NULLIF(TRIM(title), '')\n      FROM site_brain_items\n      WHERE site_id = s.site_id\n        AND title IS NOT NULL\n        AND TRIM(title) !~* '^(hello world!?|sample page|privacy policy|home|blog|uncategorized)$'\n      ORDER BY last_synced_at DESC\n      LIMIT 1\n    ),\n    TRIM(REGEXP_REPLACE(REGEXP_REPLACE(s.domain, '^https?://(www\\.)?', '', 'i'), '[_-]+', ' ', 'g'))\n  ) AS seed_query,\n  COALESCE((\n    SELECT json_agg(t.topic)\n    FROM (\n      SELECT DISTINCT TRIM(title) AS topic FROM site_brain_items WHERE site_id = s.site_id AND title IS NOT NULL AND TRIM(title) <> ''\n      UNION\n      SELECT DISTINCT TRIM(target_keyword) AS topic FROM content_calendar WHERE site_id = s.site_id AND target_keyword IS NOT NULL AND TRIM(target_keyword) <> ''\n      LIMIT 40\n    ) t\n  ), '[]'::json) AS existing_topics\nFROM sites s\nWHERE s.is_active = true\n  AND (\n    COALESCE(NULLIF(TRIM($1), ''), '') = ''\n    OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER(TRIM($1)) || '%'\n  );",
+        "query": "SELECT\n  s.site_id,\n  s.domain,\n  s.telegram_approval_chat_id,\n  s.en_enabled,\n  s.ar_enabled,\n  s.ar_dialect,\n  COALESCE(\n    NULLIF(TRIM(s.niche), ''),\n    (\n      SELECT NULLIF(TRIM(title), '')\n      FROM site_brain_items\n      WHERE site_id = s.site_id\n        AND title IS NOT NULL\n        AND TRIM(title) !~* '^(hello world!?|sample page|privacy policy|home|blog|uncategorized)$'\n      ORDER BY last_synced_at DESC\n      LIMIT 1\n    ),\n    TRIM(REGEXP_REPLACE(REGEXP_REPLACE(s.domain, '^https?://(www\\.)?', '', 'i'), '[_-]+', ' ', 'g'))\n  ) AS seed_query,\n  COALESCE((\n    SELECT json_agg(t.topic)\n    FROM (\n      SELECT DISTINCT TRIM(title) AS topic FROM site_brain_items WHERE site_id = s.site_id AND title IS NOT NULL AND TRIM(title) <> ''\n      UNION\n      SELECT DISTINCT TRIM(target_keyword) AS topic FROM content_calendar WHERE site_id = s.site_id AND target_keyword IS NOT NULL AND TRIM(target_keyword) <> ''\n      LIMIT 40\n    ) t\n  ), '[]'::json) AS existing_topics\nFROM sites s\nWHERE s.is_active = true\n  AND (\n    COALESCE(NULLIF(TRIM($1), ''), '') = ''\n    OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER(TRIM($1)) || '%'\n  );",
         "options": {
           "queryReplacement": "={{ [$json.body?.domain || $json.domain || ''] }}"
         }
@@ -117,12 +117,12 @@
         300
       ],
       "parameters": {
-        "jsCode": "const inputs = $input.all();\nconst sites = $('Load Active Sites & Seeds').all();\nconst blockedHosts = [\n  'facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'linkedin.com',\n  'youtube.com', 'tiktok.com', 'wikipedia.org', 'wikiversity.org', 'wikibooks.org',\n  'github.com', 'stackoverflow.com', 'reddit.com', 'pinterest.com', 'quora.com',\n  'imdb.com', 'rottentomatoes.com', 'netflix.com', 'play.google.com', 'myanimelist.net'\n];\n\nconst out = [];\ninputs.forEach((item, siteIdx) => {\n  const results = item.json.results || [];\n  const site = sites[siteIdx]?.json;\n  if (!site) return;\n  const cleanOwn = String(site.domain || '').replace(/^https?:\\/\\/(www\\.)?/i, '').split('/')[0].toLowerCase();\n\n  const valid = results.filter(r => {\n    const url = String(r.url || '').trim();\n    const m = url.match(/^https?:\\/\\/(?:www\\.)?([^\\/?#:]+)/i);\n    if (!m) return false;\n    const host = m[1].toLowerCase();\n    if (cleanOwn && host.includes(cleanOwn)) return false;\n    if (blockedHosts.some(b => host === b || host.endsWith('.' + b))) return false;\n    return true;\n  });\n\n  valid.slice(0, 3).forEach((p, idx) => {\n    out.push({\n      json: {\n        site_id: site.site_id,\n        domain: site.domain,\n        en_enabled: site.en_enabled,\n        ar_enabled: site.ar_enabled,\n        seed_query: site.seed_query,\n        existing_topics: Array.isArray(site.existing_topics) ? site.existing_topics : [],\n        rank: idx + 1,\n        top_competitor_url: p.url,\n        competitor_title: p.title || '',\n        competitor_snippet: p.content || ''\n      }\n    });\n  });\n});\n\nreturn out;"
+        "jsCode": "const inputs = $input.all();\nconst sites = $('Load Active Sites & Seeds').all();\nconst discovered = $('Discover Autonomous Keywords').all();\nconst blockedHosts = [\n  'facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'linkedin.com',\n  'youtube.com', 'tiktok.com', 'wikipedia.org', 'wikiversity.org', 'wikibooks.org',\n  'github.com', 'stackoverflow.com', 'reddit.com', 'pinterest.com', 'quora.com',\n  'imdb.com', 'rottentomatoes.com', 'netflix.com', 'play.google.com', 'myanimelist.net'\n];\n\nconst out = [];\ninputs.forEach((item, siteIdx) => {\n  const results = item.json.results || [];\n  const site = sites[siteIdx]?.json;\n  const disc = discovered[siteIdx]?.json || {};\n  if (!site) return;\n  const cleanOwn = String(site.domain || '').replace(/^https?:\\/\\/(www\\.)?/i, '').split('/')[0].toLowerCase();\n  const effectiveSeed = (disc.primary_keyword && String(disc.primary_keyword).trim()) || site.seed_query;\n\n  const valid = results.filter(r => {\n    const url = String(r.url || '').trim();\n    const m = url.match(/^https?:\\/\\/(?:www\\.)?([^\\/?#:]+)/i);\n    if (!m) return false;\n    const host = m[1].toLowerCase();\n    if (cleanOwn && host.includes(cleanOwn)) return false;\n    if (blockedHosts.some(b => host === b || host.endsWith('.' + b))) return false;\n    return true;\n  });\n\n  valid.slice(0, 3).forEach((p, idx) => {\n    out.push({\n      json: {\n        site_id: site.site_id,\n        domain: site.domain,\n        telegram_approval_chat_id: site.telegram_approval_chat_id || null,\n        en_enabled: site.en_enabled,\n        ar_enabled: site.ar_enabled,\n        seed_query: effectiveSeed,\n        discovered_candidates: Number(disc.raw_candidates_count || 0),\n        discovered_keywords: Array.isArray(disc.selected_keywords) ? disc.selected_keywords : [],\n        existing_topics: Array.isArray(site.existing_topics) ? site.existing_topics : [],\n        rank: idx + 1,\n        top_competitor_url: p.url,\n        competitor_title: p.title || '',\n        competitor_snippet: p.content || ''\n      }\n    });\n  });\n});\n\nreturn out;"
       }
     },
     {
       "parameters": {
-        "jsCode": "const extracted = $input.all();\nconst metaItems = $('Pick Top Competitor URL').all();\nif (!extracted.length || !metaItems.length) return [];\n\nconst bySite = new Map();\nextracted.forEach((item, i) => {\n  const m = metaItems[i]?.json;\n  if (!m || item.json.error || !item.json.text) return;\n  const text = String(item.json.text || '');\n  const wc = item.json.word_count || text.split(/\\s+/).filter(Boolean).length;\n  if (wc < 120) return;\n\n  if (!bySite.has(m.site_id)) {\n    bySite.set(m.site_id, { meta: m, competitors: [] });\n  }\n  bySite.get(m.site_id).competitors.push({\n    url: item.json.url || m.top_competitor_url,\n    title: item.json.title || m.competitor_title || '',\n    word_count: wc,\n    excerpt: text.slice(0, 900)\n  });\n});\n\nconst out = [];\nfor (const { meta, competitors } of bySite.values()) {\n  if (!competitors.length) continue;\n  const lang = meta.en_enabled ? 'en' : 'ar';\n  const baseTopic = String(meta.seed_query || '').trim();\n  const targetKeyword = lang === 'ar'\n    ? (baseTopic.includes('\\u062f\\u0644\\u064a\\u0644') ? baseTopic : `\\u062f\\u0644\\u064a\\u0644 ${baseTopic} \\u0627\\u0644\\u0634\\u0627\\u0645\\u0644`)\n    : (baseTopic.toLowerCase().includes('guide') ? baseTopic : `${baseTopic} complete guide`);\n  const slug = targetKeyword\n    .toLowerCase()\n    .replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-')\n    .replace(/^-+|-+$/g, '')\n    .slice(0, 80);\n\n  const existingTopics = Array.isArray(meta.existing_topics) ? meta.existing_topics.slice(0, 40) : [];\n  const brief = {\n    source: 'wf07_autonomous_research',\n    seed_query: baseTopic,\n    competitor_count: competitors.length,\n    avg_competitor_words: Math.round(competitors.reduce((s, c) => s + c.word_count, 0) / competitors.length),\n    competitors\n  };\n\n  out.push({\n    json: {\n      site_id: meta.site_id,\n      language: lang,\n      asset_type: 'blog_post',\n      target_keyword: targetKeyword,\n      target_slug: slug || 'guide',\n      existing_topics_json: JSON.stringify(existingTopics),\n      brief_json: JSON.stringify(brief)\n    }\n  });\n}\n\nreturn out;"
+        "jsCode": "const extracted = $input.all();\nconst metaItems = $('Pick Top Competitor URL').all();\nif (!extracted.length || !metaItems.length) return [];\n\nconst bySite = new Map();\nextracted.forEach((item, i) => {\n  const m = metaItems[i]?.json;\n  if (!m || item.json.error || !item.json.text) return;\n  const text = String(item.json.text || '');\n  const wc = item.json.word_count || text.split(/\\s+/).filter(Boolean).length;\n  if (wc < 120) return;\n\n  if (!bySite.has(m.site_id)) {\n    bySite.set(m.site_id, { meta: m, competitors: [] });\n  }\n  bySite.get(m.site_id).competitors.push({\n    url: item.json.url || m.top_competitor_url,\n    title: item.json.title || m.competitor_title || '',\n    word_count: wc,\n    excerpt: text.slice(0, 900)\n  });\n});\n\nconst out = [];\nfor (const { meta, competitors } of bySite.values()) {\n  if (!competitors.length) continue;\n  const lang = meta.en_enabled ? 'en' : 'ar';\n  const baseTopic = String(meta.seed_query || '').trim();\n  const hasDiscovered = Array.isArray(meta.discovered_keywords) && meta.discovered_keywords.length > 0;\n  const targetKeyword = hasDiscovered ? baseTopic : (\n    lang === 'ar'\n      ? (baseTopic.includes('\\u062f\\u0644\\u064a\\u0644') ? baseTopic : `\\u062f\\u0644\\u064a\\u0644 ${baseTopic} \\u0627\\u0644\\u0634\\u0627\\u0645\\u0644`)\n      : (baseTopic.toLowerCase().includes('guide') ? baseTopic : `${baseTopic} complete guide`)\n  );\n  const slug = targetKeyword\n    .toLowerCase()\n    .replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-')\n    .replace(/^-+|-+$/g, '')\n    .slice(0, 80);\n\n  const existingTopics = Array.isArray(meta.existing_topics) ? meta.existing_topics.slice(0, 40) : [];\n  const brief = {\n    source: 'wf07_autonomous_research',\n    seed_query: baseTopic,\n    discovered_candidates: Number(meta.discovered_candidates || 0),\n    discovered_keywords: meta.discovered_keywords || [],\n    competitor_count: competitors.length,\n    avg_competitor_words: Math.round(competitors.reduce((s, c) => s + c.word_count, 0) / competitors.length),\n    competitors\n  };\n\n  out.push({\n    json: {\n      site_id: meta.site_id,\n      domain: meta.domain,\n      telegram_approval_chat_id: meta.telegram_approval_chat_id || null,\n      language: lang,\n      asset_type: 'blog_post',\n      target_keyword: targetKeyword,\n      target_slug: slug || 'guide',\n      existing_topics_json: JSON.stringify(existingTopics),\n      brief_json: JSON.stringify(brief)\n    }\n  });\n}\n\nreturn out;"
       },
       "id": "b7a1f101-0001-4000-8000-000000000001",
       "name": "Build Calendar Brief",
@@ -180,9 +180,9 @@
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ task: 'tier2_fast', site_id: $json.site_id, workflow: 'wf07_research_calendar', temperature: 0.25, max_tokens: 750, json_mode: true, messages: [{ role: 'system', content: 'You are an SEO & AEO Content Strategist. Return ONLY strict JSON: { \"target_keyword\": \"...\", \"search_intent\": \"informational|commercial|transactional\", \"angle\": \"...\", \"aeo_questions\": [\"...\"], \"competitor_gaps\": [\"...\"], \"required_entities\": [\"...\"] }. Pick a non-cannibalizing high-intent keyword in the requested language that does NOT duplicate any topic in existing_topics.' }, { role: 'user', content: 'Language: ' + $json.language + '\\nSeed keyword: ' + $json.target_keyword + '\\nExisting covered topics (DO NOT cannibalize): ' + String($json.existing_topics_json || '[]').slice(0, 1200) + '\\nCompetitor research: ' + String($json.brief_json || '').slice(0, 2200) }] }) }}",
+        "jsonBody": "={{ JSON.stringify({ task: 'tier2_fast', site_id: $json.site_id, workflow: 'wf07_research_calendar', temperature: 0.25, max_tokens: 1400, json_mode: true, messages: [{ role: 'system', content: 'You are an SEO & AEO Content Strategist. Return ONLY strict JSON: { \"target_keyword\": \"...\", \"search_intent\": \"informational|commercial|transactional\", \"angle\": \"...\", \"aeo_questions\": [\"...\"], \"competitor_gaps\": [\"...\"], \"required_entities\": [\"...\"] }. Pick a non-cannibalizing high-intent keyword in the requested language that does NOT duplicate any topic in existing_topics.' }, { role: 'user', content: 'Current year: ' + new Date().getUTCFullYear() + ' (NEVER reference outdated years like 2024 or 2025 as current)\\nLanguage: ' + $json.language + '\\nSeed keyword: ' + $json.target_keyword + '\\nExisting covered topics (DO NOT cannibalize): ' + String($json.existing_topics_json || '[]').slice(0, 1200) + '\\nCompetitor research: ' + String($json.brief_json || '').slice(0, 2200) }] }) }}",
         "options": {
-          "timeout": 30000
+          "timeout": 60000
         }
       },
       "id": "w07_llm_enrich",
@@ -203,7 +203,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const baseItems = $('Build Calendar Brief').all();\nconst llmItems = $input.all();\nreturn baseItems.map((b, i) => {\n  const row = { ...b.json };\n  try {\n    const raw = llmItems[i]?.json?.content;\n    if (raw) {\n      const cleaned = String(raw).replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim();\n      const parsed = JSON.parse(cleaned);\n      if (parsed.target_keyword && String(parsed.target_keyword).trim().length >= 5) {\n        row.target_keyword = String(parsed.target_keyword).trim().slice(0, 120);\n        row.target_slug = row.target_keyword.toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || row.target_slug;\n      }\n      const brief = JSON.parse(row.brief_json || '{}');\n      if (parsed.search_intent) brief.search_intent = String(parsed.search_intent).slice(0, 40);\n      if (parsed.angle) brief.editorial_angle = String(parsed.angle).slice(0, 350);\n      if (Array.isArray(parsed.aeo_questions)) brief.aeo_questions = parsed.aeo_questions.slice(0, 6).map(x => String(x).slice(0, 180));\n      if (Array.isArray(parsed.competitor_gaps)) brief.competitor_gaps = parsed.competitor_gaps.slice(0, 6).map(x => String(x).slice(0, 180));\n      if (Array.isArray(parsed.required_entities)) brief.required_entities = parsed.required_entities.slice(0, 10).map(x => String(x).slice(0, 80));\n      brief.llm_model = llmItems[i]?.json?.model_used || 'tier2_fast';\n      row.brief_json = JSON.stringify(brief);\n    }\n  } catch {}\n  return { json: row };\n});"
+        "jsCode": "const baseItems = $('Build Calendar Brief').all();\nconst llmItems = $input.all();\nreturn baseItems.map((b, i) => {\n  const row = { ...b.json };\n  const llm = llmItems[i]?.json || {};\n  const brief = (() => { try { return JSON.parse(row.brief_json || '{}'); } catch { return {}; } })();\n  try {\n    if (llm.error) {\n      throw new Error(typeof llm.error === 'string' ? llm.error : JSON.stringify(llm.error));\n    }\n    const raw = llm.content || llm.choices?.[0]?.message?.content;\n    if (!raw) throw new Error('Empty LLM response');\n    const cleaned = String(raw).replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim();\n    let parsed = JSON.parse(cleaned);\n    if (parsed && typeof parsed === 'object' && !parsed.target_keyword && !parsed.angle) {\n      const vals = Object.values(parsed).filter(v => v && typeof v === 'object' && !Array.isArray(v));\n      if (vals.length === 1) parsed = vals[0];\n    }\n    const kw = parsed.target_keyword || parsed.keyword || '';\n    const angle = parsed.angle || parsed.editorial_angle || '';\n    if (!kw && !angle) {\n      throw new Error('Missing expected keys; got: ' + Object.keys(parsed || {}).join(','));\n    }\n    if (String(kw).trim().length >= 5) {\n      row.target_keyword = String(kw).trim().slice(0, 120);\n      row.target_slug = row.target_keyword.toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || row.target_slug;\n    }\n    if (parsed.search_intent) brief.search_intent = String(parsed.search_intent).slice(0, 40);\n    if (angle) brief.editorial_angle = String(angle).slice(0, 350);\n    if (Array.isArray(parsed.aeo_questions)) brief.aeo_questions = parsed.aeo_questions.slice(0, 6).map(x => String(x).slice(0, 180));\n    if (Array.isArray(parsed.competitor_gaps)) brief.competitor_gaps = parsed.competitor_gaps.slice(0, 6).map(x => String(x).slice(0, 180));\n    if (Array.isArray(parsed.required_entities)) brief.required_entities = parsed.required_entities.slice(0, 10).map(x => String(x).slice(0, 80));\n    brief.llm_model = llm.model_used || 'tier2_fast';\n    delete brief.enrich_error;\n  } catch (err) {\n    brief.enrich_error = String(err.message || err).slice(0, 240);\n  }\n  row.brief_json = JSON.stringify(brief);\n  return { json: row };\n});"
       },
       "id": "w07_merge_enrich",
       "name": "Merge Enriched Brief",
@@ -213,6 +213,73 @@
         1820,
         300
       ]
+    },
+    {
+      "id": "e8d4f845-5e97-49ce-b28e-91923e9a45d4",
+      "name": "Format Research Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const queued = $input.all();\nconst enriched = $('Merge Enriched Brief').all();\nlet whChatId = null;\ntry {\n  whChatId = $('Webhook Research Trigger').first()?.json?.body?.chat_id || null;\n} catch {}\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '\\x26amp;').replace(/</g, '\\x26lt;').replace(/>/g, '\\x26gt;');\nconst out = [];\n\nqueued.forEach((item, i) => {\n  const q = item.json || {};\n  const meta = enriched[i]?.json || enriched.find(e => e.json?.site_id === q.site_id && e.json?.target_keyword === q.target_keyword)?.json || {};\n  const chatId = whChatId || meta.telegram_approval_chat_id;\n  if (!chatId) return;\n\n  let brief = {};\n  try { brief = JSON.parse(meta.brief_json || '{}'); } catch {}\n\n  const qs = Array.isArray(brief.aeo_questions) && brief.aeo_questions.length\n    ? brief.aeo_questions.slice(0, 4).map(x => '- ' + esc(x)).join('\\n')\n    : '- None';\n  const gaps = Array.isArray(brief.competitor_gaps) && brief.competitor_gaps.length\n    ? brief.competitor_gaps.slice(0, 4).map(x => '- ' + esc(x)).join('\\n')\n    : '- None';\n  const ents = Array.isArray(brief.required_entities) && brief.required_entities.length\n    ? brief.required_entities.slice(0, 8).map(x => esc(x)).join(', ')\n    : 'None';\n\n  const text = [\n    `<b>\\ud83d\\udd0d Research Brief Queued \\u2014 ${esc(meta.domain || q.site_id)}</b>`,\n    `<b>Keyword:</b> <code>${esc(q.target_keyword || meta.target_keyword)}</code> (${esc(String(q.language || meta.language || 'en').toUpperCase())})`,\n    `<b>Intent:</b> ${esc(brief.search_intent || 'N/A')} | <b>Status:</b> ${esc(q.status || 'queued')}`,\n    `<b>Demand Mined:</b> ${esc(brief.discovered_candidates || 0)} real queries | <b>Competitors:</b> ${esc(brief.competitor_count || 0)} scraped (avg ${esc(brief.avg_competitor_words || 0)} words)`,\n    `<b>Angle:</b> ${esc(brief.editorial_angle || 'N/A')}`,\n    '',\n    `<b>AEO Questions:</b>\\n${qs}`,\n    '',\n    `<b>Competitor Gaps:</b>\\n${gaps}`,\n    '',\n    `<b>Entities:</b> ${ents}`,\n    ...(brief.enrich_error ? [`<b>⚠️ Enrich Error:</b> <code>${esc(brief.enrich_error)}</code>`] : []),\n    `<b>Calendar ID:</b> <code>${esc(q.calendar_id || 'N/A')}</code>`\n  ].join('\\n').slice(0, 3850);\n\n  out.push({ json: { chat_id: chatId, text } });\n});\n\nreturn out;"
+      }
+    },
+    {
+      "id": "74313ecc-722f-417d-a265-70ac01124283",
+      "name": "Send Research Summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2520,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "d14a0c7b-bfbc-4526-96bd-2382d63141c8",
+      "name": "Discover Autonomous Keywords",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/research/keywords",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domain: $json.domain, niche: $json.seed_query || '', language: $json.en_enabled ? 'en' : 'ar', ar_dialect: $json.ar_dialect || 'msa', site_id: $json.site_id, existing_topics: Array.isArray($json.existing_topics) ? $json.existing_topics : [], max_keywords: 3 }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      }
     }
   ],
   "connections": {
@@ -231,7 +298,7 @@
       "main": [
         [
           {
-            "node": "Query Self-Hosted SearXNG",
+            "node": "Discover Autonomous Keywords",
             "type": "main",
             "index": 0
           }
@@ -309,6 +376,39 @@
         [
           {
             "node": "Queue Brief in Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Brief in Calendar": {
+      "main": [
+        [
+          {
+            "node": "Format Research Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Research Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Research Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discover Autonomous Keywords": {
+      "main": [
+        [
+          {
+            "node": "Query Self-Hosted SearXNG",
             "type": "main",
             "index": 0
           }

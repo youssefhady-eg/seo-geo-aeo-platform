@@ -23,6 +23,7 @@ from worker.schema_gate import validate_and_deduplicate_json_ld
 from worker.search_connectors import sync_bing_metrics, sync_gsc_metrics
 from worker.subdomains import discover_subdomains
 from worker.audit import run_aeo_audit
+from worker.keyword_research import discover_keywords
 from typing import Any
 
 log = logging.getLogger("worker")
@@ -473,3 +474,26 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
         if proc.returncode != 0 or not out_file.exists():
             raise HTTPException(502, f"OpenAEO site_check failed: {(proc.stderr or proc.stdout).strip()[:300]}")
         return _json.loads(out_file.read_text(encoding="utf-8"))
+
+
+class KeywordResearchRequest(BaseModel):
+    domain: str
+    niche: str = ""
+    language: str = "en"
+    ar_dialect: str = "msa"
+    site_id: str | None = None
+    existing_topics: list[str] = Field(default_factory=list)
+    max_keywords: int = 3
+
+
+@app.post("/research/keywords", dependencies=[Depends(require_token)])
+def research_keywords_route(req: KeywordResearchRequest) -> dict:
+    return discover_keywords(
+        domain=req.domain,
+        niche=req.niche,
+        language=req.language,
+        ar_dialect=req.ar_dialect,
+        site_id=req.site_id,
+        existing_topics=req.existing_topics,
+        max_keywords=req.max_keywords,
+    )
