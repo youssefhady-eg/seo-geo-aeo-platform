@@ -497,6 +497,7 @@ class KeywordResearchRequest(BaseModel):
     ar_dialect: str = "msa"
     site_id: str | None = None
     existing_topics: list[str] = Field(default_factory=list)
+    topic_hint: str = ""
     max_keywords: int = 3
 
 
@@ -509,5 +510,6 @@ def research_keywords_route(req: KeywordResearchRequest) -> dict:
         ar_dialect=req.ar_dialect,
         site_id=req.site_id,
         existing_topics=req.existing_topics,
+        topic_hint=req.topic_hint,
         max_keywords=req.max_keywords,
     )

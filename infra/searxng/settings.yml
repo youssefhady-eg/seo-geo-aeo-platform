@@ -6,3 +6,16 @@ search:
     - json
 server:
   limiter: false
+engines:
+  - name: yahoo
+    engine: yahoo
+    shortcut: yh
+    disabled: false
+  - name: bing
+    engine: bing
+    shortcut: bi
+    disabled: false
+  - name: brave
+    engine: brave
+    shortcut: br
+    disabled: false
