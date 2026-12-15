@@ -55,6 +55,7 @@
       N8N_HOST: ${N8N_HOST}
       N8N_PROTOCOL: ${N8N_PROTOCOL}
       WEBHOOK_URL: ${WEBHOOK_URL}
+      N8N_PROXY_HOPS: "1"
       GENERIC_TIMEZONE: ${GENERIC_TIMEZONE}
       EXECUTIONS_DATA_PRUNE: ${EXECUTIONS_DATA_PRUNE}
       EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_DATA_MAX_AGE}
@@ -64,6 +65,12 @@
       - ../skills:/opt/seo-platform/skills:ro
       - ../adapters:/opt/seo-platform/adapters:ro
       - ../scripts:/opt/seo-platform/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:5678/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     deploy:
       resources:
         limits:
@@ -95,6 +102,12 @@
       WORKER_TOKEN: ${WORKER_TOKEN:?set WORKER_TOKEN}
       CRAWL4AI_URL: ${CRAWL4AI_URL:-http://crawl4ai:11235}
       CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     deploy:
       resources:
         limits:
@@ -113,6 +126,12 @@
       # there must not be able to call the worker's /publish or /rollback.
       EXTRACTOR_TOKEN: ${EXTRACTOR_TOKEN:?set EXTRACTOR_TOKEN}
     command: ["uvicorn", "adapters.shared.extractor_client:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     deploy:
       resources:
         limits:
@@ -129,6 +148,12 @@
     volumes:
       - searxng_data:/etc/searxng
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     deploy:
       resources:
         limits:
