@@ -273,3 +273,40 @@ def mark_rolled_back(calendar_id: str | None) -> None:
             "WHERE calendar_id = %s AND status = 'published'",
             (calendar_id,),
         )
+
+
+def load_site_by_domain(domain: str) -> dict[str, Any] | None:
+    clean = domain.strip().lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/", 1)[0]
+    with transaction() as cur:
+        cur.execute(
+            "SELECT site_id, domain, platform_adapter, en_enabled, ar_enabled "
+            "FROM sites WHERE is_active = TRUE "
+            "AND REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', '') LIKE %s "
+            "ORDER BY (CASE WHEN LOWER(domain) = %s THEN 0 ELSE 1 END) LIMIT 1",
+            (f"%{clean}%", clean),
+        )
+        row = cur.fetchone()
+    return dict(row) if row else None
+
+
+def save_cro_ux_audit(site_id: str, audit: dict[str, Any]) -> str:
+    with transaction() as cur:
+        cur.execute(
+            "INSERT INTO cro_ux_audits "
+            "(site_id, url, overall_score, cta_score, ux_score, mobile_score, trust_score, "
+            "dom_metrics, vision_findings, action_plan_md) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s) RETURNING id",
+            (
+                site_id,
+                audit["url"],
+                audit.get("overall_score"),
+                audit.get("cta_score"),
+                audit.get("ux_score"),
+                audit.get("mobile_score"),
+                audit.get("trust_score"),
+                json.dumps(audit.get("dom_metrics") or {}),
+                json.dumps(audit.get("vision_findings") or {}),
+                audit.get("action_plan_md") or "",
+            ),
+        )
+        return str(cur.fetchone()["id"])

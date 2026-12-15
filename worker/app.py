@@ -14,6 +14,7 @@ from adapters.base import NotSupported, PlatformError, UncertainOutcome
 from adapters.registry import ADAPTERS, get_adapter
 from worker import store
 from worker.bot_check import check_bot_access
+from worker.cro_audit import audit_cro_ux
 from worker.indexnow import ping_indexnow
 from worker.llms_txt import build_llms_txt_item
 from worker.sanitize import sanitize_html
@@ -317,6 +318,35 @@ class BotCheckRequest(BaseModel):
 @app.post("/audit/bot-access", dependencies=[Depends(require_token)])
 def audit_bot_access(req: BotCheckRequest) -> dict:
     return check_bot_access(req.domain, include_training_bots=req.include_training_bots)
+
+
+class CroUxAuditRequest(BaseModel):
+    domain: str
+    url: str | None = None
+
+
+@app.post("/audit/cro-ux", dependencies=[Depends(require_token)])
+def audit_cro_ux_route(req: CroUxAuditRequest) -> dict:
+    site = store.load_site_by_domain(req.domain)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    clean_dom = site["domain"].strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
+    raw_url = (req.url or "").strip()
+    if not raw_url:
+        target_url = f"https://{clean_dom}/"
+    elif raw_url.startswith(("http://", "https://")):
+        target_url = raw_url
+    else:
+        target_url = f"https://{clean_dom}/{raw_url.lstrip('/')}"
+    lang = "ar" if (site.get("ar_enabled") and not site.get("en_enabled")) else "en"
+    report = audit_cro_ux(target_url, adapter=site.get("platform_adapter") or "custom", language=lang)
+    audit_id = store.save_cro_ux_audit(str(site["site_id"]), report)
+    return {
+        "audit_id": audit_id,
+        "site_id": str(site["site_id"]),
+        "domain": site["domain"],
+        **report,
+    }
 
 
 class DiscoverSubdomainsRequest(BaseModel):

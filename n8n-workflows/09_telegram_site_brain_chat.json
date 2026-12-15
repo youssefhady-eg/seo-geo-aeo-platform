@@ -80,7 +80,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const trigger = $('Telegram Chat & Callback Trigger').first().json;\nconst msg = trigger.message || trigger.edited_message || trigger;\nconst cb = trigger.callback_query;\n\nconst chatId = cb?.message?.chat?.id || msg?.chat?.id || trigger.chat?.id || '';\nconst telegramUserId = cb?.from?.id || msg?.from?.id || trigger.from?.id || $json.telegram_user_id || '';\nconst text = String(msg?.text || msg?.caption || trigger.text || '').trim();\nconst cbData = String(cb?.data || '').trim();\nconst onbState = $json.onboarding_state || null;\n\nlet action = 'chat';\nlet target_id = '';\nlet version = '';\nlet audit_domain = '';\nlet cmd = '';\nlet cmd_args = '';\n\nconst auditMatch =\n  text.match(/^\\/audit(?:@[A-Za-z0-9_]+)?\\s+(?:https?:\\/\\/)?([^\\s\\/?#]+).*$/i) ||\n  text.match(/^https?:\\/\\/([a-z0-9.-]+\\.[a-z]{2,})(?:[\\/?#].*)?$/i);\n\nconst slashMatch = text.match(/^\\/([a-z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\\s+(.*))?$/i);\n\nif (cbData) {\n  const parts = cbData.split(':');\n  const rawAct = parts[0] || 'chat';\n  if (rawAct === 'confirm_approve') {\n    action = 'approve'; target_id = parts[1] || ''; version = parts[2] || '1';\n  } else if (rawAct === 'confirm_reject') {\n    action = 'reject'; target_id = parts[1] || ''; version = parts[2] || '1';\n  } else if (rawAct === 'confirm_undo') {\n    action = 'undo'; target_id = parts[1] || '';\n  } else if (rawAct === 'confirm_addsite') {\n    action = 'onboard'; cmd = 'addsite';\n  } else if (rawAct === 'confirm_editsite') {\n    action = 'onboard'; cmd = 'editsite'; cmd_args = parts[1] || '';\n  } else if (rawAct === 'confirm_cancel') {\n    action = 'onboard'; cmd = 'cancel';\n  } else if (rawAct === 'add_sub') {\n    action = 'onboard'; cmd = 'add_sub'; target_id = parts[1] || ''; version = parts[2] || 'custom'; audit_domain = parts[3] || '';\n  } else if (rawAct === 'sub_toggle' || rawAct === 'sub_continue' || rawAct === 'sub_skip') {\n    action = 'onboard'; cmd = rawAct; cmd_args = parts[1] || '';\n  } else {\n    action = rawAct;\n    target_id = parts[1] || '';\n    version = parts[2] || '';\n  }\n} else if (slashMatch) {\n  cmd = slashMatch[1].toLowerCase();\n  cmd_args = String(slashMatch[2] || '').trim();\n  if (cmd === 'audit' && cmd_args) {\n    action = 'audit';\n    audit_domain = cmd_args.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n  } else if (cmd === 'discover' && cmd_args) {\n    action = 'discover';\n    audit_domain = cmd_args.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n  } else if (cmd === 'undo' && cmd_args) {\n    action = 'undo';\n    target_id = cmd_args;\n  } else if ((cmd === 'approve' || cmd === 'reject') && cmd_args) {\n    const argParts = cmd_args.split(/\\s+/);\n    action = cmd;\n    target_id = argParts[0];\n    version = argParts[1] || '1';\n  } else if (cmd === 'addsite' || cmd === 'editsite' || cmd === 'cancel') {\n    action = 'onboard';\n  } else {\n    action = 'cmd';\n  }\n} else if (onbState && onbState.step) {\n  action = 'onboard';\n  cmd = 'reply';\n  cmd_args = text;\n} else if (auditMatch) {\n  action = 'audit';\n  audit_domain = auditMatch[1].toLowerCase().replace(/^www\\./, '');\n}\n\nreturn [{\n  json: {\n    ...$json,\n    chat_id: chatId,\n    telegram_user_id: telegramUserId,\n    raw_text: text,\n    action,\n    target_id,\n    version,\n    audit_domain,\n    cmd,\n    cmd_args\n  }\n}];"
+        "jsCode": "const trigger = $('Telegram Chat & Callback Trigger').first().json;\nconst msg = trigger.message || trigger.edited_message || trigger;\nconst cb = trigger.callback_query;\n\nconst chatId = cb?.message?.chat?.id || msg?.chat?.id || trigger.chat?.id || '';\nconst telegramUserId = cb?.from?.id || msg?.from?.id || trigger.from?.id || $json.telegram_user_id || '';\nconst text = String(msg?.text || msg?.caption || trigger.text || '').trim();\nconst cbData = String(cb?.data || '').trim();\nconst onbState = $json.onboarding_state || null;\n\nlet action = 'chat';\nlet target_id = '';\nlet version = '';\nlet audit_domain = '';\nlet cmd = '';\nlet cmd_args = '';\n\nconst auditMatch =\n  text.match(/^\\/audit(?:@[A-Za-z0-9_]+)?\\s+(?:https?:\\/\\/)?([^\\s\\/?#]+).*$/i) ||\n  text.match(/^https?:\\/\\/([a-z0-9.-]+\\.[a-z]{2,})(?:[\\/?#].*)?$/i);\n\nconst slashMatch = text.match(/^\\/([a-z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\\s+(.*))?$/i);\n\nif (cbData) {\n  const parts = cbData.split(':');\n  const rawAct = parts[0] || 'chat';\n  if (rawAct === 'confirm_approve') {\n    action = 'approve'; target_id = parts[1] || ''; version = parts[2] || '1';\n  } else if (rawAct === 'confirm_reject') {\n    action = 'reject'; target_id = parts[1] || ''; version = parts[2] || '1';\n  } else if (rawAct === 'confirm_undo') {\n    action = 'undo'; target_id = parts[1] || '';\n  } else if (rawAct === 'confirm_addsite') {\n    action = 'onboard'; cmd = 'addsite';\n  } else if (rawAct === 'confirm_editsite') {\n    action = 'onboard'; cmd = 'editsite'; cmd_args = parts[1] || '';\n  } else if (rawAct === 'confirm_cancel') {\n    action = 'onboard'; cmd = 'cancel';\n  } else if (rawAct === 'cro_opt') {\n    action = 'cmd'; cmd = 'optimize';\n    const optDom = parts[1] || ''; const optPath = parts.slice(2).join(':') || '/';\n    cmd_args = `${optDom} ${optPath} Apply top CRO, CTA & UX improvements from latest /cro audit`;\n  } else if (rawAct === 'add_sub') {\n    action = 'onboard'; cmd = 'add_sub'; target_id = parts[1] || ''; version = parts[2] || 'custom'; audit_domain = parts[3] || '';\n  } else if (rawAct === 'sub_toggle' || rawAct === 'sub_continue' || rawAct === 'sub_skip') {\n    action = 'onboard'; cmd = rawAct; cmd_args = parts[1] || '';\n  } else {\n    action = rawAct;\n    target_id = parts[1] || '';\n    version = parts[2] || '';\n  }\n} else if (slashMatch) {\n  cmd = slashMatch[1].toLowerCase();\n  cmd_args = String(slashMatch[2] || '').trim();\n  if (cmd === 'audit' && cmd_args) {\n    action = 'audit';\n    audit_domain = cmd_args.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n  } else if (cmd === 'cro' && cmd_args) {\n    const croParts = cmd_args.split(/\\s+/);\n    action = 'cro';\n    audit_domain = croParts[0].replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n    cmd_args = croParts[1] || '';\n  } else if (cmd === 'discover' && cmd_args) {\n    action = 'discover';\n    audit_domain = cmd_args.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[\\s\\/?#]/)[0].toLowerCase();\n  } else if (cmd === 'undo' && cmd_args) {\n    action = 'undo';\n    target_id = cmd_args;\n  } else if ((cmd === 'approve' || cmd === 'reject') && cmd_args) {\n    const argParts = cmd_args.split(/\\s+/);\n    action = cmd;\n    target_id = argParts[0];\n    version = argParts[1] || '1';\n  } else if (cmd === 'addsite' || cmd === 'editsite' || cmd === 'cancel') {\n    action = 'onboard';\n  } else {\n    action = 'cmd';\n  }\n} else if (onbState && onbState.step) {\n  action = 'onboard';\n  cmd = 'reply';\n  cmd_args = text;\n} else if (auditMatch) {\n  action = 'audit';\n  audit_domain = auditMatch[1].toLowerCase().replace(/^www\\./, '');\n}\n\nreturn [{\n  json: {\n    ...$json,\n    chat_id: chatId,\n    telegram_user_id: telegramUserId,\n    raw_text: text,\n    action,\n    target_id,\n    version,\n    audit_domain,\n    cmd,\n    cmd_args\n  }\n}];"
       },
       "id": "w09_parse",
       "name": "Parse Action",
@@ -248,6 +248,28 @@
               },
               "renameOutput": true,
               "outputKey": "discover"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "cro",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "cro"
             }
           ]
         },
@@ -727,7 +749,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const d = $input.first().json;\nconst cmd = d.cmd || 'help';\nconst args = (d.cmd_args || '').trim();\nconst parts = args ? args.split(/\\s+/) : [];\nconst userId = d.user_id;\nconst chatId = d.chat_id;\n\nconst cleanDomain = (raw) => String(raw || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/[\\/?#].*$/, '');\nconst slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'post';\n\nlet sql = \"SELECT 'noop' AS mode;\";\nlet sql_params = [];\nlet webhookUrl = '';\nlet webhookBody = {};\nlet directReply = '';\n\nif (cmd === 'help') {\n  directReply = [\n    '<b>BoostRank Command Reference</b>',\n    '<code>/help</code> — Show all commands',\n    '<code>/sites</code> — List active sites &amp; adapters',\n    '<code>/addsite</code> — Guided setup to add a new site',\n    '<code>/editsite &lt;domain&gt;</code> — Guided update for an existing site',\n    '<code>/discover &lt;domain&gt;</code> — Discover &amp; fingerprint live subdomains',\n    '<code>/cancel</code> — Cancel active site setup',\n    '<code>/report &lt;domain&gt;</code> — Run on-demand Technical SEO + GEO/AEO Action Plan',\n    '<code>/audit &lt;domain&gt;</code> — Live OpenAEO readiness audit',\n    '<code>/queue [domain]</code> — View queued &amp; awaiting_approval items',\n    '<code>/pending [domain]</code> — View awaiting_approval cards with Approve/Reject buttons',\n    '<code>/approve &lt;calendar_id&gt; [ver]</code> — Approve &amp; publish a pending draft',\n    '<code>/reject &lt;calendar_id&gt;</code> — Reject a pending draft',\n    '<code>/draft &lt;domain&gt; &lt;keyword&gt;</code> — Queue a new AEO/GEO blog post',\n    '<code>/optimize &lt;domain&gt; &lt;url_or_slug&gt; [instructions]</code> — Optimize PDP/page/meta copy',\n    '<code>/sync [domain]</code> — Trigger immediate Site Brain sync + llms.txt',\n    '<code>/research [domain]</code> — Run competitor research &amp; queue brief',\n    '<code>/status</code> — System health, stuck jobs, &amp; monthly token usage',\n    '<code>/undo &lt;snapshot_id | domain [slug]&gt;</code> — Roll back a published post',\n    '',\n    '<i>Tip: You can also type naturally in English or Arabic!</i>'\n  ].join('\\n');\n} else if (cmd === 'sites') {\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, s.platform_adapter, s.en_enabled, s.ar_enabled, s.ar_dialect, s.monthly_post_quota\n    FROM sites s\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n    ORDER BY s.domain\n  ) t;`;\n  sql_params = [userId];\n} else if (cmd === 'pending' || cmd === 'approvals') {\n  const dom = parts[0] ? cleanDomain(parts[0]) : '';\n  sql = `SELECT json_agg(t) AS payload FROM (\n    SELECT c.calendar_id, s.domain, c.language, c.target_keyword, c.draft_version, c.updated_at\n    FROM content_calendar c\n    JOIN sites s ON s.site_id = c.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid\n      AND c.status = 'awaiting_approval'\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    ORDER BY c.updated_at DESC\n    LIMIT 15\n  ) t;`;\n  sql_params = [userId, dom];\n} else if (cmd === 'queue') {\n  const dom = parts[0] ? cleanDomain(parts[0]) : '';\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, cc.calendar_id, cc.status, cc.draft_version, cc.language, cc.target_keyword\n    FROM content_calendar cc\n    JOIN sites s ON s.site_id = cc.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid\n      AND cc.status IN ('queued', 'drafting', 'awaiting_approval', 'failed', 'draft_failed')\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    ORDER BY cc.updated_at DESC\n    LIMIT 12\n  ) t;`;\n  sql_params = [userId, dom];\n} else if (cmd === 'draft') {\n  const dom = cleanDomain(parts[0] || '');\n  const kw = parts.slice(1).join(' ').trim();\n  if (!dom || !kw) {\n    directReply = 'Usage: <code>/draft &lt;domain&gt; &lt;keyword&gt;</code>\\nExample: <code>/draft boostrank.net technical seo checklist</code>';\n  } else {\n    sql = `WITH target_site AS (\n      SELECT s.site_id, s.domain, CASE WHEN s.ar_enabled AND NOT s.en_enabled THEN 'ar' ELSE 'en' END AS lang\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1\n    ), ins AS (\n      INSERT INTO content_calendar (site_id, language, asset_type, target_keyword, target_slug, scheduled_date, status)\n      SELECT site_id, lang, 'blog_post', $3, $4, CURRENT_DATE, 'queued'\n      FROM target_site\n      ON CONFLICT (site_id, language, target_keyword) DO UPDATE\n        SET status = 'queued', target_slug = EXCLUDED.target_slug, updated_at = NOW()\n      RETURNING calendar_id, target_keyword, target_slug, status\n    )\n    SELECT json_agg(row_to_json(ins)) AS payload FROM ins;`;\n    sql_params = [userId, dom, kw, slugify(kw)];\n  }\n} else if (cmd === 'status') {\n  sql = `SELECT json_build_object(\n    'calendar', (\n      SELECT COALESCE(json_object_agg(status, cnt), '{}'::json)\n      FROM (\n        SELECT cc.status, COUNT(*) AS cnt\n        FROM content_calendar cc\n        JOIN user_site_access usa ON usa.site_id = cc.site_id\n        WHERE usa.user_id = $1::uuid\n        GROUP BY cc.status\n      ) c\n    ),\n    'stuck', (\n      SELECT COUNT(*)\n      FROM content_calendar cc\n      JOIN user_site_access usa ON usa.site_id = cc.site_id\n      WHERE usa.user_id = $1::uuid\n        AND cc.status IN ('drafting', 'publishing')\n        AND cc.updated_at < NOW() - INTERVAL '15 minutes'\n    ),\n    'tokens_month', (\n      SELECT COALESCE(SUM(s.tokens_used_current_month), 0)\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n    ),\n    'token_cap', (\n      SELECT COALESCE(SUM(s.monthly_token_cap), 0)\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n    )\n  ) AS payload;`;\n  sql_params = [userId];\n} else if (cmd === 'sync') {\n  const dom = cleanDomain(parts[0] || '');\n  sql = `SELECT json_build_object('domain', s.domain) AS payload\n    FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    LIMIT 1;`;\n  sql_params = [userId, dom];\n  webhookUrl = 'http://n8n:5678/webhook/sync-site-brain';\n  webhookBody = { domain: dom, requested_by: userId };\n} else if (cmd === 'research') {\n  const dom = cleanDomain(parts[0] || '');\n  sql = `SELECT json_build_object('domain', s.domain) AS payload\n    FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    LIMIT 1;`;\n  sql_params = [userId, dom];\n  webhookUrl = 'http://n8n:5678/webhook/research-calendar';\n  webhookBody = { domain: dom, requested_by: userId };\n} else if (cmd === 'report') {\n  const dom = cleanDomain(parts[0] || '');\n  if (!dom) {\n    directReply = 'Usage: <code>/report &lt;domain&gt;</code>\\nExample: <code>/report boostrank.net</code>';\n  } else {\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain) AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1;`;\n    sql_params = [userId, dom];\n    webhookUrl = 'http://n8n:5678/webhook/run-audit-report';\n    webhookBody = { domain: dom, chat_id: String(chatId) };\n  }\n} else if (cmd === 'optimize') {\n  const dom = cleanDomain(parts[0] || '');\n  const target = parts[1] || '';\n  const instructions = parts.slice(2).join(' ').trim();\n  if (!dom || !target) {\n    directReply = 'Usage: <code>/optimize &lt;domain&gt; &lt;url_or_slug&gt; [instructions]</code>\\nExample: <code>/optimize boostrank.net /pricing highlight ROI</code>';\n  } else {\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain) AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1;`;\n    sql_params = [userId, dom];\n    webhookUrl = 'http://n8n:5678/webhook/onpage-optimize';\n    webhookBody = { domain: dom, target, mode: 'context', instructions, chat_id: String(chatId) };\n  }\n} else if (cmd === 'approve') {\n  directReply = 'Usage: <code>/approve &lt;calendar_id&gt; [version]</code>\\nTip: run <code>/pending</code> for clickable buttons.';\n} else if (cmd === 'reject') {\n  directReply = 'Usage: <code>/reject &lt;calendar_id&gt;</code>\\nTip: run <code>/pending</code> for clickable buttons.';\n} else if (cmd === 'discover') {\n  directReply = 'Usage: <code>/discover &lt;domain&gt;</code>\\nExample: <code>/discover boostrank.net</code>';\n} else if (cmd === 'audit') {\n  directReply = 'Usage: <code>/audit &lt;domain&gt;</code>\\nExample: <code>/audit boostrank.net</code>';\n} else {\n  directReply = `Unknown command <code>/${cmd}</code>. Send <code>/help</code> to see available commands.`;\n}\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    cmd,\n    cmd_args: args,\n    sql,\n    sql_params,\n    webhookUrl,\n    webhookBody,\n    directReply\n  }\n}];"
+        "jsCode": "const d = $input.first().json;\nconst cmd = d.cmd || 'help';\nconst args = (d.cmd_args || '').trim();\nconst parts = args ? args.split(/\\s+/) : [];\nconst userId = d.user_id;\nconst chatId = d.chat_id;\n\nconst cleanDomain = (raw) => String(raw || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/[\\/?#].*$/, '');\nconst slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'post';\n\nlet sql = \"SELECT 'noop' AS mode;\";\nlet sql_params = [];\nlet webhookUrl = '';\nlet webhookBody = {};\nlet directReply = '';\n\nif (cmd === 'help') {\n  directReply = [\n    '<b>BoostRank Command Reference</b>',\n    '<code>/help</code> — Show all commands',\n    '<code>/sites</code> — List active sites &amp; adapters',\n    '<code>/addsite</code> — Guided setup to add a new site',\n    '<code>/editsite &lt;domain&gt;</code> — Guided update for an existing site',\n    '<code>/discover &lt;domain&gt;</code> — Discover &amp; fingerprint live subdomains',\n    '<code>/cancel</code> — Cancel active site setup',\n    '<code>/report &lt;domain&gt;</code> — Run on-demand Technical SEO + GEO/AEO Action Plan',\n    '<code>/audit &lt;domain&gt;</code> — Live OpenAEO readiness audit',\n    '<code>/cro &lt;domain&gt; [url_or_slug]</code> — UI/UX, Design, CTA &amp; CRO audit',\n    '<code>/queue [domain]</code> — View queued &amp; awaiting_approval items',\n    '<code>/pending [domain]</code> — View awaiting_approval cards with Approve/Reject buttons',\n    '<code>/approve &lt;calendar_id&gt; [ver]</code> — Approve &amp; publish a pending draft',\n    '<code>/reject &lt;calendar_id&gt;</code> — Reject a pending draft',\n    '<code>/draft &lt;domain&gt; &lt;keyword&gt;</code> — Queue a new AEO/GEO blog post',\n    '<code>/optimize &lt;domain&gt; &lt;url_or_slug&gt; [instructions]</code> — Optimize PDP/page/meta copy',\n    '<code>/sync [domain]</code> — Trigger immediate Site Brain sync + llms.txt',\n    '<code>/research [domain]</code> — Run competitor research &amp; queue brief',\n    '<code>/status</code> — System health, stuck jobs, &amp; monthly token usage',\n    '<code>/undo &lt;snapshot_id | domain [slug]&gt;</code> — Roll back a published post',\n    '',\n    '<i>Tip: You can also type naturally in English or Arabic!</i>'\n  ].join('\\n');\n} else if (cmd === 'sites') {\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, s.platform_adapter, s.en_enabled, s.ar_enabled, s.ar_dialect, s.monthly_post_quota\n    FROM sites s\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n    ORDER BY s.domain\n  ) t;`;\n  sql_params = [userId];\n} else if (cmd === 'pending' || cmd === 'approvals') {\n  const dom = parts[0] ? cleanDomain(parts[0]) : '';\n  sql = `SELECT json_agg(t) AS payload FROM (\n    SELECT c.calendar_id, s.domain, c.language, c.target_keyword, c.draft_version, c.updated_at\n    FROM content_calendar c\n    JOIN sites s ON s.site_id = c.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid\n      AND c.status = 'awaiting_approval'\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    ORDER BY c.updated_at DESC\n    LIMIT 15\n  ) t;`;\n  sql_params = [userId, dom];\n} else if (cmd === 'queue') {\n  const dom = parts[0] ? cleanDomain(parts[0]) : '';\n  sql = `SELECT json_agg(row_to_json(t)) AS payload FROM (\n    SELECT s.domain, cc.calendar_id, cc.status, cc.draft_version, cc.language, cc.target_keyword\n    FROM content_calendar cc\n    JOIN sites s ON s.site_id = cc.site_id\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid\n      AND cc.status IN ('queued', 'drafting', 'awaiting_approval', 'failed', 'draft_failed')\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    ORDER BY cc.updated_at DESC\n    LIMIT 12\n  ) t;`;\n  sql_params = [userId, dom];\n} else if (cmd === 'draft') {\n  const dom = cleanDomain(parts[0] || '');\n  const kw = parts.slice(1).join(' ').trim();\n  if (!dom || !kw) {\n    directReply = 'Usage: <code>/draft &lt;domain&gt; &lt;keyword&gt;</code>\\nExample: <code>/draft boostrank.net technical seo checklist</code>';\n  } else {\n    sql = `WITH target_site AS (\n      SELECT s.site_id, s.domain, CASE WHEN s.ar_enabled AND NOT s.en_enabled THEN 'ar' ELSE 'en' END AS lang\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1\n    ), ins AS (\n      INSERT INTO content_calendar (site_id, language, asset_type, target_keyword, target_slug, scheduled_date, status)\n      SELECT site_id, lang, 'blog_post', $3, $4, CURRENT_DATE, 'queued'\n      FROM target_site\n      ON CONFLICT (site_id, language, target_keyword) DO UPDATE\n        SET status = 'queued', target_slug = EXCLUDED.target_slug, updated_at = NOW()\n      RETURNING calendar_id, target_keyword, target_slug, status\n    )\n    SELECT json_agg(row_to_json(ins)) AS payload FROM ins;`;\n    sql_params = [userId, dom, kw, slugify(kw)];\n  }\n} else if (cmd === 'status') {\n  sql = `SELECT json_build_object(\n    'calendar', (\n      SELECT COALESCE(json_object_agg(status, cnt), '{}'::json)\n      FROM (\n        SELECT cc.status, COUNT(*) AS cnt\n        FROM content_calendar cc\n        JOIN user_site_access usa ON usa.site_id = cc.site_id\n        WHERE usa.user_id = $1::uuid\n        GROUP BY cc.status\n      ) c\n    ),\n    'stuck', (\n      SELECT COUNT(*)\n      FROM content_calendar cc\n      JOIN user_site_access usa ON usa.site_id = cc.site_id\n      WHERE usa.user_id = $1::uuid\n        AND cc.status IN ('drafting', 'publishing')\n        AND cc.updated_at < NOW() - INTERVAL '15 minutes'\n    ),\n    'tokens_month', (\n      SELECT COALESCE(SUM(s.tokens_used_current_month), 0)\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n    ),\n    'token_cap', (\n      SELECT COALESCE(SUM(s.monthly_token_cap), 0)\n      FROM sites s\n      JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n    )\n  ) AS payload;`;\n  sql_params = [userId];\n} else if (cmd === 'sync') {\n  const dom = cleanDomain(parts[0] || '');\n  sql = `SELECT json_build_object('domain', s.domain) AS payload\n    FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    LIMIT 1;`;\n  sql_params = [userId, dom];\n  webhookUrl = 'http://n8n:5678/webhook/sync-site-brain';\n  webhookBody = { domain: dom, requested_by: userId };\n} else if (cmd === 'research') {\n  const dom = cleanDomain(parts[0] || '');\n  sql = `SELECT json_build_object('domain', s.domain) AS payload\n    FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = $1::uuid AND s.is_active\n      AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\n    LIMIT 1;`;\n  sql_params = [userId, dom];\n  webhookUrl = 'http://n8n:5678/webhook/research-calendar';\n  webhookBody = { domain: dom, requested_by: userId };\n} else if (cmd === 'report') {\n  const dom = cleanDomain(parts[0] || '');\n  if (!dom) {\n    directReply = 'Usage: <code>/report &lt;domain&gt;</code>\\nExample: <code>/report boostrank.net</code>';\n  } else {\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain) AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1;`;\n    sql_params = [userId, dom];\n    webhookUrl = 'http://n8n:5678/webhook/run-audit-report';\n    webhookBody = { domain: dom, chat_id: String(chatId) };\n  }\n} else if (cmd === 'optimize') {\n  const dom = cleanDomain(parts[0] || '');\n  const target = parts[1] || '';\n  const instructions = parts.slice(2).join(' ').trim();\n  if (!dom || !target) {\n    directReply = 'Usage: <code>/optimize &lt;domain&gt; &lt;url_or_slug&gt; [instructions]</code>\\nExample: <code>/optimize boostrank.net /pricing highlight ROI</code>';\n  } else {\n    sql = `SELECT json_build_object('site_id', s.site_id, 'domain', s.domain) AS payload\n      FROM sites s JOIN user_site_access usa ON usa.site_id = s.site_id\n      WHERE usa.user_id = $1::uuid AND usa.can_approve AND s.is_active\n        AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%'\n      LIMIT 1;`;\n    sql_params = [userId, dom];\n    webhookUrl = 'http://n8n:5678/webhook/onpage-optimize';\n    webhookBody = { domain: dom, target, mode: 'context', instructions, chat_id: String(chatId) };\n  }\n} else if (cmd === 'approve') {\n  directReply = 'Usage: <code>/approve &lt;calendar_id&gt; [version]</code>\\nTip: run <code>/pending</code> for clickable buttons.';\n} else if (cmd === 'reject') {\n  directReply = 'Usage: <code>/reject &lt;calendar_id&gt;</code>\\nTip: run <code>/pending</code> for clickable buttons.';\n} else if (cmd === 'cro') {\n  directReply = 'Usage: <code>/cro &lt;domain&gt; [url_or_slug]</code>\\nExample: <code>/cro boostrank.net</code>';\n} else if (cmd === 'discover') {\n  directReply = 'Usage: <code>/discover &lt;domain&gt;</code>\\nExample: <code>/discover boostrank.net</code>';\n} else if (cmd === 'audit') {\n  directReply = 'Usage: <code>/audit &lt;domain&gt;</code>\\nExample: <code>/audit boostrank.net</code>';\n} else {\n  directReply = `Unknown command <code>/${cmd}</code>. Send <code>/help</code> to see available commands.`;\n}\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    cmd,\n    cmd_args: args,\n    sql,\n    sql_params,\n    webhookUrl,\n    webhookBody,\n    directReply\n  }\n}];"
       },
       "id": "w09_cmd_prepare",
       "name": "Prepare Command",
@@ -1142,7 +1164,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const d = $input.first().json;\nconst permitted = String(d.domains || '').split(',').map(s => s.trim()).filter(Boolean);\nconst systemPrompt = [\n  'You are the BoostRank Telegram Intent Classifier. Users write in English or Arabic.',\n  'Classify the message into ONE strict JSON object with keys:',\n  '{ \"intent\": \"status|sites|pending|queue|sync|audit|report|research|draft|optimize|discover|approve|reject|undo|addsite|editsite|site_brain_qa|clarify\", \"domain\": \"<from permitted list or empty>\", \"args\": { \"keyword\": \"\", \"target\": \"\", \"instructions\": \"\", \"calendar_id\": \"\", \"snapshot_id\": \"\" }, \"requires_confirmation\": true|false, \"reply_language\": \"en|ar\", \"clarify_question\": \"\" }',\n  'Rules:',\n  '- Set requires_confirmation=true for mutating intents: approve, reject, undo, addsite, editsite.',\n  '- Set requires_confirmation=false for safe intents: status, sites, pending, queue, sync, audit, report, research, draft, optimize, discover, site_brain_qa, clarify.',\n  '- If the user asks a question about their site pages/content/llms.txt/SEO state, use intent=\"site_brain_qa\".',\n  '- If ambiguous or missing required info (like which domain when multiple exist), use intent=\"clarify\" with one short clarify_question in reply_language.',\n  '- ONLY pick domain from the permitted list.'\n].join('\\n');\nconst userPrompt = `Permitted domains: ${permitted.join(', ') || 'none'}\\nUser message: ${d.raw_text || ''}`;\nreturn [{\n  json: {\n    ...d,\n    permitted_domains: permitted,\n    router_request: {\n      model: 'openrouter/free',\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
+        "jsCode": "const d = $input.first().json;\nconst permitted = String(d.domains || '').split(',').map(s => s.trim()).filter(Boolean);\nconst systemPrompt = [\n  'You are the BoostRank Telegram Intent Classifier. Users write in English or Arabic.',\n  'Classify the message into ONE strict JSON object with keys:',\n  '{ \"intent\": \"status|sites|pending|queue|sync|audit|report|research|draft|optimize|discover|cro|approve|reject|undo|addsite|editsite|site_brain_qa|clarify\", \"domain\": \"<from permitted list or empty>\", \"args\": { \"keyword\": \"\", \"target\": \"\", \"instructions\": \"\", \"calendar_id\": \"\", \"snapshot_id\": \"\" }, \"requires_confirmation\": true|false, \"reply_language\": \"en|ar\", \"clarify_question\": \"\" }',\n  'Rules:',\n  '- Set requires_confirmation=true for mutating intents: approve, reject, undo, addsite, editsite.',\n  '- Set requires_confirmation=false for safe intents: status, sites, pending, queue, sync, audit, report, research, draft, optimize, discover, cro, site_brain_qa, clarify.',\n  '- Use intent=\"cro\" for prompts about UI, UX, design, layout, buttons, CTAs, conversion rate, mobile friction, or landing page critique.',\n  '- If the user asks a question about their site pages/content/llms.txt/SEO state, use intent=\"site_brain_qa\".',\n  '- If ambiguous or missing required info (like which domain when multiple exist), use intent=\"clarify\" with one short clarify_question in reply_language.',\n  '- ONLY pick domain from the permitted list.'\n].join('\\n');\nconst userPrompt = `Permitted domains: ${permitted.join(', ') || 'none'}\\nUser message: ${d.raw_text || ''}`;\nreturn [{\n  json: {\n    ...d,\n    permitted_domains: permitted,\n    router_request: {\n      model: 'openrouter/free',\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
       },
       "id": "w09_nlp_prompt",
       "name": "Build Intent Router Prompt",
@@ -1184,7 +1206,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const ctx = $('Build Intent Router Prompt').first().json;\nconst permitted = ctx.permitted_domains || [];\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst isArText = /[\\u0600-\\u06FF]/.test(ctx.raw_text || '');\n\nlet cls = null;\ntry {\n  const raw = $json.choices?.[0]?.message?.content;\n  if (raw) cls = JSON.parse(raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim());\n} catch {}\n\nif (!cls || typeof cls !== 'object') {\n  return [{\n    json: {\n      ...ctx,\n      route_mode: 'clarify',\n      reply_text: isArText\n        ? 'لم أفهم طلبك بوضوح. أرسل <code>/help</code> لعرض الأوامر المتاحة أو أعد صياغة الطلب.'\n        : 'I could not classify that request. Send <code>/help</code> to see commands or clarify what you want to do.'\n    }\n  }];\n}\n\nconst lang = cls.reply_language === 'ar' || (!cls.reply_language && isArText) ? 'ar' : 'en';\nconst intent = String(cls.intent || 'clarify').toLowerCase();\nconst args = (cls.args && typeof cls.args === 'object') ? cls.args : {};\nlet dom = String(cls.domain || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split(/[\\/?#]/)[0];\nif (dom && !permitted.some(p => p.toLowerCase() === dom)) {\n  dom = permitted.find(p => p.toLowerCase().includes(dom)) || '';\n}\nif (!dom && permitted.length === 1) dom = permitted[0];\n\nconst SAFE_CMDS = ['status', 'sites', 'pending', 'queue', 'sync', 'report', 'research', 'draft', 'optimize'];\nconst MUTATING = ['approve', 'reject', 'undo', 'addsite', 'editsite'];\n\nif (intent === 'audit' && dom) {\n  return [{ json: { ...ctx, route_mode: 'dispatch_audit', audit_domain: dom } }];\n}\nif (intent === 'discover' && dom) {\n  return [{ json: { ...ctx, route_mode: 'dispatch_discover', audit_domain: dom } }];\n}\nif (SAFE_CMDS.includes(intent)) {\n  let cmdArgs = dom;\n  if (intent === 'draft') cmdArgs = `${dom} ${args.keyword || ''}`.trim();\n  if (intent === 'optimize') cmdArgs = `${dom} ${args.target || ''} ${args.instructions || ''}`.trim();\n  return [{ json: { ...ctx, route_mode: 'dispatch_cmd', cmd: intent, cmd_args: cmdArgs } }];\n}\nif (intent === 'site_brain_qa') {\n  return [{ json: { ...ctx, route_mode: 'site_brain_qa', qa_domain: dom, reply_language: lang } }];\n}\nif (MUTATING.includes(intent)) {\n  let cb = 'confirm_cancel:';\n  let summary = '';\n  if (intent === 'approve') {\n    cb = `confirm_approve:${args.calendar_id || ''}:v1`;\n    summary = lang === 'ar' ? `الموافقة ونشر المسودة <code>${esc(args.calendar_id || 'غير محدد')}</code>` : `Approve &amp; publish draft <code>${esc(args.calendar_id || 'unspecified')}</code>`;\n  } else if (intent === 'reject') {\n    cb = `confirm_reject:${args.calendar_id || ''}:v1`;\n    summary = lang === 'ar' ? `رفض المسودة <code>${esc(args.calendar_id || 'غير محدد')}</code>` : `Reject draft <code>${esc(args.calendar_id || 'unspecified')}</code>`;\n  } else if (intent === 'undo') {\n    cb = `confirm_undo:${args.snapshot_id || dom}`;\n    summary = lang === 'ar' ? `التراجع عن آخر نشر للموقع <code>${esc(args.snapshot_id || dom)}</code>` : `Roll back latest publish for <code>${esc(args.snapshot_id || dom)}</code>`;\n  } else if (intent === 'addsite') {\n    cb = 'confirm_addsite:';\n    summary = lang === 'ar' ? 'بدء معالج إضافة موقع جديد (/addsite)' : 'Start guided new site setup (/addsite)';\n  } else if (intent === 'editsite') {\n    cb = `confirm_editsite:${dom}`;\n    summary = lang === 'ar' ? `بدء تعديل إعدادات الموقع <code>${esc(dom)}</code> (/editsite)` : `Start guided edit for <code>${esc(dom)}</code> (/editsite)`;\n  }\n  const promptText = lang === 'ar'\n    ? `🛡️ <b>تأكيد الإجراء المطلوب</b>\\n${summary}\\nهل تريد المتابعة؟`\n    : `🛡️ <b>Confirm Action</b>\\n${summary}\\nProceed?`;\n  return [{\n    json: {\n      ...ctx,\n      route_mode: 'confirm_guard',\n      reply_text: promptText,\n      confirm_label: lang === 'ar' ? '✅ تأكيد' : '✅ Confirm',\n      confirm_cb: cb,\n      cancel_label: lang === 'ar' ? '❌ إلغاء' : '❌ Cancel'\n    }\n  }];\n}\n\nconst q = cls.clarify_question || (lang === 'ar'\n  ? 'هل يمكنك توضيح الموقع أو الإجراء المطلوب؟'\n  : 'Could you clarify which site or action you would like me to run?');\nreturn [{ json: { ...ctx, route_mode: 'clarify', reply_text: esc(q) } }];"
+        "jsCode": "const ctx = $('Build Intent Router Prompt').first().json;\nconst permitted = ctx.permitted_domains || [];\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst isArText = /[\\u0600-\\u06FF]/.test(ctx.raw_text || '');\n\nlet cls = null;\ntry {\n  const raw = $json.choices?.[0]?.message?.content;\n  if (raw) cls = JSON.parse(raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim());\n} catch {}\n\nif (!cls || typeof cls !== 'object') {\n  return [{\n    json: {\n      ...ctx,\n      route_mode: 'clarify',\n      reply_text: isArText\n        ? 'لم أفهم طلبك بوضوح. أرسل <code>/help</code> لعرض الأوامر المتاحة أو أعد صياغة الطلب.'\n        : 'I could not classify that request. Send <code>/help</code> to see commands or clarify what you want to do.'\n    }\n  }];\n}\n\nconst lang = cls.reply_language === 'ar' || (!cls.reply_language && isArText) ? 'ar' : 'en';\nconst intent = String(cls.intent || 'clarify').toLowerCase();\nconst args = (cls.args && typeof cls.args === 'object') ? cls.args : {};\nlet dom = String(cls.domain || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split(/[\\/?#]/)[0];\nif (dom && !permitted.some(p => p.toLowerCase() === dom)) {\n  dom = permitted.find(p => p.toLowerCase().includes(dom)) || '';\n}\nif (!dom && permitted.length === 1) dom = permitted[0];\n\nconst SAFE_CMDS = ['status', 'sites', 'pending', 'queue', 'sync', 'report', 'research', 'draft', 'optimize'];\nconst MUTATING = ['approve', 'reject', 'undo', 'addsite', 'editsite'];\n\nif (intent === 'audit' && dom) {\n  return [{ json: { ...ctx, route_mode: 'dispatch_audit', audit_domain: dom } }];\n}\nif (intent === 'discover' && dom) {\n  return [{ json: { ...ctx, route_mode: 'dispatch_discover', audit_domain: dom } }];\n}\nif (intent === 'cro' && dom) {\n  return [{ json: { ...ctx, route_mode: 'dispatch_cro', audit_domain: dom, cmd_args: args.target || '' } }];\n}\nif (SAFE_CMDS.includes(intent)) {\n  let cmdArgs = dom;\n  if (intent === 'draft') cmdArgs = `${dom} ${args.keyword || ''}`.trim();\n  if (intent === 'optimize') cmdArgs = `${dom} ${args.target || ''} ${args.instructions || ''}`.trim();\n  return [{ json: { ...ctx, route_mode: 'dispatch_cmd', cmd: intent, cmd_args: cmdArgs } }];\n}\nif (intent === 'site_brain_qa') {\n  return [{ json: { ...ctx, route_mode: 'site_brain_qa', qa_domain: dom, reply_language: lang } }];\n}\nif (MUTATING.includes(intent)) {\n  let cb = 'confirm_cancel:';\n  let summary = '';\n  if (intent === 'approve') {\n    cb = `confirm_approve:${args.calendar_id || ''}:v1`;\n    summary = lang === 'ar' ? `الموافقة ونشر المسودة <code>${esc(args.calendar_id || 'غير محدد')}</code>` : `Approve &amp; publish draft <code>${esc(args.calendar_id || 'unspecified')}</code>`;\n  } else if (intent === 'reject') {\n    cb = `confirm_reject:${args.calendar_id || ''}:v1`;\n    summary = lang === 'ar' ? `رفض المسودة <code>${esc(args.calendar_id || 'غير محدد')}</code>` : `Reject draft <code>${esc(args.calendar_id || 'unspecified')}</code>`;\n  } else if (intent === 'undo') {\n    cb = `confirm_undo:${args.snapshot_id || dom}`;\n    summary = lang === 'ar' ? `التراجع عن آخر نشر للموقع <code>${esc(args.snapshot_id || dom)}</code>` : `Roll back latest publish for <code>${esc(args.snapshot_id || dom)}</code>`;\n  } else if (intent === 'addsite') {\n    cb = 'confirm_addsite:';\n    summary = lang === 'ar' ? 'بدء معالج إضافة موقع جديد (/addsite)' : 'Start guided new site setup (/addsite)';\n  } else if (intent === 'editsite') {\n    cb = `confirm_editsite:${dom}`;\n    summary = lang === 'ar' ? `بدء تعديل إعدادات الموقع <code>${esc(dom)}</code> (/editsite)` : `Start guided edit for <code>${esc(dom)}</code> (/editsite)`;\n  }\n  const promptText = lang === 'ar'\n    ? `🛡️ <b>تأكيد الإجراء المطلوب</b>\\n${summary}\\nهل تريد المتابعة؟`\n    : `🛡️ <b>Confirm Action</b>\\n${summary}\\nProceed?`;\n  return [{\n    json: {\n      ...ctx,\n      route_mode: 'confirm_guard',\n      reply_text: promptText,\n      confirm_label: lang === 'ar' ? '✅ تأكيد' : '✅ Confirm',\n      confirm_cb: cb,\n      cancel_label: lang === 'ar' ? '❌ إلغاء' : '❌ Cancel'\n    }\n  }];\n}\n\nconst q = cls.clarify_question || (lang === 'ar'\n  ? 'هل يمكنك توضيح الموقع أو الإجراء المطلوب؟'\n  : 'Could you clarify which site or action you would like me to run?');\nreturn [{ json: { ...ctx, route_mode: 'clarify', reply_text: esc(q) } }];"
       },
       "id": "w09_nlp_eval",
       "name": "Evaluate LLM Intent",
@@ -1308,6 +1330,28 @@
               },
               "renameOutput": true,
               "outputKey": "dispatch_discover"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route_mode }}",
+                    "rightValue": "dispatch_cro",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "dispatch_cro"
             }
           ]
         },
@@ -1861,6 +1905,170 @@
           "name": "Telegram Bot"
         }
       }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.site_id, s.domain, $2::text AS target_url, $3::bigint AS chat_id\nFROM sites s\nJOIN user_site_access usa ON usa.site_id = s.site_id\nWHERE usa.user_id = $1::uuid AND s.is_active\n  AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER($4) || '%'\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.user_id, $json.cmd_args || '', Number($json.chat_id || 0), $json.audit_domain || ''] }}"
+        }
+      },
+      "id": "w09_cro_rbac",
+      "alwaysOutputData": true,
+      "name": "Verify CRO RBAC",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1340,
+        2120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/audit/cro-ux",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domain: $json.domain || '', url: $json.target_url || '' }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "w09_cro_http",
+      "onError": "continueRegularOutput",
+      "name": "Call Worker CRO/UX Audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        2120
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Verify CRO RBAC').first().json || {};\nconst fallbackChat = $('Parse Action').first().json.chat_id;\nconst chatId = meta.chat_id || fallbackChat;\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nif (!meta.site_id) {\n  return [{ json: { chat_id: chatId, has_opt_btn: false, text: '⛔ Site not found or you do not have access to run /cro on that domain.' } }];\n}\nif ($json.error || $json.overall_score == null) {\n  const err = String($json.error?.message || $json.detail || 'CRO audit failed').slice(0, 200);\n  return [{ json: { chat_id: chatId, has_opt_btn: false, text: `⚠️ CRO/UX audit failed for <code>${esc(meta.domain)}</code>: ${esc(err)}` } }];\n}\n\nconst r = $json;\nconst d = r.dom_metrics?.desktop || {};\nconst m = r.dom_metrics?.mobile || {};\nconst fmt = (arr) => (Array.isArray(arr) && arr.length)\n  ? arr.slice(0, 4).map((it, i) => `${i + 1}. <b>${esc(it.title || 'Fix')}</b> — ${esc(it.fix || '')}`).join('\\n')\n  : 'None';\n\nconst fullHtml = [\n  `🎨 <b>UI/UX, Design, CTA &amp; CRO Audit — ${esc(r.domain)}</b>`,\n  `<b>URL:</b> ${esc(r.url)}`,\n  `<i>${esc(r.executive_summary || '')}</i>`,\n  '',\n  `<b>Scores:</b> Overall <b>${esc(r.overall_score)}/100</b> | CTA ${esc(r.cta_score)} | UX ${esc(r.ux_score)} | Mobile ${esc(r.mobile_score)} | Trust ${esc(r.trust_score)}`,\n  `<b>Mode:</b> ${esc(r.vision_mode || 'dom_only')}`,\n  `<b>Desktop Telemetry:</b> ${esc(d.above_fold_ctas ?? 0)}/${esc(d.total_ctas ?? 0)} above-fold CTAs | ${esc(d.broken_image_count ?? 0)} broken imgs | font ${esc(d.body_font_size_px ?? '?')}px`,\n  `<b>Mobile Telemetry:</b> overflow=${m.horizontal_overflow ? '⚠️ YES' : '✅ no'} | small taps=${esc(m.small_tap_targets ?? 0)} | RTL mismatch=${m.rtl_mismatch ? '⚠️ YES' : 'no'}`,\n  '',\n  `<b>🔴 P0 Critical</b>\\n${fmt(r.p0_critical)}`,\n  '',\n  `<b>🟠 P1 High</b>\\n${fmt(r.p1_high)}`,\n  '',\n  `<b>🟡 P2 Medium</b>\\n${fmt(r.p2_medium)}`\n].join('\\n');\n\nconst chunks = [];\nlet buf = '';\nfor (const line of fullHtml.split('\\n')) {\n  if ((buf + '\\n' + line).length > 3850 && buf.length > 0) {\n    chunks.push(buf);\n    buf = line;\n  } else {\n    buf = buf ? buf + '\\n' + line : line;\n  }\n}\nif (buf) chunks.push(buf);\n\nlet targetPath = '/';\ntry { targetPath = new URL(r.url).pathname || '/'; } catch {}\nconst optCb = `cro_opt:${r.domain}:${targetPath}`.slice(0, 64);\n\nreturn chunks.map((chunk, idx) => ({\n  json: {\n    chat_id: chatId,\n    text: chunks.length > 1 ? `[Part ${idx + 1}/${chunks.length}]\\n${chunk}` : chunk,\n    has_opt_btn: idx === chunks.length - 1,\n    opt_label: '⚡ Apply Top Fix via /optimize',\n    opt_cb: optCb\n  }\n}));"
+      },
+      "id": "w09_cro_fmt",
+      "name": "Format & Chunk CRO Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1780,
+        2120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cro_btn",
+              "leftValue": "={{ $json.has_opt_btn }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w09_cro_btn_if",
+      "name": "CRO Chunk Has Button?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2000,
+        2120
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "={{ $json.opt_label }}",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.opt_cb }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "id": "w09_cro_card",
+      "name": "Send CRO Report Card",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2240,
+        2060
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "id": "w09_cro_plain",
+      "name": "Send CRO Report Chunk",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2240,
+        2200
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
+        }
+      }
     }
   ],
   "connections": {
@@ -1955,6 +2163,13 @@
         [
           {
             "node": "Verify Discover RBAC & Existing Sites",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Verify CRO RBAC",
             "type": "main",
             "index": 0
           }
@@ -2335,6 +2550,13 @@
         ],
         [
           {
+            "node": "Verify CRO RBAC",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
             "node": "Send Clarify Reply",
             "type": "main",
             "index": 0
@@ -2500,6 +2722,57 @@
         [
           {
             "node": "Send No Subdomains Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify CRO RBAC": {
+      "main": [
+        [
+          {
+            "node": "Call Worker CRO/UX Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Worker CRO/UX Audit": {
+      "main": [
+        [
+          {
+            "node": "Format & Chunk CRO Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format & Chunk CRO Report": {
+      "main": [
+        [
+          {
+            "node": "CRO Chunk Has Button?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRO Chunk Has Button?": {
+      "main": [
+        [
+          {
+            "node": "Send CRO Report Card",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send CRO Report Chunk",
             "type": "main",
             "index": 0
           }
