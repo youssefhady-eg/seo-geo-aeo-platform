@@ -5,17 +5,18 @@
       "parameters": {
         "httpMethod": "POST",
         "path": "onpage-optimize",
-        "responseMode": "lastNode",
-        "authentication": "headerAuth"
+        "authentication": "headerAuth",
+        "options": {}
       },
       "id": "w08_webhook",
       "name": "Webhook On-Page Task",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [
-        220,
+        180,
         300
       ],
+      "webhookId": "onpage-optimize",
       "credentials": {
         "httpHeaderAuth": {
           "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
@@ -26,23 +27,191 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "WITH snap AS (\n  INSERT INTO pre_edit_snapshot (site_id, calendar_id, url, slug, prior_title, prior_meta_title, prior_meta_description, prior_body_html, prior_json_ld)\n  SELECT site_id, NULLIF($1, '')::uuid, url, slug, title, meta_title, meta_description, body_text, json_ld FROM site_brain_items WHERE site_id = $2::uuid AND url = $3\n  RETURNING snapshot_id, url, slug\n)\nSELECT snap.*, 1 / (SELECT COUNT(*) FROM snap)::int AS found FROM (SELECT 1) one LEFT JOIN snap ON TRUE;",
+        "query": "WITH target_site AS (\n  SELECT s.site_id, s.domain, s.platform_adapter, s.ar_dialect,\n         COALESCE(NULLIF($4, '')::bigint, s.telegram_approval_chat_id) AS chat_id\n  FROM sites s\n  WHERE s.is_active = TRUE\n    AND REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER(TRIM($1)) || '%'\n  LIMIT 1\n),\npage_ctx AS (\n  SELECT i.external_id, i.asset_type, i.language, i.url, i.slug, i.title, i.meta_title, i.meta_description, i.body_text, i.json_ld\n  FROM site_brain_items i\n  JOIN target_site ts ON ts.site_id = i.site_id\n  WHERE LOWER(RTRIM(i.url, '/')) = LOWER(RTRIM($2, '/'))\n     OR LOWER(i.slug) = LOWER(TRIM(BOTH '/' FROM $2))\n     OR LOWER(i.url) LIKE '%' || LOWER(TRIM(BOTH '/' FROM $2)) || '%'\n  ORDER BY (CASE WHEN LOWER(RTRIM(i.url, '/')) = LOWER(RTRIM($2, '/')) THEN 0 ELSE 1 END), i.last_synced_at DESC\n  LIMIT 1\n)\nSELECT\n  ts.site_id, ts.domain, ts.platform_adapter, ts.ar_dialect, ts.chat_id,\n  $2 AS raw_target,\n  COALESCE(NULLIF(LOWER(TRIM($3)), ''), 'context') AS mode,\n  $5 AS instructions,\n  p.external_id, COALESCE(p.asset_type, 'page') AS page_asset_type, COALESCE(p.language, 'en') AS language,\n  COALESCE(p.url, CASE WHEN $2 LIKE 'http%' THEN $2 ELSE 'https://' || ts.domain || '/' || LTRIM($2, '/') END) AS target_url,\n  COALESCE(p.slug, NULLIF(REGEXP_REPLACE(LOWER(TRIM(BOTH '/' FROM $2)), '[^a-z0-9\\u0600-\\u06FF]+', '-', 'g'), ''), 'page') AS target_slug,\n  p.title AS prior_title, p.meta_title AS prior_meta_title, p.meta_description AS prior_meta_description,\n  p.body_text AS prior_body_text, p.json_ld AS prior_json_ld,\n  (SELECT string_agg(instructions_md, E'\\n\\n---\\n\\n' ORDER BY skill_id) FROM agent_skills WHERE is_active AND agent_step = 'content' AND language IN ('all', COALESCE(p.language, 'en'))) AS combined_skills\nFROM target_site ts\nLEFT JOIN page_ctx p ON TRUE;",
         "options": {
-          "queryReplacement": "={{ [$json.body.calendar_id || '', $json.body.site_id, $json.body.url] }}"
+          "queryReplacement": "={{ [$json.body?.domain || '', $json.body?.target || $json.body?.url || '', $json.body?.mode || 'context', String($json.body?.chat_id || ''), $json.body?.instructions || ''] }}"
         }
       },
-      "id": "w08_snapshot",
-      "name": "Save Pre-Edit Rollback Snapshot",
+      "id": "w08_load_ctx",
+      "name": "Load Site & Target Page Context",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        480,
+        420,
         300
       ],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
           "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $json;\nif (!ctx.site_id) return [];\nconst systemPrompt = [\n  'You are an expert SEO/GEO/AEO On-Page & E-Commerce CRO Optimizer.',\n  ctx.combined_skills || '',\n  'Return ONLY a valid JSON object with keys: title, meta_title, meta_description, body_html, json_ld, change_summary.',\n  'STRICT: body_html must be clean semantic HTML without <script> tags. json_ld must be a valid Schema.org JSON object (e.g. Product, WebPage, or Article) or null.'\n].join('\\n\\n');\nconst userPrompt = [\n  `Domain: ${ctx.domain} (${ctx.platform_adapter})`,\n  `Target URL: ${ctx.target_url}`,\n  `Optimization Mode: ${ctx.mode} (pdp | meta | context)`,\n  `User Instructions: ${ctx.instructions || 'Optimize title, meta description, AEO answer block, and conversion copy while preserving factual accuracy.'}`,\n  `Language: ${ctx.language} (Arabic dialect if ar: ${ctx.ar_dialect || 'msa'})`,\n  '',\n  '--- EXISTING PAGE CONTEXT ---',\n  `Title: ${ctx.prior_title || 'N/A'}`,\n  `Meta Title: ${ctx.prior_meta_title || 'N/A'}`,\n  `Meta Description: ${ctx.prior_meta_description || 'N/A'}`,\n  `Body Excerpt: ${String(ctx.prior_body_text || '').slice(0, 4500)}`\n].join('\\n');\n\nreturn [{\n  json: {\n    ...ctx,\n    request_body: {\n      model: 'openrouter/free',\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
+      },
+      "id": "w08_prompt",
+      "name": "Build Optimization Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request_body) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "w08_llm",
+      "onError": "continueRegularOutput",
+      "name": "Generate Optimized Copy (OpenRouter)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        860,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<OPENROUTER_CREDENTIAL_ID>",
+          "name": "OpenRouter Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Build Optimization Prompt').item.json;\nlet parsed = null;\ntry {\n  const raw = $json.choices?.[0]?.message?.content;\n  if (raw) {\n    parsed = JSON.parse(raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim());\n  }\n} catch {}\nif (!parsed || typeof parsed !== 'object') {\n  throw new Error('Optimization LLM returned invalid JSON: ' + String($json.error?.message || $json.error || 'empty').slice(0, 200));\n}\nconst bodyHtml = String(parsed.body_html || ctx.prior_body_text || '').replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, '').trim();\nconst assetType = ctx.mode === 'pdp' ? 'pdp_rewrite' : (ctx.mode === 'meta' ? 'meta_ctr' : 'content_refresh');\nreturn [{\n  json: {\n    ...ctx,\n    asset_type: assetType,\n    draft_title: parsed.title || ctx.prior_title || ctx.target_slug,\n    draft_meta_title: parsed.meta_title || parsed.title || ctx.prior_meta_title || '',\n    draft_meta_description: parsed.meta_description || ctx.prior_meta_description || '',\n    draft_body_html: bodyHtml,\n    raw_json_ld: parsed.json_ld || null,\n    change_summary: parsed.change_summary || 'Optimized on-page SEO/AEO copy and metadata.',\n    tokens_used: $json.usage?.total_tokens || 0\n  }\n}];"
+      },
+      "id": "w08_parse",
+      "name": "Parse Optimization Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/validate-schema",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ json_ld: $json.raw_json_ld, existing_json_ld: $json.prior_json_ld }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "w08_schema",
+      "onError": "continueRegularOutput",
+      "name": "Validate JSON-LD via Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH cal AS (\n  INSERT INTO content_calendar (\n    site_id, language, asset_type, target_keyword, target_url, target_slug,\n    scheduled_date, status, draft_version, draft_title, draft_meta_title,\n    draft_meta_description, draft_body_html, draft_json_ld, published_external_id, updated_at\n  )\n  VALUES (\n    $1::uuid, $2, $3, $4, $5, $6,\n    CURRENT_DATE, 'awaiting_approval', 1, $7, $8,\n    $9, $10, $11::jsonb, NULLIF($12, ''), NOW()\n  )\n  ON CONFLICT (site_id, language, target_keyword) DO UPDATE SET\n    asset_type = EXCLUDED.asset_type,\n    target_url = EXCLUDED.target_url,\n    target_slug = EXCLUDED.target_slug,\n    status = 'awaiting_approval',\n    draft_version = content_calendar.draft_version + 1,\n    draft_title = EXCLUDED.draft_title,\n    draft_meta_title = EXCLUDED.draft_meta_title,\n    draft_meta_description = EXCLUDED.draft_meta_description,\n    draft_body_html = EXCLUDED.draft_body_html,\n    draft_json_ld = EXCLUDED.draft_json_ld,\n    published_external_id = COALESCE(EXCLUDED.published_external_id, content_calendar.published_external_id),\n    approved_by_user_id = NULL,\n    approved_at = NULL,\n    updated_at = NOW()\n  RETURNING calendar_id, site_id, draft_version\n),\nsnap AS (\n  INSERT INTO pre_edit_snapshot (site_id, calendar_id, external_id, action_type, url, slug, prior_title, prior_meta_title, prior_meta_description, prior_body_html, prior_json_ld)\n  SELECT cal.site_id, cal.calendar_id, NULLIF($12, ''), 'update', $5, $6, $13, $14, $15, $16, $17::jsonb\n  FROM cal\n  RETURNING snapshot_id\n),\ntok AS (\n  UPDATE sites SET tokens_used_current_month = tokens_used_current_month + $18::bigint\n  WHERE site_id = $1::uuid\n)\nSELECT cal.calendar_id, cal.draft_version, snap.snapshot_id FROM cal, snap;",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Optimization Output').item.json.site_id, $('Parse Optimization Output').item.json.language, $('Parse Optimization Output').item.json.asset_type, 'optimize:' + $('Parse Optimization Output').item.json.target_slug, $('Parse Optimization Output').item.json.target_url, $('Parse Optimization Output').item.json.target_slug, $('Parse Optimization Output').item.json.draft_title, $('Parse Optimization Output').item.json.draft_meta_title, $('Parse Optimization Output').item.json.draft_meta_description, $('Parse Optimization Output').item.json.draft_body_html, $json.cleaned_json_ld ? JSON.stringify($json.cleaned_json_ld) : null, $('Parse Optimization Output').item.json.external_id || '', $('Parse Optimization Output').item.json.prior_title || '', $('Parse Optimization Output').item.json.prior_meta_title || '', $('Parse Optimization Output').item.json.prior_meta_description || '', $('Parse Optimization Output').item.json.prior_body_text || '', $('Parse Optimization Output').item.json.prior_json_ld ? JSON.stringify($('Parse Optimization Output').item.json.prior_json_ld) : null, $('Parse Optimization Output').item.json.tokens_used] }}"
+        }
+      },
+      "id": "w08_snapshot",
+      "name": "Save Pre-Edit Snapshot & Queue Approval",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1520,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const opt = $('Parse Optimization Output').item.json;\nconst schema = $('Validate JSON-LD via Worker').item.json || {};\nconst saved = $json;\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst text = [\n  `⚡ <b>On-Page Optimization Ready (v${esc(saved.draft_version)})</b>`,\n  `<b>Site:</b> ${esc(opt.domain)} (${esc(opt.mode)})`,\n  `<b>URL:</b> ${esc(opt.target_url)}`,\n  `<b>Title:</b> ${esc(opt.draft_title)}`,\n  `<b>Meta Title:</b> ${esc(opt.draft_meta_title)}`,\n  `<b>Meta Desc:</b> ${esc(opt.draft_meta_description)}`,\n  `<b>JSON-LD Gate:</b> ${schema.valid === false ? '⚠️ ' + esc((schema.errors || []).join('; ')) : '✅ valid (' + esc((schema.kept_types || []).join(', ') || 'none') + ')'}`,\n  `<b>Summary:</b> ${esc(opt.change_summary)}`,\n  `<b>Snapshot ID:</b> <code>${esc(saved.snapshot_id)}</code>`,\n  `<b>Calendar ID:</b> <code>${esc(saved.calendar_id)}</code>`\n].join('\\n').slice(0, 3850);\nreturn [{\n  json: {\n    chat_id: opt.chat_id,\n    text,\n    approve_cb: `approve:${saved.calendar_id}:v${saved.draft_version}`,\n    reject_cb: `reject:${saved.calendar_id}:v${saved.draft_version}`\n  }\n}];"
+      },
+      "id": "w08_format_card",
+      "name": "Format HTML Approval Card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "✅ Approve & Apply",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.approve_cb }}"
+                    }
+                  },
+                  {
+                    "text": "❌ Reject",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.reject_cb }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "id": "w08_tg",
+      "onError": "continueRegularOutput",
+      "name": "Send Optimization Approval Card",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1960,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "<TELEGRAM_CREDENTIAL_ID>",
+          "name": "Telegram Bot"
         }
       }
     }
@@ -52,7 +221,84 @@
       "main": [
         [
           {
-            "node": "Save Pre-Edit Rollback Snapshot",
+            "node": "Load Site & Target Page Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Site & Target Page Context": {
+      "main": [
+        [
+          {
+            "node": "Build Optimization Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Optimization Prompt": {
+      "main": [
+        [
+          {
+            "node": "Generate Optimized Copy (OpenRouter)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Optimized Copy (OpenRouter)": {
+      "main": [
+        [
+          {
+            "node": "Parse Optimization Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Optimization Output": {
+      "main": [
+        [
+          {
+            "node": "Validate JSON-LD via Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate JSON-LD via Worker": {
+      "main": [
+        [
+          {
+            "node": "Save Pre-Edit Snapshot & Queue Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Pre-Edit Snapshot & Queue Approval": {
+      "main": [
+        [
+          {
+            "node": "Format HTML Approval Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format HTML Approval Card": {
+      "main": [
+        [
+          {
+            "node": "Send Optimization Approval Card",
             "type": "main",
             "index": 0
           }
