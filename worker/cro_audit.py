@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any
 
 import httpx
@@ -129,44 +130,76 @@ def _compress_screenshot_b64(raw_b64: str | None, max_width: int = 960, quality:
         return raw_b64 if len(raw_b64) < 350_000 else None
 
 
+_DESKTOP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+_MOBILE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
+)
+
+
 def _crawl_viewport(url: str, width: int, height: int) -> tuple[dict[str, Any], str | None]:
     c4_url = os.environ.get("CRAWL4AI_URL", "http://crawl4ai:11235").rstrip("/")
     c4_tok = os.environ.get("CRAWL4AI_API_TOKEN", "").strip()
     headers = {"Authorization": f"Bearer {c4_tok}"} if c4_tok else {}
+    ua = _MOBILE_UA if width <= 500 else _DESKTOP_UA
     payload = {
         "urls": [url],
         "browser_config": {
             "type": "BrowserConfig",
-            "params": {"viewport_width": width, "viewport_height": height, "headless": True},
+            "params": {"viewport_width": width, "viewport_height": height, "headless": True, "user_agent": ua},
         },
         "crawler_config": {
             "type": "CrawlerRunConfig",
             "params": {
                 "screenshot": True,
                 "cache_mode": "bypass",
-                "js_code": [_DOM_TELEMETRY_JS],
-                "page_timeout": 25000,
+                "wait_until": "domcontentloaded",
+                "delay_before_return_html": 2.5,
+                "page_timeout": 30000,
             },
         },
     }
-    try:
-        with httpx.Client(timeout=40.0, headers=headers) as client:
-            resp = client.post(f"{c4_url}/crawl", json=payload)
-            resp.raise_for_status()
-            res = (resp.json().get("results") or [{}])[0]
-    except Exception as exc:
-        log.warning("Crawl4AI viewport %sx%s failed for %s: %s", width, height, url, exc)
-        return {"error": type(exc).__name__}, None
 
+    res: dict[str, Any] = {}
+    last_err: str | None = None
+    for attempt in range(2):
+        try:
+            with httpx.Client(timeout=45.0, headers=headers) as client:
+                resp = client.post(f"{c4_url}/crawl", json=payload)
+                resp.raise_for_status()
+                res = (resp.json().get("results") or [{}])[0]
+            html_len = len(str(res.get("html") or ""))
+            has_shot = bool(res.get("screenshot"))
+            if html_len >= 500 and has_shot:
+                break
+            if attempt == 0:
+                time.sleep(1.5)
+        except Exception as exc:
+            last_err = type(exc).__name__
+            log.warning("Crawl4AI viewport %sx%s attempt %d failed for %s: %s", width, height, attempt + 1, url, exc)
+            if attempt == 0:
+                time.sleep(1.5)
+
+    if not res:
+        return {
+            "error": last_err or "crawl_failed",
+            "http_status": None,
+            "final_url": url,
+            "html_bytes": 0,
+            "screenshot_captured": False,
+        }, None
+
+    html_str = str(res.get("html") or "")
     metrics: dict[str, Any] = {}
-    # Extract telemetry from js_execution_result or title marker
     js_res = res.get("js_execution_result")
     if isinstance(js_res, dict) and isinstance(js_res.get("results"), list) and js_res["results"]:
         first = js_res["results"][0]
         if isinstance(first, dict) and "viewport" in first:
             metrics = first
     if not metrics:
-        html_str = str(res.get("html") or "")
         m = re.search(r"<title[^>]*>CRO_JSON:(.*?)</title>", html_str, re.IGNORECASE | re.DOTALL)
         if m:
             try:
@@ -174,36 +207,85 @@ def _crawl_viewport(url: str, width: int, height: int) -> tuple[dict[str, Any], 
             except Exception:
                 pass
     if not metrics:
-        metrics = _fallback_static_metrics(str(res.get("html") or ""), width, height)
+        metrics = _fallback_static_metrics(html_str, width, height)
 
     shot_b64 = _compress_screenshot_b64(res.get("screenshot"))
+    metrics["http_status"] = res.get("redirected_status_code") or res.get("status_code")
+    metrics["final_url"] = res.get("redirected_url") or res.get("url") or url
+    metrics["html_bytes"] = len(html_str.encode("utf-8", errors="ignore"))
+    metrics["screenshot_captured"] = bool(shot_b64)
     return metrics, shot_b64
 
 
 def _fallback_static_metrics(html: str, width: int, height: int) -> dict[str, Any]:
-    low = html.lower()
-    ctas = re.findall(r"<(?:button|a)[^>]*>(.*?)</(?:button|a)>", html, re.IGNORECASE | re.DOTALL)
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    weak_re = re.compile(r"^(submit|click here|learn more|read more|more|send|go|ok|button|link|here)$", re.IGNORECASE)
+    cta_re = re.compile(r"btn|button|cta|primary|buy|cart|book|start|signup|trial|demo|order|checkout", re.IGNORECASE)
+
+    ctas: list[dict[str, Any]] = []
+    for el in soup.find_all(["button", "a", "input"]):
+        tag = el.name
+        if tag == "input" and (el.get("type") or "").lower() not in ("submit", "button"):
+            continue
+        cls = " ".join(el.get("class") or []) + " " + str(el.get("id") or "")
+        is_cta = tag in ("button", "input") or el.get("role") == "button" or bool(cta_re.search(cls))
+        if not is_cta:
+            continue
+        label = " ".join((el.get_text(" ", strip=True) or el.get("value") or el.get("aria-label") or "").split())[:80]
+        ctas.append({"label": label, "weak_label": (not label) or bool(weak_re.match(label))})
+        if len(ctas) >= 40:
+            break
+
+    forms = soup.find_all("form")
+    inputs = [
+        i for f in forms for i in f.find_all(["input", "textarea", "select"])
+        if (i.get("type") or "").lower() not in ("hidden", "submit", "button")
+    ]
+    missing_ac = sum(1 for i in inputs if not i.get("autocomplete"))
+    imgs = soup.find_all("img")
+    missing_alt = sum(1 for img in imgs if not (img.get("alt") or "").strip())
+    h1 = soup.find("h1")
+    h1_text = " ".join(h1.get_text(" ", strip=True).split())[:140] if h1 else ""
+
+    html_tag = soup.find("html")
+    body_tag = soup.find("body")
+    html_dir = str((html_tag.get("dir") if html_tag else None) or (body_tag.get("dir") if body_tag else None) or "").lower()
+    body_text = (body_tag.get_text(" ", strip=True) if body_tag else "")[:20000]
+    ar_chars = len(re.findall(r"[\u0600-\u06FF]", body_text))
+    en_chars = len(re.findall(r"[A-Za-z]", body_text))
+    detected_lang = "ar" if ar_chars > en_chars else "en"
+    low = body_text.lower()
+    html_low = html[:80000].lower()
+
     return {
         "viewport": {"width": width, "height": height},
         "horizontal_overflow": False,
-        "total_ctas": min(len(ctas), 40),
-        "above_fold_ctas": 1 if ctas else 0,
-        "weak_cta_labels": [],
-        "form_count": low.count("<form"),
-        "form_input_count": low.count("<input"),
-        "inputs_missing_autocomplete": 0,
+        "total_ctas": len(ctas),
+        "above_fold_ctas": min(len(ctas), 3),
+        "weak_cta_labels": [c["label"] or "(empty)" for c in ctas if c["weak_label"]][:8],
+        "sample_ctas": ctas[:10],
+        "form_count": len(forms),
+        "form_input_count": len(inputs),
+        "inputs_missing_autocomplete": missing_ac,
+        "total_images": len(imgs),
+        "images_missing_alt": missing_alt,
         "broken_image_count": 0,
         "small_tap_targets": 0,
         "body_font_size_px": 16,
-        "h1_above_fold": "<h1" in low,
-        "rtl_mismatch": False,
+        "h1_text": h1_text,
+        "h1_above_fold": bool(h1_text),
+        "detected_lang": detected_lang,
+        "html_dir": html_dir or "ltr",
+        "rtl_mismatch": detected_lang == "ar" and html_dir != "rtl",
         "trust_markers": {
-            "has_reviews_or_ratings": any(k in low for k in ("review", "rating", "testimonial")),
-            "has_guarantee_or_returns": any(k in low for k in ("guarantee", "refund", "warranty")),
-            "has_payment_or_security_badges": any(k in low for k in ("visa", "mastercard", "stripe", "ssl")),
-            "has_whatsapp_or_support": any(k in low for k in ("wa.me", "whatsapp", "intercom", "live chat")),
+            "has_reviews_or_ratings": bool(re.search(r"review|rating|testimonial|★|⭐|تقييم|آراء", low)),
+            "has_guarantee_or_returns": bool(re.search(r"guarantee|money-back|refund|return policy|warranty|ضمان|استرجاع", low)),
+            "has_payment_or_security_badges": bool(re.search(r"visa|mastercard|apple pay|mada|tabby|tamara|stripe|ssl|secure checkout|دفع آمن", html_low)),
+            "has_whatsapp_or_support": bool(re.search(r"wa\.me|whatsapp|intercom|crisp|tawk|zendesk|live chat|واتساب", html_low)),
         },
-        "telemetry_mode": "static_fallback",
+        "telemetry_mode": "rendered_html_bs4",
     }
 
 
@@ -291,7 +373,7 @@ def _run_vision_critique(
             "text": (
                 f"Audit this landing page ({url}, platform={adapter}, language={language}) for UI/UX, visual hierarchy, CTA clarity, mobile friction, and conversion trust.\n"
                 f"Deterministic DOM telemetry:\n{json.dumps(dom_metrics)[:3500]}\n\n"
-                "Return ONLY valid JSON with keys:\n"
+                "Return ONLY concise valid JSON (max 3 items per priority bucket, 1-2 sentences per fix) with keys:\n"
                 '{ "overall_score": 0-100, "cta_score": 0-100, "ux_score": 0-100, "mobile_score": 0-100, "trust_score": 0-100, '
                 '"executive_summary": "...", "p0_critical": [{"title":"...","fix":"..."}], "p1_high": [...], "p2_medium": [...] }'
             ),
@@ -312,7 +394,7 @@ def _run_vision_critique(
                 {"role": "user", "content": content_parts},
             ],
             temperature=0.2,
-            max_tokens=1600,
+            max_tokens=2600,
             json_mode=True,
         )
         parsed = json.loads(res["content"])

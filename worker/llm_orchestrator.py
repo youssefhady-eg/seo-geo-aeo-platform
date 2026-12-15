@@ -16,9 +16,9 @@ log = logging.getLogger("worker.llm_orchestrator")
 
 # Default task profiles (overridable via LLM_PROFILES_JSON env var)
 DEFAULT_PROFILES: dict[str, list[str]] = {
-    "tier1_writer": ["google/gemini-4-hydrogen", "qwen/qwen4-max"],
-    "tier1_vision": ["google/gemini-4-hydrogen", "qwen/qwen4-max"],
-    "tier2_fast": ["qwen/qwen4-35b-a3b", "deepseek/deepseek-v4.1-flash"],
+    "tier1_writer": ["qwen/qwen4-max", "qwen/qwen4-35b-a3b", "google/gemini-4-hydrogen"],
+    "tier1_vision": ["qwen/qwen4-max", "google/gemini-4-hydrogen"],
+    "tier2_fast": ["deepseek/deepseek-v4.1-flash", "qwen/qwen4-35b-a3b", "openrouter/free"],
 }
 
 # Approximate blended $/1M tokens (input, output) for cost governance estimates
@@ -154,15 +154,16 @@ def _repair_json(raw: str) -> str:
     raise ValueError("LLM output is not valid JSON")
 
 
-def _resolve_chain(task: str, site_tier: str) -> list[str]:
+def _resolve_chain(task: str, site_tier: str, json_mode: bool = False) -> list[str]:
     profiles = _load_profiles()
     base_chain = profiles.get(task) or profiles["tier2_fast"]
     llm_mode = (os.environ.get("LLM_MODE") or "free").strip().lower()
     free_model = (os.environ.get("LLM_FREE_MODEL") or "openrouter/free").strip()
 
-    if task != "tier1_vision" and (llm_mode == "free" or site_tier == "free"):
-        chain = [free_model] + [m for m in base_chain if m != free_model]
-        return chain
+    # Only prepend openrouter/free for non-vision, non-JSON prose calls;
+    # structured JSON and vision calls start on the reliable primary to avoid failover latency.
+    if task != "tier1_vision" and not json_mode and (llm_mode == "free" or site_tier == "free"):
+        return [free_model] + [m for m in base_chain if m != free_model]
     if free_model not in base_chain:
         return [*base_chain, free_model]
     return base_chain
@@ -202,7 +203,7 @@ def complete(
         )
         raise TokenCapExceededError("monthly_token_cap_exceeded")
 
-    chain = _resolve_chain(task, site_tier)
+    chain = _resolve_chain(task, site_tier, json_mode=json_mode)
     last_err = "no models in chain"
     t0 = time.monotonic()
 
