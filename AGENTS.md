@@ -18,8 +18,8 @@ All services run on the `seo_net` Docker bridge network:
 
 ## PostgreSQL Schema (`seo_brain`)
 
-Key tables (defined in `db/schema.sql` + `db/migrations/001`–`007`):
-- **Multi-tenancy & RBAC**: `tenants`, `users`, `sites`, `user_site_access`, `site_credentials` (encrypted vault, isolated to `seo_worker` role via migration 005).
+Key tables (defined in `db/schema.sql` + `db/migrations/001`–`008`):
+- **Multi-tenancy & RBAC**: `tenants`, `users`, `sites`, `user_site_access`, `site_credentials` (encrypted vault, isolated to `seo_worker` role via migration 005), `telegram_onboarding_state` (guided `/addsite` / `/editsite` state, migration 008).
 - **Content Pipeline**: `content_calendar` (PK `calendar_id`, unique `(site_id, language, target_keyword)`, columns include `scheduled_date`, `status`, `brief_json`, `draft_version`, `draft_title`, `draft_body_html`, `draft_json_ld`, `draft_attempts`, `transient_retries`, `updated_at` — note: **no `created_at` column**).
 - **Site Brain & Rollback**: `site_brain_items` (synced CMS pages/posts), `pre_edit_snapshot` (rollback snapshots for `/undo`), `store_glossary`, `store_feedback_rules`.
 - **Audits, Metrics & Alerts**: `weekly_audit_reports`, `search_cwv_metrics`, `ctr_experiments`, `alert_profiles`, `alert_log`.
@@ -37,13 +37,13 @@ Key tables (defined in `db/schema.sql` + `db/migrations/001`–`007`):
 | 06 | `06_high_volume_blog_pipeline.json` | Cron | — | Dequeue `content_calendar` (`queued`), draft EN/AR posts via OpenRouter, send Telegram approval card |
 | 07 | `07_research_calendar_decay.json` | Cron + Webhook | `research-calendar` | SearXNG + Extractor competitor research -> queue brief in `content_calendar` |
 | 08 | `08_onpage_pdp_meta_refresh.json` | Webhook | `onpage-optimize` | On-page / PDP / meta optimization with pre-edit snapshot |
-| 09 | `09_telegram_site_brain_chat.json` | Telegram Trigger | Telegram webhook | RBAC Telegram bot: `/help`, `/sites`, `/queue`, `/pending`, `/draft`, `/optimize`, `/sync`, `/research`, `/status`, `/audit`, `/undo`, and inline Approve/Reject callbacks |
+| 09 | `09_telegram_site_brain_chat.json` | Telegram Trigger | Telegram webhook | RBAC Telegram bot: `/help`, `/sites`, `/addsite`, `/editsite`, `/cancel`, `/queue`, `/pending` (inline approval cards), `/approve`, `/reject`, `/draft`, `/optimize`, `/sync`, `/research`, `/status`, `/audit`, `/undo`, and inline Approve/Reject callbacks |
 | 10 | `10_reconcile_stuck_items.json` | Cron | — | Reconcile stuck `drafting`/`publishing` items and alert admin |
 | 99 | `99_global_error_handler.json` | Error Trigger | — | Global n8n error handler -> Telegram admin alert |
 
 ## Adapters & Skills
 
-- `adapters/registry.py` registers live CMS adapters (`ADAPTERS`). Currently only `"wordpress"` (`WordPressAdapter`) is registered; `custom`, `salla`, `shopify`, `vondera`, and `zid` contain scaffold/helper modules not yet wired into `ADAPTERS`.
+- `adapters/registry.py` registers live CMS adapters (`ADAPTERS`). Currently `"wordpress"` (`WordPressAdapter`) and `"custom"` (`CustomAdapter` — FreeCrawl/HTTP sitemap sync + copy-ready package fallback) are registered; `salla`, `shopify`, `vondera`, and `zid` contain scaffold/helper modules not yet wired into `ADAPTERS`.
 - `skills/*.md` holds the 8 editorial/research skill prompts mirrored into `seo_brain.agent_skills`.
 
 ## Deploying n8n Workflows Cleanly (Do Not Pollute Git)
@@ -66,4 +66,4 @@ uv run python scripts/sync_n8n_workflows.py n8n-workflows/06_high_volume_blog_pi
 Notes:
 - On Windows without system `python` on `PATH`, run via `uv run python ...` (or `docker run --rm -v ... python:3.12-slim` where Docker CLI is available).
 - The script reads live IDs from `n8n.credentials_entity` and matches existing `n8n.workflow_entity` rows by workflow name (preferring `active = true`) to prevent duplicate workflow rows.
-- `10_reconcile_stuck_items.json` and `99_global_error_handler.json` contain `<TELEGRAM_ADMIN_CHAT_ID>` in `chatId` (a non-credential placeholder); substitute or verify `chatId` before syncing those two.
+- `sync_n8n_workflows.py` also automatically substitutes `<TELEGRAM_ADMIN_CHAT_ID>` from `infra/.env` (or environment) when syncing `10_reconcile_stuck_items.json` and `99_global_error_handler.json`.

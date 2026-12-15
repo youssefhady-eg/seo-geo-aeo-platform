@@ -43,10 +43,10 @@ def sync(req: SyncRequest) -> dict:
     site = store.load_site(site_id)
     if site is None:
         raise HTTPException(404, "Unknown or inactive site")
-    if not site["credentials"]:
+    if not site["credentials"] and site["platform_adapter"] != "custom":
         raise HTTPException(409, "Site has no stored credentials")
     try:
-        adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"])
+        adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"] or {})
         items = adapter.sync()
     except NotSupported as exc:
         raise HTTPException(501, str(exc)) from exc
@@ -86,10 +86,10 @@ def publish(req: PublishRequest) -> dict:
     prior_snap = None
     try:
         site = store.load_site(site_id)
-        if site is None or not site["credentials"]:
+        if site is None or (not site["credentials"] and site["platform_adapter"] != "custom"):
             store.revert_publish_claim(calendar_id)
             raise HTTPException(409, "Site inactive or missing credentials")
-        adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"])
+        adapter = get_adapter(site["platform_adapter"], site["domain"], site["credentials"] or {})
         if item.get("published_external_id"):
             prior_snap = adapter.snapshot(item["published_external_id"])
         result = adapter.publish({

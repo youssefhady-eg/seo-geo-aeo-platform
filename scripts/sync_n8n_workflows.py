@@ -25,6 +25,34 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / "n8n-workflows"
+ENV_FILE = REPO_ROOT / "infra" / ".env"
+
+
+def load_env_value(key: str) -> str:
+    if os.environ.get(key):
+        return os.environ[key].strip()
+    if ENV_FILE.exists():
+        for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == key:
+                return v.strip().strip('"').strip("'")
+    return ""
+
+
+def replace_placeholders(obj: Any, replacements: dict[str, str]) -> Any:
+    if isinstance(obj, str):
+        for token, val in replacements.items():
+            if token in obj and val:
+                obj = obj.replace(token, val)
+        return obj
+    if isinstance(obj, list):
+        return [replace_placeholders(item, replacements) for item in obj]
+    if isinstance(obj, dict):
+        return {k: replace_placeholders(v, replacements) for k, v in obj.items()}
+    return obj
 
 # Maps placeholder tokens in repo JSONs to (credential_type, name_substring)
 PLACEHOLDER_RULES: dict[str, tuple[str, str | None]] = {
@@ -137,8 +165,11 @@ def map_workflow(
     wf_data: dict[str, Any],
     live_creds: list[dict[str, Any]],
     live_wf: dict[str, Any] | None,
+    text_replacements: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[str], bool]:
     mapped = json.loads(json.dumps(wf_data))
+    if text_replacements:
+        mapped = replace_placeholders(mapped, text_replacements)
     warnings: list[str] = []
     has_webhook_trigger = False
 
@@ -215,6 +246,8 @@ def main() -> int:
     files = resolve_input_files(args)
     live_creds = load_live_credentials(args.postgres_container, args.db_user, args.db_name)
     live_workflows = load_live_workflows(args.postgres_container, args.db_user, args.db_name)
+    admin_chat_id = load_env_value("TELEGRAM_ADMIN_CHAT_ID")
+    text_replacements = {"<TELEGRAM_ADMIN_CHAT_ID>": admin_chat_id} if admin_chat_id else {}
 
     needs_restart = False
 
@@ -222,7 +255,7 @@ def main() -> int:
         wf_data = json.loads(wf_path.read_text(encoding="utf-8"))
         wf_name = wf_data.get("name") or wf_path.stem
         live_wf = live_workflows.get(wf_name)
-        mapped, warnings, has_webhook = map_workflow(wf_data, live_creds, live_wf)
+        mapped, warnings, has_webhook = map_workflow(wf_data, live_creds, live_wf, text_replacements)
 
         target_id = mapped.get("id", "<NEW>")
         print(f"[sync] {wf_path.name} -> '{wf_name}' (id={target_id}, webhook={has_webhook})")

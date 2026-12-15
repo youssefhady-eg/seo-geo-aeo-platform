@@ -24,7 +24,10 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT site_id, domain FROM sites WHERE is_active = TRUE AND platform_adapter = 'wordpress';"
+        "query": "SELECT site_id, domain\nFROM sites\nWHERE is_active = TRUE\n  AND (\n    COALESCE(NULLIF(TRIM($1), ''), '') = ''\n    OR REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER(TRIM($1)) || '%'\n  );",
+        "options": {
+          "queryReplacement": "={{ [$json.body?.domain || $json.domain || ''] }}"
+        }
       },
       "id": "w02_sites",
       "name": "Load Active Sites",
