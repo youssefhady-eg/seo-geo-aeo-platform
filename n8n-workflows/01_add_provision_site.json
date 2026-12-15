@@ -16,6 +16,7 @@
         220,
         300
       ],
+      "webhookId": "provision-site",
       "credentials": {
         "httpHeaderAuth": {
           "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
