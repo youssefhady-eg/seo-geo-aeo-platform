@@ -12,7 +12,10 @@
       "name": "Webhook Provision Site",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [220, 300],
+      "position": [
+        220,
+        300
+      ],
       "credentials": {
         "httpHeaderAuth": {
           "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
@@ -32,7 +35,10 @@
       "name": "Provision Site",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [460, 300],
+      "position": [
+        460,
+        300
+      ],
       "credentials": {
         "postgres": {
           "id": "<POSTGRES_CREDENTIAL_ID>",
@@ -43,13 +49,21 @@
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
           "conditions": [
             {
               "id": "has_creds",
               "leftValue": "={{ Boolean($('Webhook Provision Site').item.json.body.credentials) }}",
               "rightValue": true,
-              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
           ],
           "combinator": "and"
@@ -59,7 +73,10 @@
       "name": "Has Credentials?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [700, 300]
+      "position": [
+        700,
+        300
+      ]
     },
     {
       "parameters": {
@@ -70,28 +87,78 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ site_id: $json.site_id, credentials: $('Webhook Provision Site').item.json.body.credentials, has_cms_write: $('Webhook Provision Site').item.json.body.credentials?.has_cms_write === true, has_gsc_read: $('Webhook Provision Site').item.json.body.credentials?.has_gsc_read === true, has_ga4_read: $('Webhook Provision Site').item.json.body.credentials?.has_ga4_read === true }) }}",
-        "options": { "timeout": 15000 }
+        "options": {
+          "timeout": 15000
+        }
       },
       "id": "w01_store_creds",
       "name": "Store Encrypted Credentials via Worker",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [960, 220],
+      "position": [
+        960,
+        220
+      ],
       "credentials": {
         "httpHeaderAuth": {
           "id": "<WORKER_AUTH_CREDENTIAL_ID>",
           "name": "Worker Auth"
         }
       }
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$json, credentials_stored: false } }];"
+      },
+      "id": "w01_no_creds_resp",
+      "name": "Return Provisioned Site (No Creds)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        440
+      ]
     }
   ],
   "connections": {
-    "Webhook Provision Site": { "main": [[{ "node": "Provision Site", "type": "main", "index": 0 }]] },
-    "Provision Site": { "main": [[{ "node": "Has Credentials?", "type": "main", "index": 0 }]] },
+    "Webhook Provision Site": {
+      "main": [
+        [
+          {
+            "node": "Provision Site",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Provision Site": {
+      "main": [
+        [
+          {
+            "node": "Has Credentials?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Has Credentials?": {
       "main": [
-        [{ "node": "Store Encrypted Credentials via Worker", "type": "main", "index": 0 }],
-        []
+        [
+          {
+            "node": "Store Encrypted Credentials via Worker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Provisioned Site (No Creds)",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },
