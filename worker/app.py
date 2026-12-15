@@ -16,6 +16,7 @@ from worker import store
 from worker.bot_check import check_bot_access
 from worker.cro_audit import audit_cro_ux
 from worker.indexnow import ping_indexnow
+from worker.llm_orchestrator import LLMOrchestratorError, TokenCapExceededError, complete as llm_complete
 from worker.llms_txt import build_llms_txt_item
 from worker.sanitize import sanitize_html
 from worker.schema_gate import validate_and_deduplicate_json_ld
@@ -318,6 +319,34 @@ class BotCheckRequest(BaseModel):
 @app.post("/audit/bot-access", dependencies=[Depends(require_token)])
 def audit_bot_access(req: BotCheckRequest) -> dict:
     return check_bot_access(req.domain, include_training_bots=req.include_training_bots)
+
+
+class LLMCompleteRequest(BaseModel):
+    task: str = "tier2_fast"
+    site_id: str | None = None
+    workflow: str = "unknown"
+    messages: list[dict[str, Any]]
+    temperature: float = 0.3
+    max_tokens: int = 2000
+    json_mode: bool = False
+
+
+@app.post("/llm/complete", dependencies=[Depends(require_token)])
+def llm_complete_route(req: LLMCompleteRequest) -> Any:
+    try:
+        return llm_complete(
+            task=req.task,
+            messages=req.messages,
+            site_id=req.site_id,
+            workflow=req.workflow,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
+            json_mode=req.json_mode,
+        )
+    except TokenCapExceededError:
+        return JSONResponse(status_code=429, content={"error": "monthly_token_cap_exceeded"})
+    except LLMOrchestratorError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 class CroUxAuditRequest(BaseModel):

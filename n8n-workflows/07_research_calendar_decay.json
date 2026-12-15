@@ -146,7 +146,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        1640,
+        2040,
         300
       ],
       "credentials": {
@@ -171,6 +171,48 @@
         480
       ],
       "webhookId": "research-calendar"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/llm/complete",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ task: 'tier2_fast', site_id: $json.site_id, workflow: 'wf07_research_calendar', temperature: 0.2, max_tokens: 400, json_mode: true, messages: [{ role: 'system', content: 'Return strict JSON: { \"target_keyword\": \"...\", \"angle\": \"...\" }. Refine a concise high-intent SEO/AEO target keyword based on the competitor brief.' }, { role: 'user', content: 'Seed keyword: ' + $json.target_keyword + '\\nBrief: ' + String($json.brief_json || '').slice(0, 1500) }] }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "w07_llm_enrich",
+      "onError": "continueRegularOutput",
+      "name": "Enrich Brief via LLM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const baseItems = $('Build Calendar Brief').all();\nconst llmItems = $input.all();\nreturn baseItems.map((b, i) => {\n  const row = { ...b.json };\n  try {\n    const raw = llmItems[i]?.json?.content;\n    if (raw) {\n      const parsed = JSON.parse(raw);\n      if (parsed.target_keyword && String(parsed.target_keyword).trim().length >= 5) {\n        row.target_keyword = String(parsed.target_keyword).trim().slice(0, 120);\n        row.target_slug = row.target_keyword.toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || row.target_slug;\n      }\n      if (parsed.angle) {\n        const brief = JSON.parse(row.brief_json || '{}');\n        brief.editorial_angle = String(parsed.angle).slice(0, 300);\n        brief.llm_model = llmItems[i]?.json?.model_used || 'tier2_fast';\n        row.brief_json = JSON.stringify(brief);\n      }\n    }\n  } catch {}\n  return { json: row };\n});"
+      },
+      "id": "w07_merge_enrich",
+      "name": "Merge Enriched Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        300
+      ]
     }
   ],
   "connections": {
@@ -233,7 +275,7 @@
       "main": [
         [
           {
-            "node": "Queue Brief in Calendar",
+            "node": "Enrich Brief via LLM",
             "type": "main",
             "index": 0
           }
@@ -245,6 +287,28 @@
         [
           {
             "node": "Load Active Sites & Seeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich Brief via LLM": {
+      "main": [
+        [
+          {
+            "node": "Merge Enriched Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Enriched Brief": {
+      "main": [
+        [
+          {
+            "node": "Queue Brief in Calendar",
             "type": "main",
             "index": 0
           }

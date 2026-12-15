@@ -10,7 +10,7 @@ All services run on the `seo_net` Docker bridge network:
 |---|---|---|---|
 | `seo_postgres` | `postgres:16-alpine` | `postgres:5432` (host `127.0.0.1:5432`) | Hosts two DBs: `seo_brain` (app data) and `n8n` (workflow/execution metadata) |
 | `seo_n8n` | `n8nio/n8n:2.50.7` | `n8n:5678` (host `127.0.0.1:5678` via override) | Orchestrates WF 01–10 + WF 99; uses DB role `seo_app` |
-| `seo_worker` | `worker/Dockerfile` | `worker:8000` (`/health`, `/publish`, `/rollback`, `/undo`, `/snapshot`, `/sync`, `/validate-schema`, `/audit/aeo`, `/audit/bot-access`, `/audit/cro-ux`, `/sync/search-metrics`, `/discover-subdomains`) | FastAPI worker; uses DB role `seo_worker`, envelope-encrypts `site_credentials` (`VAULT_KEY` + optional `CREDENTIALS_ENCRYPTION_KEY`), JSON-LD gate, 301 guard, IndexNow ping, auto `llms.txt`, passive+active subdomain discovery & CMS fingerprinting, headless DOM + multimodal vision CRO/UX auditor; auth via `WORKER_TOKEN` |
+| `seo_worker` | `worker/Dockerfile` | `worker:8000` (`/health`, `/publish`, `/rollback`, `/undo`, `/snapshot`, `/sync`, `/validate-schema`, `/audit/aeo`, `/audit/bot-access`, `/audit/cro-ux`, `/sync/search-metrics`, `/discover-subdomains`, `/llm/complete`) | FastAPI worker; uses DB role `seo_worker`, centralized LLM Model Orchestrator (`tier1_writer`, `tier1_vision`, `tier2_fast` with fallback chains & per-site token caps), envelope-encrypts `site_credentials` (`VAULT_KEY` + optional `CREDENTIALS_ENCRYPTION_KEY`), JSON-LD gate, 301 guard, IndexNow ping, auto `llms.txt`, passive+active subdomain discovery & CMS fingerprinting, headless DOM + multimodal vision CRO/UX auditor; auth via `WORKER_TOKEN` |
 | `seo_extractor` | `worker/Dockerfile` | `extractor:8000` (`/health`, `/extract`) | Isolated Trafilatura/HTML extractor (`adapters.shared.extractor_client:app`); auth via separate `EXTRACTOR_TOKEN` |
 | `seo_searxng` | `searxng/searxng` | `searxng:8080` (`/search?format=json`, `/healthz`) | Self-hosted SERP metasearch for WF 07 competitor research |
 | `seo_crawl4ai` | `unclecode/crawl4ai:latest` | `crawl4ai:11235` (`/health`) | Headless browser crawler (profile `crawler`), auth via `CRAWL4AI_API_TOKEN` |
@@ -18,11 +18,11 @@ All services run on the `seo_net` Docker bridge network:
 
 ## PostgreSQL Schema (`seo_brain`)
 
-Key tables (defined in `db/schema.sql` + `db/migrations/001`–`011`):
-- **Multi-tenancy & RBAC**: `tenants`, `users`, `sites` (includes nullable `parent_domain` for brand grouping across subdomains, migration 010), `user_site_access`, `site_credentials` (encrypted vault, isolated to `seo_worker` role via migration 005), `telegram_onboarding_state` (guided `/addsite` / `/editsite` state, migration 008).
+Key tables (defined in `db/schema.sql` + `db/migrations/001`–`012`):
+- **Multi-tenancy & RBAC**: `tenants`, `users`, `sites` (includes nullable `parent_domain` for brand grouping across subdomains, migration 010; `llm_tier` & `monthly_token_cap`, migration 012), `user_site_access`, `site_credentials` (encrypted vault, isolated to `seo_worker` role via migration 005), `telegram_onboarding_state` (guided `/addsite` / `/editsite` state, migration 008).
 - **Content Pipeline**: `content_calendar` (PK `calendar_id`, unique `(site_id, language, target_keyword)`, columns include `scheduled_date`, `status`, `brief_json`, `draft_payload`, `draft_version`, `draft_title`, `draft_body_html`, `draft_json_ld`, `draft_attempts`, `transient_retries`, `updated_at` — note: **no `created_at` column**).
 - **Site Brain & Rollback**: `site_brain_items` (synced CMS pages/posts + auto-generated `system_llms_txt` row), `pre_edit_snapshot` (rollback snapshots for `/undo`), `store_glossary`, `store_feedback_rules`.
-- **Audits, Metrics & Alerts**: `weekly_audit_reports`, `technical_seo_plans` (P0/P1/P2 plans, migration 009), `cro_ux_audits` (headless DOM + multimodal vision CRO/UX scores & plans, migration 011), `geo_citation_checks` (share-of-voice probes, migration 009), `search_performance_metrics` (GSC + Bing Webmaster metrics, migration 009), `search_cwv_metrics`, `ctr_experiments`, `alert_profiles`, `alert_log`.
+- **Audits, Metrics & Alerts**: `weekly_audit_reports`, `technical_seo_plans` (P0/P1/P2 plans, migration 009), `cro_ux_audits` (headless DOM + multimodal vision CRO/UX scores & plans, migration 011), `llm_usage_logs` (centralized LLM token/cost/fallback telemetry, migration 012), `geo_citation_checks` (share-of-voice probes, migration 009), `search_performance_metrics` (GSC + Bing Webmaster metrics, migration 009), `search_cwv_metrics`, `ctr_experiments`, `alert_profiles`, `alert_log`.
 - **Prompt Skills**: `agent_skills` (synced from `skills/*.md` via `scripts/sync_skills_to_pg.py`; 8 active skills).
 
 ## Workflow Map (`n8n-workflows/`)

@@ -49,7 +49,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const ctx = $json;\nif (!ctx.site_id) return [];\nconst systemPrompt = [\n  'You are an expert SEO/GEO/AEO On-Page & E-Commerce CRO Optimizer.',\n  ctx.combined_skills || '',\n  'Return ONLY a valid JSON object with keys: title, meta_title, meta_description, body_html, json_ld, change_summary.',\n  'STRICT: body_html must be clean semantic HTML without <script> tags. json_ld must be a valid Schema.org JSON object (e.g. Product, WebPage, or Article) or null.'\n].join('\\n\\n');\nconst userPrompt = [\n  `Domain: ${ctx.domain} (${ctx.platform_adapter})`,\n  `Target URL: ${ctx.target_url}`,\n  `Optimization Mode: ${ctx.mode} (pdp | meta | context)`,\n  `User Instructions: ${ctx.instructions || 'Optimize title, meta description, AEO answer block, and conversion copy while preserving factual accuracy.'}`,\n  `Language: ${ctx.language} (Arabic dialect if ar: ${ctx.ar_dialect || 'msa'})`,\n  '',\n  '--- EXISTING PAGE CONTEXT ---',\n  `Title: ${ctx.prior_title || 'N/A'}`,\n  `Meta Title: ${ctx.prior_meta_title || 'N/A'}`,\n  `Meta Description: ${ctx.prior_meta_description || 'N/A'}`,\n  `Body Excerpt: ${String(ctx.prior_body_text || '').slice(0, 4500)}`\n].join('\\n');\n\nreturn [{\n  json: {\n    ...ctx,\n    request_body: {\n      model: 'openrouter/free',\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
+        "jsCode": "const ctx = $json;\nif (!ctx.site_id) return [];\nconst systemPrompt = [\n  'You are an expert SEO/GEO/AEO On-Page & E-Commerce CRO Optimizer.',\n  ctx.combined_skills || '',\n  'Return ONLY a valid JSON object with keys: title, meta_title, meta_description, body_html, json_ld, change_summary.',\n  'STRICT: body_html must be clean semantic HTML without <script> tags. json_ld must be a valid Schema.org JSON object (e.g. Product, WebPage, or Article) or null.'\n].join('\\n\\n');\nconst userPrompt = [\n  `Domain: ${ctx.domain} (${ctx.platform_adapter})`,\n  `Target URL: ${ctx.target_url}`,\n  `Optimization Mode: ${ctx.mode} (pdp | meta | context)`,\n  `User Instructions: ${ctx.instructions || 'Optimize title, meta description, AEO answer block, and conversion copy while preserving factual accuracy.'}`,\n  `Language: ${ctx.language} (Arabic dialect if ar: ${ctx.ar_dialect || 'msa'})`,\n  '',\n  '--- EXISTING PAGE CONTEXT ---',\n  `Title: ${ctx.prior_title || 'N/A'}`,\n  `Meta Title: ${ctx.prior_meta_title || 'N/A'}`,\n  `Meta Description: ${ctx.prior_meta_description || 'N/A'}`,\n  `Body Excerpt: ${String(ctx.prior_body_text || '').slice(0, 4500)}`\n].join('\\n');\n\nreturn [{\n  json: {\n    ...ctx,\n    request_body: {\n      task: 'tier1_writer',\n      site_id: ctx.site_id,\n      workflow: 'wf08_onpage_optimize',\n      temperature: 0.3,\n      max_tokens: 2600,\n      json_mode: true,\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
       },
       "id": "w08_prompt",
       "name": "Build Optimization Prompt",
@@ -63,7 +63,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "url": "http://worker:8000/llm/complete",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
@@ -84,14 +84,14 @@
       ],
       "credentials": {
         "httpHeaderAuth": {
-          "id": "<OPENROUTER_CREDENTIAL_ID>",
-          "name": "OpenRouter Auth"
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
         }
       }
     },
     {
       "parameters": {
-        "jsCode": "const ctx = $('Build Optimization Prompt').item.json;\nlet parsed = null;\ntry {\n  const raw = $json.choices?.[0]?.message?.content;\n  if (raw) {\n    parsed = JSON.parse(raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim());\n  }\n} catch {}\nif (!parsed || typeof parsed !== 'object') {\n  throw new Error('Optimization LLM returned invalid JSON: ' + String($json.error?.message || $json.error || 'empty').slice(0, 200));\n}\nconst bodyHtml = String(parsed.body_html || ctx.prior_body_text || '').replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, '').trim();\nconst assetType = ctx.mode === 'pdp' ? 'pdp_rewrite' : (ctx.mode === 'meta' ? 'meta_ctr' : 'content_refresh');\nreturn [{\n  json: {\n    ...ctx,\n    asset_type: assetType,\n    draft_title: parsed.title || ctx.prior_title || ctx.target_slug,\n    draft_meta_title: parsed.meta_title || parsed.title || ctx.prior_meta_title || '',\n    draft_meta_description: parsed.meta_description || ctx.prior_meta_description || '',\n    draft_body_html: bodyHtml,\n    raw_json_ld: parsed.json_ld || null,\n    change_summary: parsed.change_summary || 'Optimized on-page SEO/AEO copy and metadata.',\n    tokens_used: $json.usage?.total_tokens || 0\n  }\n}];"
+        "jsCode": "const ctx = $('Build Optimization Prompt').item.json;\nlet parsed = null;\ntry {\n  const raw = $json.content || $json.choices?.[0]?.message?.content;\n  if (raw) {\n    parsed = JSON.parse(raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim());\n  }\n} catch {}\nif (!parsed || typeof parsed !== 'object') {\n  throw new Error('Optimization LLM returned invalid JSON: ' + String($json.error?.message || $json.error || 'empty').slice(0, 200));\n}\nconst bodyHtml = String(parsed.body_html || ctx.prior_body_text || '').replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, '').trim();\nconst assetType = ctx.mode === 'pdp' ? 'pdp_rewrite' : (ctx.mode === 'meta' ? 'meta_ctr' : 'content_refresh');\nreturn [{\n  json: {\n    ...ctx,\n    asset_type: assetType,\n    draft_title: parsed.title || ctx.prior_title || ctx.target_slug,\n    draft_meta_title: parsed.meta_title || parsed.title || ctx.prior_meta_title || '',\n    draft_meta_description: parsed.meta_description || ctx.prior_meta_description || '',\n    draft_body_html: bodyHtml,\n    raw_json_ld: parsed.json_ld || null,\n    change_summary: parsed.change_summary || 'Optimized on-page SEO/AEO copy and metadata.',\n    tokens_used: $json.usage?.total_tokens || 0\n  }\n}];"
       },
       "id": "w08_parse",
       "name": "Parse Optimization Output",

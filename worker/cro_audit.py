@@ -11,6 +11,8 @@ from typing import Any
 
 import httpx
 
+from worker.llm_orchestrator import complete as llm_complete
+
 log = logging.getLogger("worker.cro_audit")
 
 _DOM_TELEMETRY_JS = r"""
@@ -281,13 +283,8 @@ def _run_vision_critique(
     dom_metrics: dict[str, Any],
     desktop_b64: str | None,
     mobile_b64: str | None,
+    site_id: str | None = None,
 ) -> dict[str, Any] | None:
-    api_key = (os.environ.get("OPENROUTER_API_KEY") or os.environ.get("LLM_API_KEY") or "").strip()
-    if not api_key or api_key.upper().startswith("CHANGE_ME"):
-        return None
-    base_url = (os.environ.get("LLM_API_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
-    model = (os.environ.get("CRO_VISION_MODEL") or "google/gemini-2.0-flash-001").strip()
-
     content_parts: list[dict[str, Any]] = [
         {
             "type": "text",
@@ -306,26 +303,22 @@ def _run_vision_critique(
         content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{mobile_b64}"}})
 
     try:
-        with httpx.Client(timeout=45.0) as client:
-            resp = client.post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": model,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": "You are a Principal CRO & Product Design Auditor. Return strict JSON only."},
-                        {"role": "user", "content": content_parts},
-                    ],
-                },
-            )
-            resp.raise_for_status()
-            raw = resp.json()["choices"][0]["message"]["content"]
-            cleaned = re.sub(r"^```json\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
-            parsed = json.loads(cleaned)
-            if isinstance(parsed, dict) and "overall_score" in parsed:
-                parsed["vision_model"] = model
-                return parsed
+        res = llm_complete(
+            task="tier1_vision",
+            site_id=site_id,
+            workflow="worker_cro_audit",
+            messages=[
+                {"role": "system", "content": "You are a Principal CRO & Product Design Auditor. Return strict JSON only."},
+                {"role": "user", "content": content_parts},
+            ],
+            temperature=0.2,
+            max_tokens=1600,
+            json_mode=True,
+        )
+        parsed = json.loads(res["content"])
+        if isinstance(parsed, dict) and "overall_score" in parsed:
+            parsed["vision_model"] = res.get("model_used", "vision")
+            return parsed
     except Exception as exc:
         log.warning("Vision CRO critique skipped/failed for %s: %s", url, exc)
     return None
