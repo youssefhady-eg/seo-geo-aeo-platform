@@ -43,7 +43,13 @@ Key tables (defined in `db/schema.sql` + `db/migrations/001`–`008`):
 
 ## Adapters & Skills
 
-- `adapters/registry.py` registers live CMS adapters (`ADAPTERS`). Currently `"wordpress"` (`WordPressAdapter`) and `"custom"` (`CustomAdapter` — FreeCrawl/HTTP sitemap sync + copy-ready package fallback) are registered; `salla`, `shopify`, `vondera`, and `zid` contain scaffold/helper modules not yet wired into `ADAPTERS`.
+- `adapters/registry.py` registers all 6 CMS adapters (`ADAPTERS`):
+  - `wordpress` (`WordPressAdapter`): `sync`, `snapshot`, `publish`, `undo` — creds: `app_user`, `app_password`
+  - `custom` (`CustomAdapter`): `sync` (FreeCrawl / HTTP sitemap fallback), `publish` (copy-ready package) — no creds required
+  - `shopify` (`ShopifyAdapter`): `sync`, `snapshot`, `publish`, `undo` — creds: `admin_access_token` (optional: `shop_domain`, `blog_id`, `api_version`)
+  - `vondera` (`VonderaAdapter`): `sync`, `publish` (MCP + copy-ready fallback) — creds: `api_key` (optional: `mcp_endpoint`, `mcp_token`)
+  - `salla` (`SallaAdapter`): `sync`, `snapshot`, `publish` (product SEO + copy-ready fallback), `undo` — creds: `oauth_token`
+  - `zid` (`ZidAdapter`): `sync`, `publish` (copy-ready fallback) — creds: `manager_token`, `access_token`
 - `skills/*.md` holds the 8 editorial/research skill prompts mirrored into `seo_brain.agent_skills`.
 
 ## Deploying n8n Workflows Cleanly (Do Not Pollute Git)
