@@ -10,7 +10,7 @@ All services run on the `seo_net` Docker bridge network:
 |---|---|---|---|
 | `seo_postgres` | `postgres:16-alpine` | `postgres:5432` (host `127.0.0.1:5432`) | Hosts two DBs: `seo_brain` (app data) and `n8n` (workflow/execution metadata) |
 | `seo_n8n` | `n8nio/n8n:2.50.7` | `n8n:5678` (host `127.0.0.1:5678` via override) | Orchestrates WF 01–10 + WF 99; uses DB role `seo_app` |
-| `seo_worker` | `worker/Dockerfile` | `worker:8000` (`/health`, `/publish`, `/rollback`, `/undo`, `/snapshot`, `/sync`, `/validate-schema`, `/audit/aeo`, `/audit/bot-access`, `/sync/search-metrics`) | FastAPI worker; uses DB role `seo_worker`, envelope-encrypts `site_credentials` (`VAULT_KEY` + optional `CREDENTIALS_ENCRYPTION_KEY`), JSON-LD gate, 301 guard, IndexNow ping, auto `llms.txt`; auth via `WORKER_TOKEN` |
+| `seo_worker` | `worker/Dockerfile` | `worker:8000` (`/health`, `/publish`, `/rollback`, `/undo`, `/snapshot`, `/sync`, `/validate-schema`, `/audit/aeo`, `/audit/bot-access`, `/sync/search-metrics`, `/discover-subdomains`) | FastAPI worker; uses DB role `seo_worker`, envelope-encrypts `site_credentials` (`VAULT_KEY` + optional `CREDENTIALS_ENCRYPTION_KEY`), JSON-LD gate, 301 guard, IndexNow ping, auto `llms.txt`, passive+active subdomain discovery & CMS fingerprinting; auth via `WORKER_TOKEN` |
 | `seo_extractor` | `worker/Dockerfile` | `extractor:8000` (`/health`, `/extract`) | Isolated Trafilatura/HTML extractor (`adapters.shared.extractor_client:app`); auth via separate `EXTRACTOR_TOKEN` |
 | `seo_searxng` | `searxng/searxng` | `searxng:8080` (`/search?format=json`, `/healthz`) | Self-hosted SERP metasearch for WF 07 competitor research |
 | `seo_crawl4ai` | `unclecode/crawl4ai:latest` | `crawl4ai:11235` (`/health`) | Headless browser crawler (profile `crawler`), auth via `CRAWL4AI_API_TOKEN` |
@@ -18,8 +18,8 @@ All services run on the `seo_net` Docker bridge network:
 
 ## PostgreSQL Schema (`seo_brain`)
 
-Key tables (defined in `db/schema.sql` + `db/migrations/001`–`009`):
-- **Multi-tenancy & RBAC**: `tenants`, `users`, `sites`, `user_site_access`, `site_credentials` (encrypted vault, isolated to `seo_worker` role via migration 005), `telegram_onboarding_state` (guided `/addsite` / `/editsite` state, migration 008).
+Key tables (defined in `db/schema.sql` + `db/migrations/001`–`010`):
+- **Multi-tenancy & RBAC**: `tenants`, `users`, `sites` (includes nullable `parent_domain` for brand grouping across subdomains, migration 010), `user_site_access`, `site_credentials` (encrypted vault, isolated to `seo_worker` role via migration 005), `telegram_onboarding_state` (guided `/addsite` / `/editsite` state, migration 008).
 - **Content Pipeline**: `content_calendar` (PK `calendar_id`, unique `(site_id, language, target_keyword)`, columns include `scheduled_date`, `status`, `brief_json`, `draft_payload`, `draft_version`, `draft_title`, `draft_body_html`, `draft_json_ld`, `draft_attempts`, `transient_retries`, `updated_at` — note: **no `created_at` column**).
 - **Site Brain & Rollback**: `site_brain_items` (synced CMS pages/posts + auto-generated `system_llms_txt` row), `pre_edit_snapshot` (rollback snapshots for `/undo`), `store_glossary`, `store_feedback_rules`.
 - **Audits, Metrics & Alerts**: `weekly_audit_reports`, `technical_seo_plans` (P0/P1/P2 plans, migration 009), `geo_citation_checks` (share-of-voice probes, migration 009), `search_performance_metrics` (GSC + Bing Webmaster metrics, migration 009), `search_cwv_metrics`, `ctr_experiments`, `alert_profiles`, `alert_log`.
@@ -29,15 +29,15 @@ Key tables (defined in `db/schema.sql` + `db/migrations/001`–`009`):
 
 | WF | Repo File | Trigger(s) | Webhook Path | Purpose |
 |---|---|---|---|---|
-| 01 | `01_add_provision_site.json` | Webhook | `provision-site` | Add/provision site, RBAC, encrypted vault creds, initial sync |
+| 01 | `01_add_provision_site.json` | Webhook | `provision-site` | Add/provision site (with optional `parent_domain`), RBAC, encrypted vault creds, initial sync |
 | 02 | `02_sync_site_brain.json` | Cron + Webhook | `sync-site-brain` | Sync CMS content into `site_brain_items` |
-| 03 | `03_weekly_audit_cwv_geo_aeo.json` | Cron + Webhook | `run-audit-report` | Weekly & on-demand Technical SEO P0/P1/P2 Plan, PageSpeed CWV, AI bot 403 check, GEO citation probe |
+| 03 | `03_weekly_audit_cwv_geo_aeo.json` | Cron + Webhook | `run-audit-report` | Weekly & on-demand Technical SEO P0/P1/P2 Plan (excluding utility/auth/legal paths from thin-content flags), PageSpeed CWV, AI bot 403 check, GEO citation probe |
 | 04 | `04_daily_alerts_site_guard.json` | Cron | — | Daily `robots.txt` + live AI/search bot 403 WAF checks (5 alert profiles) |
-| 05 | `05_monthly_client_report.json` | Cron | — | Monthly outcomes, GEO citation share & GSC/Bing metrics + Telegram internal review gate |
-| 06 | `06_high_volume_blog_pipeline.json` | Cron | — | Dequeue `content_calendar` (`queued`), draft EN/AR posts with bidirectional internal links & media check, send HTML Telegram approval card |
+| 05 | `05_monthly_client_report.json` | Cron | — | Monthly brand-grouped outcomes (rolling up `parent_domain` subdomains), GEO citation share & GSC/Bing metrics + Telegram internal review gate |
+| 06 | `06_high_volume_blog_pipeline.json` | Cron | — | Dequeue `content_calendar` (`queued`), draft EN/AR posts with cross-subdomain bidirectional internal links & media check, send HTML Telegram approval card |
 | 07 | `07_research_calendar_decay.json` | Cron + Webhook | `research-calendar` | SearXNG + Extractor competitor research -> queue brief in `content_calendar` |
 | 08 | `08_onpage_pdp_meta_refresh.json` | Webhook | `onpage-optimize` | On-page / PDP / meta optimization with Site Brain context, JSON-LD gate, pre-edit snapshot & approval card |
-| 09 | `09_telegram_site_brain_chat.json` | Telegram Trigger | Telegram webhook | RBAC Telegram Command Center + EN/AR LLM Intent Router (`/help`, `/sites`, `/addsite`, `/editsite`, `/cancel`, `/report`, `/audit`, `/queue`, `/pending`, `/approve`, `/reject`, `/draft`, `/optimize`, `/sync`, `/research`, `/status`, `/undo`, plus confirmation-guarded NLP intents) |
+| 09 | `09_telegram_site_brain_chat.json` | Telegram Trigger | Telegram webhook | RBAC Telegram Command Center + EN/AR LLM Intent Router (`/help`, `/sites`, `/addsite` with subdomain selector, `/editsite`, `/discover`, `/cancel`, `/report`, `/audit`, `/queue`, `/pending`, `/approve`, `/reject`, `/draft`, `/optimize`, `/sync`, `/research`, `/status`, `/undo`, plus confirmation-guarded NLP intents) |
 | 10 | `10_reconcile_stuck_items.json` | Cron | — | Reconcile stuck `drafting`/`publishing` items and alert admin |
 | 99 | `99_global_error_handler.json` | Error Trigger | — | Global n8n error handler -> Telegram admin alert |
 
@@ -77,7 +77,7 @@ Notes:
 ## Natural Language LLM Intent Router (`WF 09`)
 
 Free-text Telegram messages (EN or AR, outside active `/addsite`/`/editsite` sessions) are classified via OpenRouter into strict JSON `{ intent, domain, args, requires_confirmation, reply_language, clarify_question }` scoped to the user's RBAC `user_site_access` domains:
-- **Auto-dispatched safe intents**: `status`, `sites`, `pending`, `queue`, `sync`, `audit`, `report`, `research`, `draft`, `optimize`, `site_brain_qa`, `clarify`.
+- **Auto-dispatched safe intents**: `status`, `sites`, `pending`, `queue`, `sync`, `audit`, `report`, `research`, `draft`, `optimize`, `discover`, `site_brain_qa`, `clarify`.
 - **Confirmation-guarded mutating intents** (require inline `✅ Confirm` / `❌ Cancel` button click): `approve`, `reject`, `undo`, `addsite`, `editsite`.
 
 ## Automated Database Backups (`scripts/backup_db.py`)

@@ -19,6 +19,7 @@ from worker.llms_txt import build_llms_txt_item
 from worker.sanitize import sanitize_html
 from worker.schema_gate import validate_and_deduplicate_json_ld
 from worker.search_connectors import sync_bing_metrics, sync_gsc_metrics
+from worker.subdomains import discover_subdomains
 from worker.audit import run_aeo_audit
 from typing import Any
 
@@ -316,6 +317,15 @@ class BotCheckRequest(BaseModel):
 @app.post("/audit/bot-access", dependencies=[Depends(require_token)])
 def audit_bot_access(req: BotCheckRequest) -> dict:
     return check_bot_access(req.domain, include_training_bots=req.include_training_bots)
+
+
+class DiscoverSubdomainsRequest(BaseModel):
+    domain: str
+
+
+@app.post("/discover-subdomains", dependencies=[Depends(require_token)])
+def discover_subdomains_route(req: DiscoverSubdomainsRequest) -> dict:
+    return discover_subdomains(req.domain)
 
 
 class SearchMetricsSyncRequest(BaseModel):

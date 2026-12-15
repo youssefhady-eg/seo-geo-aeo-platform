@@ -23,6 +23,7 @@
       - ../db/migrations/007_transient_retries.sql:/docker-entrypoint-initdb.d/10_mig_007.sql:ro
       - ../db/migrations/008_telegram_onboarding_state.sql:/docker-entrypoint-initdb.d/11_mig_008.sql:ro
       - ../db/migrations/009_technical_plans_geo_search.sql:/docker-entrypoint-initdb.d/12_mig_009.sql:ro
+      - ../db/migrations/010_subdomain_parent_grouping.sql:/docker-entrypoint-initdb.d/13_mig_010.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
