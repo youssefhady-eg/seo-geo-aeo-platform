@@ -165,19 +165,32 @@ def _repair_json(raw: str) -> str:
     raise ValueError("LLM output is not valid JSON")
 
 
-def _resolve_chain(task: str, site_tier: str, json_mode: bool = False) -> list[str]:
+def _resolve_chain(task: str, json_mode: bool = False) -> list[str]:
     profiles = _load_profiles()
-    base_chain = profiles.get(task) or profiles["tier2_fast"]
+    base_chain = list(profiles.get(task) or profiles["tier2_fast"])
     llm_mode = (os.environ.get("LLM_MODE") or "free").strip().lower()
     free_model = (os.environ.get("LLM_FREE_MODEL") or "openrouter/free").strip()
 
-    # Only prepend openrouter/free for non-vision, non-JSON prose calls;
-    # structured JSON and vision calls start on the reliable primary to avoid failover latency.
-    if task != "tier1_vision" and not json_mode and (llm_mode == "free" or site_tier == "free"):
-        return [free_model] + [m for m in base_chain if m != free_model]
-    if free_model not in base_chain:
-        return [*base_chain, free_model]
-    return base_chain
+    if task == "tier1_vision":
+        # Vision needs a multimodal model; a free text model is not a usable fallback.
+        return base_chain
+
+    # Keep the free model as the last-resort safety net, never ahead of a paid primary.
+    chain = [m for m in base_chain if m != free_model]
+    if free_model:
+        chain.append(free_model)
+
+    # Free-first is an explicit deployment mode (LLM_MODE=free) and only for prose calls;
+    # structured JSON calls stay on the reliable primary to avoid failover latency.
+    if llm_mode == "free" and not json_mode:
+        return [free_model] + [m for m in chain if m != free_model]
+    return chain
+
+
+def _intended_primary(task: str) -> str:
+    """First-choice model configured for this task, regardless of free-first mode."""
+    profiles = _load_profiles()
+    return (profiles.get(task) or profiles["tier2_fast"])[0]
 
 
 def complete(
@@ -214,12 +227,15 @@ def complete(
         )
         raise TokenCapExceededError("monthly_token_cap_exceeded")
 
-    chain = _resolve_chain(task, site_tier, json_mode=json_mode)
+    chain = _resolve_chain(task, json_mode=json_mode)
+    intended_primary = _intended_primary(task)
     last_err = "no models in chain"
     t0 = time.monotonic()
 
     for idx, model in enumerate(chain):
-        fallback_used = idx > 0
+        # Telemetry must flag "answered by something other than the configured primary",
+        # including a free-first downgrade at attempt 0.
+        fallback_used = model != intended_primary
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -297,7 +313,7 @@ def complete(
         workflow_name=workflow,
         task_profile=task,
         model_used=chain[-1] if chain else "none",
-        fallback_used=len(chain) > 1,
+        fallback_used=(chain[-1] != intended_primary) if chain else False,
         prompt_tokens=0,
         completion_tokens=0,
         estimated_cost_usd=0.0,

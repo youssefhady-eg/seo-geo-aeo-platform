@@ -30,10 +30,32 @@ _RETRY_BACKOFF_S = 1.0
 _SITEMAP_DEPTH_LIMIT = 1
 _MAX_CHILD_SITEMAPS = 25
 _MAX_DISCOVERED_URLS = 5000
-_EN_TIER_PENALTY = 10
-_UNCLASSIFIED_DEEP_TIER = 6
-_PRIORITY_TIER_1_SEGMENTS = frozenset({"vs", "switch", "tools", "ecosystem"})
-_PRIORITY_TIER_BY_FIRST_SEGMENT = {"blogs": 2, "integrations": 3, "egypt": 4, "help": 5}
+_LOCALE_TIER_OFFSET = 10
+_MID_DEPTH_TIER = 4
+_TIER_1_SEGMENTS = frozenset({
+    "pricing", "plans", "products", "services", "solutions", "features",
+    "vs", "compare", "switch", "tools", "categories", "collections",
+})
+_TIER_2_SEGMENTS = frozenset({
+    "blog", "blogs", "articles", "news", "guides", "resources", "case-studies", "learn",
+})
+_TIER_3_SEGMENTS = frozenset({
+    "integrations", "apps", "plugins", "extensions", "ecosystem", "partners",
+})
+_TIER_5_SEGMENTS = frozenset({
+    "help", "support", "docs", "faq", "kb", "privacy", "terms", "refund", "cookie", "cookies",
+    "login", "signin", "signup", "sign-up", "register", "logout", "account", "delete-account",
+    "unsubscribe", "legal", "changelog",
+})
+_LOCALE_MIRROR_RE = re.compile(r"^/([a-z]{2})(?:-[a-z]{2})?(?=/|$)")
+# ISO 639-1 codes; guards the 2-letter locale regex from route slugs such as /vs.
+_LOCALE_CODES = frozenset({
+    "af", "am", "ar", "az", "be", "bg", "bn", "ca", "cs", "cy", "da", "de", "el", "en", "es",
+    "et", "eu", "fa", "fi", "fr", "ga", "gl", "gu", "he", "hi", "hr", "hu", "hy", "id", "is",
+    "it", "ja", "ka", "kk", "km", "kn", "ko", "lt", "lv", "mk", "ml", "mr", "ms", "my", "ne",
+    "nl", "no", "pa", "pl", "pt", "ro", "ru", "si", "sk", "sl", "so", "sq", "sr", "sv", "sw",
+    "ta", "te", "th", "tl", "tr", "uk", "ur", "uz", "vi", "zh",
+})
 
 
 def _clean_text(html: str) -> str:
@@ -102,30 +124,67 @@ def _parse_sitemap(text: str) -> tuple[str | None, list[str]]:
     return kind, locs
 
 
-def _url_priority_tier(url: str, include_en_first: bool = False) -> int:
+def _as_prefix_list(value: Any) -> tuple[str, ...]:
+    """Normalizes credentials prefix overrides into ('/foo', '/bar/baz') form."""
+    if not value:
+        return ()
+    items = value.split(",") if isinstance(value, str) else list(value) if isinstance(value, (list, tuple, set)) else []
+    return tuple(item for item in (str(v).strip().strip("/").lower() for v in items) if item)
+
+
+def _matches_prefix(path: str, prefixes: tuple[str, ...]) -> bool:
+    for prefix in prefixes:
+        candidate = f"/{prefix}"
+        if path == candidate or path.startswith(candidate + "/"):
+            return True
+    return False
+
+
+def _url_priority_tier(
+    url: str,
+    include_locale_mirrors_first: bool = False,
+    priority_prefixes: tuple[str, ...] = (),
+    deprioritize_prefixes: tuple[str, ...] = (),
+) -> int:
     """Sort key (lower = fetched first) for sitemap URL selection.
 
-    Tier 0 root/core (depth <= 1), 1 /vs|/switch|/tools|/ecosystem, 2 /blogs,
-    3 /integrations, 4 /egypt, 5 /help, 6 other deeper pages. `/en/*` mirrors get a
-    +10 tier offset so primary-language pages are covered first unless
-    include_en_first is set.
+    Tier 0 root/core (depth <= 1, excluding legal/utility), 1 commercial hubs
+    (/pricing, /products, /vs, /tools...), 2 editorial (/blog, /news...),
+    3 ecosystem (/integrations, /apps...), 4 other mid-depth pages,
+    5 support/docs/legal/utility. Locale mirrors (/en/..., /fr-ca/...) get a +10 tier
+    offset so primary-language pages are fetched first unless
+    include_locale_mirrors_first is set. Per-site overrides:
+    credentials["priority_prefixes"] -> tier 1, credentials["deprioritize_prefixes"] -> tier 5.
     """
-    segments = [s for s in urlparse(url).path.split("/") if s]
+    path = (urlparse(url).path or "/").lower()
     offset = 0
-    if segments and segments[0].lower() == "en":
-        segments = segments[1:]
-        if not include_en_first:
-            offset = _EN_TIER_PENALTY
-    first = segments[0].lower() if segments else ""
-    if first in _PRIORITY_TIER_1_SEGMENTS:
-        base = 1
-    elif first in _PRIORITY_TIER_BY_FIRST_SEGMENT:
-        base = _PRIORITY_TIER_BY_FIRST_SEGMENT[first]
-    elif len(segments) <= 1:
-        base = 0
+    mirror = _LOCALE_MIRROR_RE.match(path)
+    if mirror and mirror.group(1) in _LOCALE_CODES:
+        if not include_locale_mirrors_first:
+            offset = _LOCALE_TIER_OFFSET
+        path = path[mirror.end():] or "/"
+    path = path.rstrip("/") or "/"
+
+    if _matches_prefix(path, deprioritize_prefixes):
+        tier = 5
+    elif _matches_prefix(path, priority_prefixes):
+        tier = 1
     else:
-        base = _UNCLASSIFIED_DEEP_TIER
-    return base + offset
+        segments = [s for s in path.split("/") if s]
+        first = segments[0] if segments else ""
+        if first in _TIER_1_SEGMENTS:
+            tier = 1
+        elif first in _TIER_2_SEGMENTS:
+            tier = 2
+        elif first in _TIER_3_SEGMENTS:
+            tier = 3
+        elif first in _TIER_5_SEGMENTS:
+            tier = 5
+        elif len(segments) <= 1:
+            tier = 0
+        else:
+            tier = _MID_DEPTH_TIER
+    return tier + offset
 
 
 class CustomAdapter(Adapter):
@@ -225,8 +284,14 @@ class CustomAdapter(Adapter):
             elif err:
                 failures.append(f"homepage {err}")
 
-        include_en_first = bool(self.credentials.get("include_en_first"))
-        urls.sort(key=lambda u: _url_priority_tier(u, include_en_first))
+        include_locale_mirrors_first = bool(self.credentials.get("include_locale_mirrors_first"))
+        priority_prefixes = _as_prefix_list(self.credentials.get("priority_prefixes"))
+        deprioritize_prefixes = _as_prefix_list(self.credentials.get("deprioritize_prefixes"))
+        urls.sort(
+            key=lambda u: _url_priority_tier(
+                u, include_locale_mirrors_first, priority_prefixes, deprioritize_prefixes
+            )
+        )
         return urls[:max_pages]
 
     def sync(self) -> list[ContentItem]:
