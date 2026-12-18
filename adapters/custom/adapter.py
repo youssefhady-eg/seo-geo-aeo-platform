@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -24,6 +26,14 @@ _HREF_RE = re.compile(r'<a[^>]+href=["\']([^"\'#]+)["\']', re.IGNORECASE)
 _TAG_RE = re.compile(r"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>|<[^>]+>", re.IGNORECASE | re.DOTALL)
 _WS_RE = re.compile(r"\s+")
 _SKIP_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css", ".js", ".pdf", ".xml", ".json", ".zip")
+_RETRY_BACKOFF_S = 1.0
+_SITEMAP_DEPTH_LIMIT = 1
+_MAX_CHILD_SITEMAPS = 25
+_MAX_DISCOVERED_URLS = 5000
+_EN_TIER_PENALTY = 10
+_UNCLASSIFIED_DEEP_TIER = 6
+_PRIORITY_TIER_1_SEGMENTS = frozenset({"vs", "switch", "tools", "ecosystem"})
+_PRIORITY_TIER_BY_FIRST_SEGMENT = {"blogs": 2, "integrations": 3, "egypt": 4, "help": 5}
 
 
 def _clean_text(html: str) -> str:
@@ -51,6 +61,73 @@ def _make_ext_id(url: str) -> str:
     return f"custom_{digest}"
 
 
+def _is_retryable_status(status: int) -> bool:
+    return status == 429 or status >= 500
+
+
+def _fetch_with_retry(client: httpx.Client, url: str) -> tuple[httpx.Response | None, str | None]:
+    """GETs url, retrying once on transport errors, HTTP 429 or 5xx.
+
+    Returns (response, None) for any non-retryable response, or (None, reason)
+    when the request still failed after the retry.
+    """
+    reason: str | None = None
+    for attempt in range(2):
+        try:
+            resp = client.get(url)
+            if not _is_retryable_status(resp.status_code):
+                return resp, None
+            reason = f"HTTP {resp.status_code}"
+        except httpx.TransportError as exc:
+            reason = type(exc).__name__
+        except Exception as exc:
+            return None, type(exc).__name__
+        if attempt == 0:
+            time.sleep(_RETRY_BACKOFF_S)
+    return None, reason
+
+
+def _parse_sitemap(text: str) -> tuple[str | None, list[str]]:
+    """Returns ("sitemapindex" | "urlset", [locs]) or (None, []) for invalid XML."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None, []
+    kind = "sitemapindex" if root.tag.rsplit("}", 1)[-1].lower() == "sitemapindex" else "urlset"
+    locs = [
+        el.text.strip()
+        for el in root.iter()
+        if el.tag.rsplit("}", 1)[-1].lower() == "loc" and el.text and el.text.strip()
+    ]
+    return kind, locs
+
+
+def _url_priority_tier(url: str, include_en_first: bool = False) -> int:
+    """Sort key (lower = fetched first) for sitemap URL selection.
+
+    Tier 0 root/core (depth <= 1), 1 /vs|/switch|/tools|/ecosystem, 2 /blogs,
+    3 /integrations, 4 /egypt, 5 /help, 6 other deeper pages. `/en/*` mirrors get a
+    +10 tier offset so primary-language pages are covered first unless
+    include_en_first is set.
+    """
+    segments = [s for s in urlparse(url).path.split("/") if s]
+    offset = 0
+    if segments and segments[0].lower() == "en":
+        segments = segments[1:]
+        if not include_en_first:
+            offset = _EN_TIER_PENALTY
+    first = segments[0].lower() if segments else ""
+    if first in _PRIORITY_TIER_1_SEGMENTS:
+        base = 1
+    elif first in _PRIORITY_TIER_BY_FIRST_SEGMENT:
+        base = _PRIORITY_TIER_BY_FIRST_SEGMENT[first]
+    elif len(segments) <= 1:
+        base = 0
+    else:
+        base = _UNCLASSIFIED_DEEP_TIER
+    return base + offset
+
+
 class CustomAdapter(Adapter):
     platform = "custom"
     capabilities = Capabilities(sync=True, publish=True)
@@ -62,56 +139,98 @@ class CustomAdapter(Adapter):
         self.base_url = f"https://{clean}"
         self.credentials = credentials or {}
 
-    def _discover_urls(self, client: httpx.Client, max_pages: int) -> list[str]:
+    def _collect_sitemap_urls(self, client: httpx.Client, failures: list[str]) -> list[str]:
+        """Robots.txt `Sitemap:` entries first, else /sitemap.xml and /sitemap_index.xml."""
+        sitemaps: list[str] = []
+        robots, err = _fetch_with_retry(client, f"{self.base_url}/robots.txt")
+        if robots is not None and robots.status_code == 200:
+            for line in robots.text.splitlines():
+                m = re.match(r"^\s*sitemap\s*:\s*(\S+)", line, re.IGNORECASE)
+                if m and m.group(1) not in sitemaps:
+                    sitemaps.append(m.group(1))
+        elif robots is not None and robots.status_code >= 400:
+            failures.append(f"robots.txt HTTP {robots.status_code}")
+        elif err:
+            failures.append(f"robots.txt {err}")
+        if not sitemaps:
+            sitemaps = [f"{self.base_url}/sitemap.xml", f"{self.base_url}/sitemap_index.xml"]
+        return sitemaps
+
+    def _discover_urls(
+        self, client: httpx.Client, max_pages: int, failures: list[str] | None = None
+    ) -> list[str]:
+        failures = failures if failures is not None else []
         urls: list[str] = []
-        seen: set[str] = set()
+        seen_paths: set[str] = set()
+        own = self.domain.removeprefix("www.")
 
         def add(u: str) -> None:
             parsed = urlparse(u)
             if parsed.scheme not in ("http", "https"):
                 return
+            # Normalize www.<apex> to <apex> so apex and www never dedupe/duplicate separately.
             host = (parsed.hostname or "").lower().removeprefix("www.")
-            own = self.domain.removeprefix("www.")
             if host != own:
                 return
-            if any(parsed.path.lower().endswith(ext) for ext in _SKIP_EXT):
+            path = parsed.path.rstrip("/")
+            if any(path.lower().endswith(ext) for ext in _SKIP_EXT):
                 return
-            norm = f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/") or self.base_url
-            if norm not in seen:
-                seen.add(norm)
-                urls.append(norm)
+            if path in seen_paths:
+                return
+            seen_paths.add(path)
+            urls.append(f"{parsed.scheme}://{own}{path}")
 
         add(self.base_url)
 
-        # 1. Try sitemap.xml
-        try:
-            sm = client.get(f"{self.base_url}/sitemap.xml")
-            if sm.status_code == 200 and "<loc>" in sm.text:
-                root = ET.fromstring(sm.text)
-                for loc in root.iter():
-                    if loc.tag.endswith("loc") and loc.text:
-                        add(loc.text.strip())
-                        if len(urls) >= max_pages:
-                            return urls
-        except Exception:
-            pass
+        def consume_sitemap(sm_url: str, depth: int) -> None:
+            if len(urls) >= _MAX_DISCOVERED_URLS:
+                return
+            resp, err = _fetch_with_retry(client, sm_url)
+            if resp is None:
+                failures.append(f"sitemap {err}")
+                return
+            if resp.status_code >= 400:
+                failures.append(f"sitemap HTTP {resp.status_code}")
+                return
+            kind, locs = _parse_sitemap(resp.text)
+            if kind is None:
+                failures.append("sitemap parse error")
+                return
+            if kind == "sitemapindex":
+                if depth >= _SITEMAP_DEPTH_LIMIT:
+                    return
+                for child in locs[:_MAX_CHILD_SITEMAPS]:
+                    consume_sitemap(child, depth + 1)
+                return
+            for loc in locs:
+                add(loc)
+                if len(urls) >= _MAX_DISCOVERED_URLS:
+                    return
 
-        # 2. Fallback: extract internal links from homepage
+        for sm_url in self._collect_sitemap_urls(client, failures):
+            consume_sitemap(sm_url, 0)
+            if len(urls) >= _MAX_DISCOVERED_URLS:
+                break
+
+        # Fallback: extract internal links from homepage
         if len(urls) < max_pages:
-            try:
-                home = client.get(self.base_url)
-                if home.status_code == 200:
-                    for href in _HREF_RE.findall(home.text):
-                        add(urljoin(self.base_url + "/", href.strip()))
-                        if len(urls) >= max_pages:
-                            break
-            except Exception:
-                pass
+            home, err = _fetch_with_retry(client, self.base_url)
+            if home is not None and home.status_code == 200:
+                for href in _HREF_RE.findall(home.text):
+                    add(urljoin(self.base_url + "/", href.strip()))
+                    if len(urls) >= max_pages:
+                        break
+            elif home is not None and home.status_code >= 400:
+                failures.append(f"homepage HTTP {home.status_code}")
+            elif err:
+                failures.append(f"homepage {err}")
 
+        include_en_first = bool(self.credentials.get("include_en_first"))
+        urls.sort(key=lambda u: _url_priority_tier(u, include_en_first))
         return urls[:max_pages]
 
     def sync(self) -> list[ContentItem]:
-        max_pages = int(self.credentials.get("max_pages") or 25)
+        max_pages = int(self.credentials.get("max_pages") or 160)
         freecrawl_url = self.credentials.get("freecrawl_url") or os.environ.get("FREECRAWL_URL", "")
         if freecrawl_url:
             try:
@@ -138,17 +257,25 @@ class CustomAdapter(Adapter):
 
         headers = {"User-Agent": "BoostRankBot/1.0 (+https://boostrank.net)"}
         items: list[ContentItem] = []
+        failures: list[str] = []
+        total = 0
         try:
             with httpx.Client(timeout=20.0, follow_redirects=True, headers=headers) as client:
-                urls = self._discover_urls(client, max_pages=max_pages)
+                urls = self._discover_urls(client, max_pages=max_pages, failures=failures)
+                total = len(urls)
                 for idx, u in enumerate(urls):
-                    try:
-                        resp = client.get(u)
-                        if resp.status_code >= 400 or "text/html" not in resp.headers.get("content-type", ""):
-                            continue
-                        html = resp.text
-                    except Exception:
+                    resp, err = _fetch_with_retry(client, u)
+                    if resp is None:
+                        failures.append(err or "FetchError")
                         continue
+                    if resp.status_code >= 400:
+                        failures.append(f"HTTP {resp.status_code}")
+                        continue
+                    content_type = resp.headers.get("content-type", "")
+                    if "text/html" not in content_type:
+                        failures.append(f"non-html {content_type.split(';')[0].strip() or 'unknown'}")
+                        continue
+                    html = resp.text
                     title_m = _TITLE_RE.search(html)
                     title = _WS_RE.sub(" ", title_m.group(1)).strip() if title_m else self.domain
                     desc_m = _META_DESC_RE.search(html)
@@ -174,7 +301,12 @@ class CustomAdapter(Adapter):
             raise PlatformError(f"Custom HTTP sync failed for {self.domain}: {exc}") from exc
 
         if not items:
-            raise PlatformError(f"Custom sync returned 0 HTML pages for {self.domain}")
+            summary = ", ".join(
+                f"{count} x {reason}" for reason, count in Counter(failures).most_common()
+            ) or "no URLs discovered"
+            raise PlatformError(
+                f"Custom sync returned 0 HTML pages for {self.domain} (0/{total} fetched: {summary})"
+            )
         return items
 
     def publish(self, draft: dict[str, Any]) -> dict[str, Any]:
