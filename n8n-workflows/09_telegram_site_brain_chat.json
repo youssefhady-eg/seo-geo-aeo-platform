@@ -1360,10 +1360,23 @@
     },
     {
       "parameters": {
+        "jsCode": "const ctx = $input.first().json;\n\nconst normDomain = (s) => String(s || '')\n  .toLowerCase()\n  .replace(/^https?:\\/\\//, '')\n  .replace(/^www\\./, '')\n  .replace(/\\/+$/, '')\n  .split(/[/?#]/)[0];\n\nconst normalizeText = (s) => String(s || '')\n  .toLowerCase()\n  .replace(/[\\u064B-\\u065F\\u0670]/g, '')\n  .replace(/[أإآ]/g, 'ا')\n  .replace(/ة/g, 'ه')\n  .replace(/ى/g, 'ي')\n  .replace(/[^\\p{L}\\p{N}\\s]+/gu, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nconst STOPWORDS = new Set([\n  'the', 'is', 'what', 'how', 'about', 'does', 'are', 'for', 'and', 'of', 'to', 'in', 'on', 'at', 'by',\n  'with', 'from', 'this', 'that', 'these', 'those', 'it', 'its', 'be', 'was', 'were', 'can', 'could',\n  'should', 'would', 'do', 'did', 'you', 'your', 'our', 'we', 'they', 'their', 'have', 'has', 'had',\n  'will', 'not', 'or', 'an', 'a', 'as', 'but', 'if', 'then', 'than', 'there', 'here', 'who', 'when',\n  'where', 'why', 'which', 'me', 'my', 'i', 'please', 'tell', 'show', 'give', 'list', 'all', 'any',\n  'much', 'many', 'vs', 'versus',\n  'من', 'في', 'على', 'عن', 'ما', 'هي', 'هو', 'هل', 'كم', 'كيف', 'الى', 'إلى', 'مع', 'هذا', 'هذه',\n  'ذلك', 'تلك', 'ثم', 'ان', 'أن', 'إن', 'كان', 'كانت', 'يكون', 'لم', 'لن', 'لا', 'ماذا', 'لماذا',\n  'متى', 'اين', 'أين', 'عند', 'لدى', 'بين', 'بعد', 'قبل', 'حول', 'اي', 'أي', 'كل', 'بعض', 'هناك',\n  'هنا', 'لكن', 'حتى', 'قد', 'كما', 'ايضا', 'أيضا', 'يوجد', 'توجد', 'اللي', 'التي', 'الذي',\n  'الذين', 'عشان', 'علشان', 'ممكن', 'عايز', 'عاوز', 'اريد', 'أريد', 'عندكم', 'عندك', 'لدي',\n  'داخل', 'خارج', 'فقط', 'جدا', 'جدا', 'اكتر', 'أكتر', 'منه', 'منها', 'فيه', 'فيها', 'عليه',\n  'عليها', 'لك', 'لكم', 'لنا', 'لي'\n]);\n\nconst rawText = String(ctx.raw_text || '');\nconst normalizedText = normalizeText(rawText);\nconst rawTokens = normalizedText ? normalizedText.split(' ') : [];\nconst seen = new Set();\nconst keywords = [];\nfor (const tok of rawTokens) {\n  if (!tok || tok.length < 2) continue;\n  if (STOPWORDS.has(tok)) continue;\n  if (seen.has(tok)) continue;\n  seen.add(tok);\n  keywords.push(tok);\n  if (keywords.length >= 8) break;\n}\n\nlet permitted = Array.isArray(ctx.permitted_domains)\n  ? ctx.permitted_domains.map(normDomain).filter(Boolean)\n  : [];\nif (!permitted.length && ctx.domains) {\n  permitted = String(ctx.domains).split(',').map(normDomain).filter(Boolean);\n}\n\nlet qaDomain = normDomain(ctx.qa_domain);\nif (!qaDomain && permitted.length) {\n  const rawLower = rawText.toLowerCase();\n  const textTokens = new Set(rawTokens);\n  const fullMatch = permitted\n    .filter(p => p && rawLower.includes(p))\n    .sort((a, b) => b.length - a.length)[0];\n  if (fullMatch) {\n    qaDomain = fullMatch;\n  } else {\n    const labelMatch = permitted\n      .map(p => ({ p, label: normalizeText(p.split('.')[0]) }))\n      .filter(x => x.label.length >= 3 && textTokens.has(x.label))\n      .sort((a, b) => b.label.length - a.label.length)[0];\n    if (labelMatch) qaDomain = labelMatch.p;\n    else if (permitted.length === 1) qaDomain = permitted[0];\n  }\n}\n\nreturn [{\n  json: {\n    ...ctx,\n    qa_domain: qaDomain,\n    qa_keywords: keywords,\n    qa_keywords_csv: keywords.join(',')\n  }\n}];\n"
+      },
+      "id": "w09_qa_tokens",
+      "name": "Extract QA Search Tokens",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2120,
+        1340
+      ]
+    },
+    {
+      "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT s.domain, i.url, i.title, i.meta_description, LEFT(COALESCE(i.body_text, ''), 700) AS snippet\nFROM site_brain_items i\nJOIN sites s ON s.site_id = i.site_id\nJOIN user_site_access usa ON usa.site_id = s.site_id\nWHERE usa.user_id = $1::uuid AND s.is_active\n  AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || $2 || '%')\nORDER BY i.last_synced_at DESC\nLIMIT 8;",
+        "query": "WITH params AS (\n  SELECT COALESCE(ARRAY(\n    SELECT DISTINCT translate(lower(btrim(t)), 'أإآةى', 'اااهي')\n    FROM unnest(string_to_array(COALESCE($3, ''), ',')) AS raw(t)\n    WHERE btrim(t) <> ''\n  ), ARRAY[]::text[]) AS tokens\n),\nmatched AS (\n  SELECT\n    i.*,\n    s.domain,\n    translate(LOWER(COALESCE(i.title, '')), 'أإآةى', 'اااهي') AS nt,\n    translate(LOWER(COALESCE(i.slug, '')), 'أإآةى', 'اااهي') AS ns,\n    translate(LOWER(COALESCE(i.meta_description, '')), 'أإآةى', 'اااهي') AS nd,\n    translate(LOWER(COALESCE(i.body_text, '')), 'أإآةى', 'اااهي') AS nb\n  FROM site_brain_items i\n  JOIN sites s ON s.site_id = i.site_id\n  JOIN user_site_access usa ON usa.site_id = s.site_id\n  WHERE usa.user_id = $1::uuid\n    AND usa.can_chat = TRUE\n    AND s.is_active\n    AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER($2) || '%')\n),\ninventory AS (\n  SELECT\n    COUNT(*) FILTER (WHERE external_id <> 'system_llms_txt' AND asset_type <> 'blog_post') AS page_count,\n    COUNT(*) FILTER (WHERE external_id <> 'system_llms_txt' AND asset_type = 'blog_post') AS blog_count,\n    COUNT(*) FILTER (WHERE external_id <> 'system_llms_txt') AS total_pages,\n    (SELECT LEFT(COALESCE(body_text, ''), 3000) FROM matched WHERE external_id = 'system_llms_txt' ORDER BY last_synced_at DESC LIMIT 1) AS llms_txt_excerpt\n  FROM matched\n),\nmetrics AS (\n  SELECT\n    COUNT(*) AS row_count,\n    COALESCE(SUM(m.clicks), 0) AS clicks_30d,\n    COALESCE(SUM(m.impressions), 0) AS impressions_30d,\n    AVG(m.ctr) AS avg_ctr,\n    AVG(m.position) AS avg_position\n  FROM search_performance_metrics m\n  JOIN sites s ON s.site_id = m.site_id\n  JOIN user_site_access usa ON usa.site_id = s.site_id\n  WHERE usa.user_id = $1::uuid\n    AND usa.can_chat = TRUE\n    AND s.is_active\n    AND ($2 = '' OR REPLACE(REPLACE(LOWER(s.domain), 'https://', ''), 'http://', '') LIKE '%' || LOWER($2) || '%')\n    AND m.metric_date >= CURRENT_DATE - INTERVAL '30 days'\n),\nscored AS (\n  SELECT\n    m.*,\n    COALESCE((\n      SELECT SUM(\n        CASE WHEN m.nt LIKE '%' || t || '%' OR m.ns LIKE '%' || t || '%' THEN 5 ELSE 0 END\n        + CASE WHEN m.nd LIKE '%' || t || '%' THEN 2 ELSE 0 END\n        + CASE WHEN m.nb LIKE '%' || t || '%' THEN 1 ELSE 0 END\n      )\n      FROM unnest((SELECT tokens FROM params)) AS u(t)\n    ), 0) AS score\n  FROM matched m\n  WHERE m.external_id <> 'system_llms_txt'\n)\nSELECT\n  sc.domain,\n  sc.url,\n  sc.title,\n  sc.meta_description,\n  sc.asset_type,\n  sc.language,\n  sc.score,\n  LEFT(COALESCE(sc.body_text, ''), 1500) AS snippet,\n  inv.total_pages,\n  inv.blog_count,\n  inv.page_count,\n  inv.llms_txt_excerpt,\n  CASE WHEN met.row_count > 0 THEN json_build_object(\n    'clicks_30d', met.clicks_30d,\n    'impressions_30d', met.impressions_30d,\n    'avg_ctr', ROUND(met.avg_ctr::numeric, 4),\n    'avg_position', ROUND(met.avg_position::numeric, 2)\n  ) END AS search_metrics_30d\nFROM scored sc\nCROSS JOIN inventory inv\nCROSS JOIN metrics met\nORDER BY sc.score DESC,\n         CASE WHEN sc.asset_type = 'page' THEN 0 ELSE 1 END,\n         LENGTH(COALESCE(sc.body_text, '')) DESC\nLIMIT 10;",
         "options": {
-          "queryReplacement": "={{ [$json.user_id, $json.qa_domain || ''] }}"
+          "queryReplacement": "={{ [$json.user_id, $json.qa_domain || '', $json.qa_keywords_csv || ''] }}"
         }
       },
       "id": "w09_qa_load",
@@ -1383,7 +1396,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const ctx = $('Evaluate LLM Intent').first().json;\nconst rows = $input.all().map(i => i.json).filter(r => r.url);\nconst lang = ctx.reply_language === 'ar' ? 'Arabic' : 'English';\nreturn [{\n  json: {\n    chat_id: ctx.chat_id,\n    qa_request: {\n      task: 'tier2_fast',\n      workflow: 'wf09_site_brain_qa',\n      temperature: 0.2,\n      max_tokens: 900,\n      json_mode: false,\n      messages: [\n        { role: 'system', content: `Answer the user's question in ${lang} concisely using ONLY the Site Brain context below. Plain text only (no HTML or Markdown).` },\n        { role: 'user', content: `Question: ${ctx.raw_text}\\n\\nSite Brain Context:\\n${JSON.stringify(rows)}` }\n      ]\n    }\n  }\n}];"
+        "jsCode": "const ctx = $('Evaluate LLM Intent').first().json;\nconst all = $input.all().map(i => i.json).filter(r => r && r.url);\nconst first = all[0] || {};\nconst lang = ctx.reply_language === 'ar' ? 'Arabic' : 'English';\n\nconst pages = all.map(r => ({\n  url: r.url,\n  title: r.title || '',\n  asset_type: r.asset_type || 'page',\n  language: r.language || '',\n  score: Number(r.score || 0),\n  snippet: r.snippet || ''\n}));\nconst inventory = {\n  total_pages: Number(first.total_pages || 0),\n  page_count: Number(first.page_count || 0),\n  blog_count: Number(first.blog_count || 0)\n};\nconst llmsExcerpt = String(first.llms_txt_excerpt || '').slice(0, 3000);\nconst metrics = first.search_metrics_30d || null;\n\nconst systemPrompt = [\n  `You are the BoostRank Site Brain assistant. Answer the user's question in ${lang} concisely using ONLY the Site Brain context below.`,\n  'Rules:',\n  '- Cite the matching page URLs from the Top Matching Pages list for every factual claim.',\n  '- If the question is about a topic that is NOT covered by the provided pages or the llms.txt index, say so explicitly in the user language instead of guessing.',\n  '- Never invent prices, plans, features, statistics, or numbers that are not present in the provided context.',\n  '- Plain text only: no HTML and no Markdown headings/tables. Short paragraphs or simple hyphen lines are fine.',\n  '- Search performance metrics are included only when available; if they say Unavailable, do not claim traffic or ranking data.'\n].join('\\n');\n\nconst userPrompt = [\n  `Question: ${ctx.raw_text || ''}`,\n  '',\n  '--- SITE INVENTORY ---',\n  `Synced pages: ${inventory.total_pages} (pages: ${inventory.page_count}, blog posts: ${inventory.blog_count})`,\n  `llms.txt index excerpt:\\n${llmsExcerpt || 'Unavailable'}`,\n  '',\n  '--- 30-DAY SEARCH METRICS ---',\n  metrics ? JSON.stringify(metrics) : 'Unavailable (no search performance data synced)',\n  '',\n  '--- TOP MATCHING PAGES (scored, highest first) ---',\n  pages.length ? JSON.stringify(pages) : 'No matching pages found in Site Brain'\n].join('\\n');\n\nreturn [{\n  json: {\n    chat_id: ctx.chat_id,\n    qa_request: {\n      task: 'tier2_fast',\n      workflow: 'wf09_site_brain_qa',\n      temperature: 0.2,\n      max_tokens: 1100,\n      json_mode: false,\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];\n"
       },
       "id": "w09_qa_prompt",
       "name": "Build Site Brain Q&A Prompt",
@@ -2780,7 +2793,7 @@
         ],
         [
           {
-            "node": "Load Site Brain Q&A Context",
+            "node": "Extract QA Search Tokens",
             "type": "main",
             "index": 0
           }
@@ -3084,6 +3097,17 @@
         [
           {
             "node": "Send Provision Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract QA Search Tokens": {
+      "main": [
+        [
+          {
+            "node": "Load Site Brain Q&A Context",
             "type": "main",
             "index": 0
           }
