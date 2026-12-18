@@ -207,7 +207,8 @@ def publish(req: PublishRequest) -> dict:
         log.exception("unexpected publish failure for %s", calendar_id)
         raise HTTPException(502, f"Unexpected publish failure: {type(exc).__name__}") from exc
 
-    # The post is live from here on. Never revert the claim: a retry could duplicate it.
+    is_copy_ready = bool(result.get("package"))
+    # The post is live (or packaged copy_ready) from here on. Never revert the claim: a retry could duplicate it.
     snap_payload = prior_snap or {
         "external_id": result["external_id"],
         "action_type": "create",
@@ -215,8 +216,16 @@ def publish(req: PublishRequest) -> dict:
         "slug": item["target_slug"],
     }
     try:
-        snapshot_id = store.save_snapshot(site_id, calendar_id, snap_payload)
-        store.mark_published(calendar_id, result["external_id"], result["published_url"])
+        if is_copy_ready:
+            snapshot_id = None
+            with store._conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE content_calendar SET status = 'copy_ready', published_external_id = %s, published_url = %s, updated_at = NOW() WHERE calendar_id = %s::uuid",
+                    (result.get("external_id"), result.get("published_url"), calendar_id),
+                )
+        else:
+            snapshot_id = store.save_snapshot(site_id, calendar_id, snap_payload)
+            store.mark_published(calendar_id, result["external_id"], result["published_url"])
     except Exception as exc:
         log.critical("PUBLISHED %s as %s but could not save state", calendar_id, result.get("published_url"), exc_info=True)
         try:

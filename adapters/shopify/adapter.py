@@ -24,7 +24,7 @@ class ShopifyAdapter(Adapter):
         self.shop_domain = (credentials.get("shop_domain") or clean_domain).strip().lower()
         self.admin_access_token = str(token)
         self.blog_id = str(credentials.get("blog_id") or "").strip()
-        self.api_version = str(credentials.get("api_version") or "2025-01").strip()
+        self.api_version = str(credentials.get("api_version") or "2026-01").strip()
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -99,6 +99,9 @@ class ShopifyAdapter(Adapter):
     def publish(self, draft: dict[str, Any]) -> dict[str, Any]:
         blog_id = self._resolve_blog_id()
         try:
+            ext_raw = str(draft.get("existing_external_id") or "")
+            m_ext = re.fullmatch(r"(?:shopify_article_)?(\d+)", ext_raw)
+            existing_article_id = m_ext.group(1) if m_ext else None
             res = publish_shopify_article(
                 shop_domain=self.shop_domain,
                 admin_access_token=self.admin_access_token,
@@ -106,7 +109,9 @@ class ShopifyAdapter(Adapter):
                 title=draft["title"],
                 handle=draft["slug"],
                 body_html=draft["body_html"],
-                summary_html=draft.get("meta_description"),
+                meta_title=draft.get("meta_title"),
+                meta_description=draft.get("meta_description"),
+                existing_article_id=existing_article_id,
                 api_version=self.api_version,
             )
         except Exception as exc:
@@ -115,7 +120,7 @@ class ShopifyAdapter(Adapter):
         return {
             "external_id": f"shopify_article_{ext_id}" if ext_id and not ext_id.startswith("shopify_") else ext_id,
             "published_url": res["published_url"],
-            "seo_meta_applied": False,
+            "seo_meta_applied": bool(res.get("seo_meta_applied")),
         }
 
     def undo(self, snapshot: dict[str, Any]) -> None:

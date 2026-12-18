@@ -29,7 +29,7 @@ def encrypt_credentials(creds: dict[str, Any]) -> str:
     plaintext = json.dumps(creds, ensure_ascii=False)
     f = _get_fernet()
     if f is None:
-        return plaintext
+        raise RuntimeError("CREDENTIALS_ENCRYPTION_KEY is required to encrypt credentials")
     token = f.encrypt(plaintext.encode("utf-8")).decode("ascii")
     return f"{_PREFIX}{token}"
 

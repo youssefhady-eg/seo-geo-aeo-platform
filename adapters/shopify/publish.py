@@ -1,4 +1,4 @@
-"""Shopify Admin GraphQL/REST publisher adapter with slug idempotency check."""
+"""Shopify Admin REST publisher adapter with slug/ID idempotency and SEO metafields."""
 
 from typing import Any
 import httpx
@@ -9,7 +9,7 @@ def find_existing_article_id(
     admin_access_token: str,
     blog_id: str,
     handle: str,
-    api_version: str = "2025-01",
+    api_version: str = "2026-01",
 ) -> str | None:
     """Checks existing articles in target blog by handle before creating to ensure idempotency."""
     url = f"https://{shop_domain.strip()}/admin/api/{api_version}/blogs/{blog_id}/articles.json"
@@ -31,12 +31,15 @@ def publish_shopify_article(
     handle: str,
     body_html: str,
     summary_html: str | None = None,
+    meta_title: str | None = None,
+    meta_description: str | None = None,
+    existing_article_id: str | None = None,
     tags: str | None = None,
     image_src: str | None = None,
     image_alt: str | None = None,
-    api_version: str = "2025-01",
+    api_version: str = "2026-01",
 ) -> dict[str, Any]:
-    """Creates or updates a Shopify blog article idempotently using handle lookup."""
+    """Creates or updates a Shopify blog article idempotently and applies SEO metafields."""
     headers = {
         "X-Shopify-Access-Token": admin_access_token,
         "Content-Type": "application/json",
@@ -54,7 +57,28 @@ def publish_shopify_article(
     if image_src:
         article_payload["image"] = {"src": image_src, "alt": image_alt or title}
 
-    existing_id = find_existing_article_id(shop_domain, admin_access_token, blog_id, handle, api_version)
+    metafields: list[dict[str, str]] = []
+    if meta_title:
+        metafields.append({
+            "namespace": "global",
+            "key": "title_tag",
+            "value": meta_title[:70],
+            "type": "single_line_text_field",
+        })
+    if meta_description:
+        metafields.append({
+            "namespace": "global",
+            "key": "description_tag",
+            "value": meta_description[:320],
+            "type": "single_line_text_field",
+        })
+    if metafields:
+        article_payload["metafields"] = metafields
+
+    existing_id = str(existing_article_id).strip() if existing_article_id else None
+    if not existing_id:
+        existing_id = find_existing_article_id(shop_domain, admin_access_token, blog_id, handle, api_version)
+
     with httpx.Client(timeout=25.0, headers=headers) as client:
         if existing_id:
             resp = client.put(
@@ -76,4 +100,5 @@ def publish_shopify_article(
         "status": "published",
         "external_id": str(art.get("id", existing_id or "")),
         "published_url": f"https://{shop_domain.strip()}/blogs/{blog_handle}/{art.get('handle', handle)}",
+        "seo_meta_applied": bool(metafields),
     }
