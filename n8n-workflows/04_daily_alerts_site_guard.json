@@ -128,6 +128,40 @@
           "name": "Telegram Bot"
         }
       }
+    },
+    {
+      "id": "1ff61bd8-10e7-4c6b-a21a-f1878f8348f7",
+      "name": "Sync Daily Search Metrics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        620,
+        520
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "http://worker:8000/sync/search-metrics",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.WORKER_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ site_id: $json.site_id }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
     }
   ],
   "connections": {
@@ -147,6 +181,11 @@
         [
           {
             "node": "Check Live robots.txt",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Sync Daily Search Metrics",
             "type": "main",
             "index": 0
           }

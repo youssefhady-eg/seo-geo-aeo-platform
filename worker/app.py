@@ -20,7 +20,7 @@ from worker.llm_orchestrator import LLMOrchestratorError, TokenCapExceededError,
 from worker.llms_txt import build_llms_txt_item
 from worker.sanitize import sanitize_html
 from worker.schema_gate import validate_and_deduplicate_json_ld
-from worker.search_connectors import sync_bing_metrics, sync_gsc_metrics
+from worker.search_connectors import sync_bing_metrics, sync_ga4_metrics, sync_gsc_metrics
 from worker.subdomains import discover_subdomains
 from worker.audit import run_aeo_audit
 from worker.keyword_research import discover_keywords
@@ -421,10 +421,12 @@ def sync_search_metrics(req: SearchMetricsSyncRequest) -> dict:
     site = store.load_site(site_id)
     if site is None:
         raise HTTPException(404, "Unknown or inactive site")
+    creds = site.get("credentials") or {}
     return {
         "site_id": site_id,
         "domain": site["domain"],
-        "gsc": sync_gsc_metrics(site_id, site.get("gsc_property")),
+        "gsc": sync_gsc_metrics(site_id, site.get("gsc_property"), credentials=creds),
+        "ga4": sync_ga4_metrics(site_id, site.get("ga4_property_id"), credentials=creds),
         "bing": sync_bing_metrics(site_id, site["domain"]),
     }
 

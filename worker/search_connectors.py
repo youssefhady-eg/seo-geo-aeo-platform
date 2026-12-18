@@ -1,10 +1,11 @@
-"""Env-guarded Google Search Console & Bing Webmaster API metrics connector."""
+"""Per-site OAuth guarded Google Search Console, GA4 & Bing Webmaster API metrics connector."""
 from __future__ import annotations
 
 import datetime as dt
 import logging
 import os
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -18,10 +19,12 @@ def _is_set(val: str | None) -> bool:
     return bool(s) and not s.upper().startswith("CHANGE_ME")
 
 
-def _get_gsc_access_token() -> str | None:
-    cid = os.environ.get("GOOGLE_CLIENT_ID")
-    csec = os.environ.get("GOOGLE_CLIENT_SECRET")
-    rtok = os.environ.get("GOOGLE_REFRESH_TOKEN")
+def _get_google_access_token(credentials: dict[str, Any] | None = None) -> str | None:
+    """Prefers per-site OAuth credentials from the vault; falls back to global GOOGLE_* env vars."""
+    creds = credentials or {}
+    cid = creds.get("google_client_id") or os.environ.get("GOOGLE_CLIENT_ID")
+    csec = creds.get("google_client_secret") or os.environ.get("GOOGLE_CLIENT_SECRET")
+    rtok = creds.get("google_refresh_token") or os.environ.get("GOOGLE_REFRESH_TOKEN")
     if not (_is_set(cid) and _is_set(csec) and _is_set(rtok)):
         return None
     resp = httpx.post(
@@ -38,24 +41,27 @@ def _get_gsc_access_token() -> str | None:
     return resp.json().get("access_token")
 
 
-def sync_gsc_metrics(site_id: str, gsc_property: str | None, days: int = 28) -> dict[str, Any]:
+def sync_gsc_metrics(
+    site_id: str,
+    gsc_property: str | None,
+    days: int = 28,
+    credentials: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if not _is_set(gsc_property):
         log.info("GSC sync skipped for %s: gsc_property unset", site_id)
         return {"status": "skipped", "reason": "gsc_property_unset"}
     try:
-        token = _get_gsc_access_token()
+        token = _get_google_access_token(credentials)
     except Exception as exc:
         log.warning("GSC OAuth refresh failed for %s: %s", site_id, exc)
         return {"status": "skipped", "reason": f"oauth_error:{type(exc).__name__}"}
     if not token:
-        log.info("GSC sync skipped for %s: GOOGLE_* OAuth env vars unset", site_id)
-        return {"status": "skipped", "reason": "google_oauth_env_unset"}
+        log.info("GSC sync skipped for %s: Google OAuth credentials unset", site_id)
+        return {"status": "skipped", "reason": "google_oauth_unset"}
 
     end = dt.date.today() - dt.timedelta(days=2)
     start = end - dt.timedelta(days=days)
     prop = str(gsc_property).strip()
-    from urllib.parse import quote
-
     url = f"https://www.googleapis.com/webmasters/v3/sites/{quote(prop, safe='')}/searchAnalytics/query"
     try:
         resp = httpx.post(
@@ -87,6 +93,65 @@ def sync_gsc_metrics(site_id: str, gsc_property: str | None, days: int = 28) -> 
             if r.get("keys")
         ],
     )
+    return {"status": "ok", "rows_synced": inserted}
+
+
+def sync_ga4_metrics(
+    site_id: str,
+    ga4_property_id: str | None,
+    days: int = 28,
+    credentials: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not _is_set(ga4_property_id):
+        log.info("GA4 sync skipped for %s: ga4_property_id unset", site_id)
+        return {"status": "skipped", "reason": "ga4_property_unset"}
+    try:
+        token = _get_google_access_token(credentials)
+    except Exception as exc:
+        log.warning("GA4 OAuth refresh failed for %s: %s", site_id, exc)
+        return {"status": "skipped", "reason": f"oauth_error:{type(exc).__name__}"}
+    if not token:
+        log.info("GA4 sync skipped for %s: Google OAuth credentials unset", site_id)
+        return {"status": "skipped", "reason": "google_oauth_unset"}
+
+    prop = str(ga4_property_id).strip().removeprefix("properties/")
+    end = dt.date.today() - dt.timedelta(days=1)
+    start = end - dt.timedelta(days=days)
+    url = f"https://analyticsdata.googleapis.com/v1beta/properties/{quote(prop, safe='')}:runReport"
+    try:
+        resp = httpx.post(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
+                "dimensions": [{"name": "pagePath"}],
+                "metrics": [{"name": "sessions"}, {"name": "screenPageViews"}],
+                "limit": 250,
+            },
+            timeout=25.0,
+        )
+        resp.raise_for_status()
+        rows = resp.json().get("rows", [])
+    except Exception as exc:
+        log.warning("GA4 query failed for %s: %s", site_id, exc)
+        return {"status": "error", "reason": type(exc).__name__}
+
+    parsed = []
+    for r in rows:
+        dims = r.get("dimensionValues") or []
+        mets = r.get("metricValues") or []
+        path = (dims[0].get("value") if dims else "/") or "/"
+        sessions = int(float(mets[0].get("value", 0))) if len(mets) > 0 else 0
+        views = int(float(mets[1].get("value", 0))) if len(mets) > 1 else 0
+        parsed.append({
+            "url": path,
+            "clicks": sessions,
+            "impressions": views,
+            "ctr": round(sessions / max(1, views), 4),
+            "position": 0.0,
+            "index_status": "ga4",
+        })
+    inserted = _upsert_metrics(site_id, "ga4", end, parsed)
     return {"status": "ok", "rows_synced": inserted}
 
 
