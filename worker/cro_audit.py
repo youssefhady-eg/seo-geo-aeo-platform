@@ -406,6 +406,31 @@ def _run_vision_critique(
     return None
 
 
+def _crawl_ok(metrics: dict[str, Any] | None) -> bool:
+    return bool(metrics) and not metrics.get("error") and int(metrics.get("html_bytes") or 0) > 0
+
+
+def _failed_report(target_url: str, dom_metrics: dict[str, Any], reason: str) -> dict[str, Any]:
+    return {
+        "url": target_url,
+        "audit_status": "failed",
+        "error": reason,
+        "overall_score": 0,
+        "cta_score": 0,
+        "ux_score": 0,
+        "mobile_score": 0,
+        "trust_score": 0,
+        "vision_mode": f"skipped_{reason}",
+        "executive_summary": f"CRO audit failed for {target_url}: {reason}.",
+        "p0_critical": [],
+        "p1_high": [],
+        "p2_medium": [],
+        "dom_metrics": dom_metrics,
+        "vision_findings": {"mode": f"skipped_{reason}"},
+        "action_plan_md": f"# CRO & UI/UX Audit — {target_url}\nAudit failed: {reason}. No valid scores were produced.",
+    }
+
+
 def audit_cro_ux(url: str, adapter: str = "custom", language: str = "en") -> dict[str, Any]:
     """Runs desktop+mobile headless DOM extraction and multimodal vision critique with graceful degradation."""
     target_url = url.strip()
@@ -416,9 +441,16 @@ def audit_cro_ux(url: str, adapter: str = "custom", language: str = "en") -> dic
     mobile_metrics, mobile_b64 = _crawl_viewport(target_url, 390, 844)
 
     dom_metrics = {"desktop": desktop_metrics, "mobile": mobile_metrics}
+    if not _crawl_ok(desktop_metrics) and not _crawl_ok(mobile_metrics):
+        log.warning("CRO audit crawl failed for %s (desktop=%s mobile=%s)", target_url,
+                    desktop_metrics.get("error"), mobile_metrics.get("error"))
+        return _failed_report(target_url, dom_metrics, "crawl_failed")
+
     det_scores, p0, p1, p2 = _deterministic_scores(desktop_metrics, mobile_metrics)
 
-    vision = _run_vision_critique(target_url, adapter, language, dom_metrics, desktop_b64, mobile_b64)
+    # Vision needs at least one screenshot; DOM-only crawls use the deterministic fallback.
+    has_visual = bool(desktop_b64 or mobile_b64)
+    vision = _run_vision_critique(target_url, adapter, language, dom_metrics, desktop_b64, mobile_b64) if has_visual else None
     if vision:
         scores = {
             "overall_score": int(vision.get("overall_score", det_scores["overall_score"])),
@@ -463,8 +495,11 @@ def audit_cro_ux(url: str, adapter: str = "custom", language: str = "en") -> dic
         _fmt(p2),
     ])
 
+    all_zero = all(int(scores.get(k) or 0) == 0 for k in ("overall_score", "cta_score", "ux_score", "mobile_score", "trust_score"))
+    audit_status = "failed" if all_zero else "ok"
     return {
         "url": target_url,
+        "audit_status": audit_status,
         **scores,
         "vision_mode": vision_mode,
         "executive_summary": summary,

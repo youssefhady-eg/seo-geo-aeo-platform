@@ -1,4 +1,9 @@
-"""Multi-source passive OSINT/DNS subdomain discovery, wildcard-safe common probe & CMS fingerprinting."""
+"""Multi-source passive OSINT/DNS subdomain discovery, wildcard-safe common probe & CMS fingerprinting.
+
+All outbound HTTP goes through worker.safe_http (SSRF-safe: public IPs only, redirect hops
+validated, TLS SNI preserved). The configured internal SearXNG service is the only
+allow_private exception.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -12,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
+from worker.safe_http import SafeHTTPError, safe_get
 
 log = logging.getLogger("worker.subdomains")
 
@@ -80,16 +85,17 @@ def _source_crtsh(root: str) -> tuple[set[str], bool]:
     found: set[str] = set()
     saw_wildcard = False
     try:
-        with httpx.Client(timeout=15.0, headers={"User-Agent": _BROWSER_UA}) as client:
-            resp = client.get(f"https://crt.sh/?q=%25.{root}&output=json")
-            if resp.status_code == 200:
-                rows = resp.json()
-                if isinstance(rows, list):
-                    for row in rows[:600]:
-                        if _add_host(found, row.get("name_value", ""), root):
-                            saw_wildcard = True
-                        if _add_host(found, row.get("common_name", ""), root):
-                            saw_wildcard = True
+        resp = safe_get(
+            f"https://crt.sh/?q=%25.{root}&output=json", timeout=15.0, headers={"User-Agent": _BROWSER_UA}
+        )
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list):
+                for row in rows[:600]:
+                    if _add_host(found, row.get("name_value", ""), root):
+                        saw_wildcard = True
+                    if _add_host(found, row.get("common_name", ""), root):
+                        saw_wildcard = True
     except Exception as exc:
         log.info("Source crt.sh failed for %s: %s", root, type(exc).__name__)
     return found, saw_wildcard
@@ -98,17 +104,18 @@ def _source_crtsh(root: str) -> tuple[set[str], bool]:
 def _source_certspotter(root: str) -> set[str]:
     found: set[str] = set()
     try:
-        with httpx.Client(timeout=10.0, headers={"User-Agent": _BROWSER_UA}) as client:
-            resp = client.get(
-                "https://api.certspotter.com/v1/issuances",
-                params={"domain": root, "include_subdomains": "true", "expand": "dns_names"},
-            )
-            if resp.status_code == 200:
-                rows = resp.json()
-                if isinstance(rows, list):
-                    for row in rows[:300]:
-                        for dns_name in row.get("dns_names") or []:
-                            _add_host(found, dns_name, root)
+        resp = safe_get(
+            "https://api.certspotter.com/v1/issuances",
+            params={"domain": root, "include_subdomains": "true", "expand": "dns_names"},
+            timeout=10.0,
+            headers={"User-Agent": _BROWSER_UA},
+        )
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list):
+                for row in rows[:300]:
+                    for dns_name in row.get("dns_names") or []:
+                        _add_host(found, dns_name, root)
     except Exception as exc:
         log.info("Source CertSpotter failed for %s: %s", root, type(exc).__name__)
     return found
@@ -117,12 +124,15 @@ def _source_certspotter(root: str) -> set[str]:
 def _source_hackertarget(root: str) -> set[str]:
     found: set[str] = set()
     try:
-        with httpx.Client(timeout=10.0, headers={"User-Agent": _BROWSER_UA}) as client:
-            resp = client.get(f"https://api.hackertarget.com/hostsearch/?q={root}")
-            if resp.status_code == 200 and "error" not in resp.text[:60].lower() and "api count" not in resp.text[:60].lower():
-                for line in resp.text.splitlines():
-                    if "," in line:
-                        _add_host(found, line.split(",", 1)[0], root)
+        resp = safe_get(
+            f"https://api.hackertarget.com/hostsearch/?q={root}",
+            timeout=10.0,
+            headers={"User-Agent": _BROWSER_UA},
+        )
+        if resp.status_code == 200 and "error" not in resp.text[:60].lower() and "api count" not in resp.text[:60].lower():
+            for line in resp.text.splitlines():
+                if "," in line:
+                    _add_host(found, line.split(",", 1)[0], root)
     except Exception as exc:
         log.info("Source HackerTarget failed for %s: %s", root, type(exc).__name__)
     return found
@@ -131,11 +141,14 @@ def _source_hackertarget(root: str) -> set[str]:
 def _source_otx(root: str) -> set[str]:
     found: set[str] = set()
     try:
-        with httpx.Client(timeout=10.0, headers={"User-Agent": _BROWSER_UA}) as client:
-            resp = client.get(f"https://otx.alienvault.com/api/v1/indicators/domain/{root}/passive_dns")
-            if resp.status_code == 200:
-                for row in (resp.json().get("passive_dns") or [])[:500]:
-                    _add_host(found, row.get("hostname", ""), root)
+        resp = safe_get(
+            f"https://otx.alienvault.com/api/v1/indicators/domain/{root}/passive_dns",
+            timeout=10.0,
+            headers={"User-Agent": _BROWSER_UA},
+        )
+        if resp.status_code == 200:
+            for row in (resp.json().get("passive_dns") or [])[:500]:
+                _add_host(found, row.get("hostname", ""), root)
     except Exception as exc:
         log.info("Source OTX failed for %s: %s", root, type(exc).__name__)
     return found
@@ -144,18 +157,19 @@ def _source_otx(root: str) -> set[str]:
 def _source_wayback(root: str) -> set[str]:
     found: set[str] = set()
     try:
-        with httpx.Client(timeout=10.0, headers={"User-Agent": _BROWSER_UA}) as client:
-            resp = client.get(
-                "https://web.archive.org/cdx/search/cdx",
-                params={"url": f"*.{root}/*", "output": "json", "fl": "original", "collapse": "urlkey", "limit": "300"},
-            )
-            if resp.status_code == 200:
-                rows = resp.json()
-                if isinstance(rows, list) and len(rows) > 1:
-                    for row in rows[1:]:
-                        if isinstance(row, list) and row:
-                            host = (urlparse(str(row[0])).hostname or "").lower()
-                            _add_host(found, host, root)
+        resp = safe_get(
+            "https://web.archive.org/cdx/search/cdx",
+            params={"url": f"*.{root}/*", "output": "json", "fl": "original", "collapse": "urlkey", "limit": "300"},
+            timeout=10.0,
+            headers={"User-Agent": _BROWSER_UA},
+        )
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list) and len(rows) > 1:
+                for row in rows[1:]:
+                    if isinstance(row, list) and row:
+                        host = (urlparse(str(row[0])).hostname or "").lower()
+                        _add_host(found, host, root)
     except Exception as exc:
         log.info("Source Wayback CDX failed for %s: %s", root, type(exc).__name__)
     return found
@@ -165,38 +179,39 @@ def _source_searxng_and_first_party(root: str) -> set[str]:
     found: set[str] = set()
     searx_url = os.environ.get("SEARXNG_URL", "http://searxng:8080").rstrip("/")
     try:
-        with httpx.Client(timeout=10.0, headers={"User-Agent": _BROWSER_UA}) as client:
-            resp = client.get(
-                f"{searx_url}/search",
-                params={"q": f"site:{root} -site:www.{root}", "format": "json"},
-            )
-            if resp.status_code == 200:
-                for r in resp.json().get("results", []):
-                    host = (urlparse(str(r.get("url") or "")).hostname or "").lower()
-                    _add_host(found, host, root)
+        resp = safe_get(
+            f"{searx_url}/search",
+            params={"q": f"site:{root} -site:www.{root}", "format": "json"},
+            timeout=10.0,
+            headers={"User-Agent": _BROWSER_UA},
+            allow_private=True,  # configured internal SearXNG service, never a user-supplied host
+        )
+        if resp.status_code == 200:
+            for r in resp.json().get("results", []):
+                host = (urlparse(str(r.get("url") or "")).hostname or "").lower()
+                _add_host(found, host, root)
     except Exception as exc:
         log.info("Source SearXNG failed for %s: %s", root, type(exc).__name__)
 
     try:
-        with httpx.Client(timeout=8.0, follow_redirects=True, headers={"User-Agent": _BROWSER_UA}) as client:
-            try:
-                home = client.get(f"https://{root}/")
-                if home.status_code < 400:
-                    for href in _HREF_RE.findall(home.text):
-                        host = (urlparse(href).hostname or "").lower()
+        try:
+            home = safe_get(f"https://{root}/", timeout=8.0, headers={"User-Agent": _BROWSER_UA})
+            if home.status_code < 400:
+                for href in _HREF_RE.findall(home.text):
+                    host = (urlparse(href).hostname or "").lower()
+                    _add_host(found, host, root)
+        except Exception:
+            pass
+        try:
+            sm = safe_get(f"https://{root}/sitemap.xml", timeout=8.0, headers={"User-Agent": _BROWSER_UA})
+            if sm.status_code == 200 and "<loc>" in sm.text:
+                tree = ET.fromstring(sm.text)
+                for loc in tree.iter():
+                    if loc.tag.endswith("loc") and loc.text:
+                        host = (urlparse(loc.text.strip()).hostname or "").lower()
                         _add_host(found, host, root)
-            except Exception:
-                pass
-            try:
-                sm = client.get(f"https://{root}/sitemap.xml")
-                if sm.status_code == 200 and "<loc>" in sm.text:
-                    tree = ET.fromstring(sm.text)
-                    for loc in tree.iter():
-                        if loc.tag.endswith("loc") and loc.text:
-                            host = (urlparse(loc.text.strip()).hostname or "").lower()
-                            _add_host(found, host, root)
-            except Exception:
-                pass
+        except Exception:
+            pass
     except Exception as exc:
         log.info("Source first-party failed for %s: %s", root, type(exc).__name__)
     return found
@@ -231,16 +246,15 @@ def _check_wildcard_baseline(root: str) -> dict[str, Any] | None:
         return None
     baseline: dict[str, Any] = {"canary": canary, "signature": None, "status_code": None}
     try:
-        with httpx.Client(timeout=6.0, follow_redirects=True, headers={"User-Agent": _BROWSER_UA}) as client:
-            resp = client.get(f"https://{canary}/")
-            baseline["status_code"] = resp.status_code
-            baseline["signature"] = _response_signature(resp.status_code, resp.text)
+        resp = safe_get(f"https://{canary}/", timeout=6.0, headers={"User-Agent": _BROWSER_UA})
+        baseline["status_code"] = resp.status_code
+        baseline["signature"] = _response_signature(resp.status_code, resp.text)
     except Exception:
         pass
     return baseline
 
 
-def _detect_adapter(client: httpx.Client, host: str, headers: dict[str, str], html: str) -> str:
+def _detect_adapter(host: str, headers: dict[str, str], html: str) -> str:
     hdr_blob = " ".join(f"{k}:{v}" for k, v in headers.items()).lower()
     low_html = html[:60000].lower()
 
@@ -256,9 +270,9 @@ def _detect_adapter(client: httpx.Client, host: str, headers: dict[str, str], ht
         return "salla"
     if "zid.store" in hdr_blob or "zid.sa" in hdr_blob or "zid.store" in low_html or "zid.sa" in low_html:
         return "zid"
-    # Require explicit Vondera merchant storefront markers and never false-positive on *.vondera.app itself
-    is_vondera_platform_host = host == "vondera.app" or host.endswith(".vondera.app")
-    if not is_vondera_platform_host and (
+    # Require explicit platform storefront markers and never false-positive on the platform's own host
+    is_platform_host = host == "vondera.app" or host.endswith(".vondera.app")
+    if not is_platform_host and (
         "x-vondera-store" in hdr_blob
         or "production.api.vondera.app" in low_html
         or "vondera-storefront" in low_html
@@ -270,7 +284,7 @@ def _detect_adapter(client: httpx.Client, host: str, headers: dict[str, str], ht
         return "wordpress"
 
     try:
-        wp_resp = client.get(f"https://{host}/wp-json/", timeout=4.0)
+        wp_resp = safe_get(f"https://{host}/wp-json/", timeout=4.0, headers={"User-Agent": _BROWSER_UA})
         if wp_resp.status_code == 200 and "namespaces" in wp_resp.text[:500]:
             return "wordpress"
     except Exception:
@@ -284,45 +298,37 @@ def _probe_host(host: str, wildcard_baseline: dict[str, Any] | None = None, from
         return None
 
     try:
-        with httpx.Client(timeout=6.0, follow_redirects=True, headers={"User-Agent": _BROWSER_UA}) as client:
-            # Try HEAD first, always fall back to GET if HEAD is 403/405 or fails
-            try:
-                head_resp = client.head(f"https://{host}/", timeout=4.0)
-                if head_resp.status_code in (404, 410) or head_resp.status_code >= 500:
-                    if head_resp.status_code not in (403, 405):
-                        return None
-            except Exception:
-                pass
+        resp = safe_get(f"https://{host}/", timeout=6.0, headers={"User-Agent": _BROWSER_UA})
+        status = resp.status_code
+        if status >= 500 or status in (404, 410):
+            return None
 
-            resp = client.get(f"https://{host}/")
-            status = resp.status_code
-            if status >= 500 or status == 404:
+        if wildcard_baseline is not None:
+            if from_common_probe and status != 200:
+                return None
+            sig = _response_signature(status, resp.text)
+            if wildcard_baseline.get("signature") is not None and sig == wildcard_baseline["signature"]:
                 return None
 
-            if wildcard_baseline is not None:
-                if from_common_probe and status != 200:
-                    return None
-                sig = _response_signature(status, resp.text)
-                if wildcard_baseline.get("signature") is not None and sig == wildcard_baseline["signature"]:
-                    return None
+        html = resp.text if "html" in resp.headers.get("content-type", "").lower() else ""
+        x_robots = resp.headers.get("x-robots-tag", "").lower()
+        meta_m = _META_ROBOTS_RE.search(html[:20000])
+        meta_robots = ((meta_m.group(1) or meta_m.group(2) or "") if meta_m else "").lower()
+        indexable = ("noindex" not in x_robots) and ("noindex" not in meta_robots) and (200 <= status < 400)
 
-            html = resp.text if "html" in resp.headers.get("content-type", "").lower() else ""
-            x_robots = resp.headers.get("x-robots-tag", "").lower()
-            meta_m = _META_ROBOTS_RE.search(html[:20000])
-            meta_robots = ((meta_m.group(1) or meta_m.group(2) or "") if meta_m else "").lower()
-            indexable = ("noindex" not in x_robots) and ("noindex" not in meta_robots) and (200 <= status < 400)
+        title_m = _TITLE_RE.search(html[:25000])
+        title = _WS_RE.sub(" ", title_m.group(1)).strip()[:160] if title_m else host
+        adapter = _detect_adapter(host, dict(resp.headers), html)
 
-            title_m = _TITLE_RE.search(html[:25000])
-            title = _WS_RE.sub(" ", title_m.group(1)).strip()[:160] if title_m else host
-            adapter = _detect_adapter(client, host, dict(resp.headers), html)
-
-            return {
-                "domain": host,
-                "status_code": status,
-                "indexable": indexable,
-                "detected_adapter": adapter,
-                "title": title,
-            }
+        return {
+            "domain": host,
+            "status_code": status,
+            "indexable": indexable,
+            "detected_adapter": adapter,
+            "title": title,
+        }
+    except SafeHTTPError:
+        return None
     except Exception:
         return None
 

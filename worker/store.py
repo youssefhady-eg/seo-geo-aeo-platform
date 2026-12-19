@@ -11,9 +11,25 @@ from psycopg2.extras import RealDictCursor, execute_batch
 
 from adapters.base import ContentItem
 from worker.crypto import decrypt_credentials, encrypt_credentials
+from worker.urls import normalize_domain
 
 COLUMNS = ("external_id", "asset_type", "language", "url", "slug", "title", "meta_title",
-           "meta_description", "body_text", "in_stock", "featured_image_url", "featured_image_alt")
+           "meta_description", "body_text", "in_stock", "featured_image_url", "featured_image_alt",
+           "json_ld", "paired_language_url")
+
+# SQL expression that normalizes sites.domain (strip scheme/www/trailing slash) for exact matching.
+NORM_DOMAIN_SQL = ("TRIM(TRAILING '/' FROM LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM({col}), "
+                   "'^https?://', '', 'i'), '^www\\.', '', 'i')))")
+
+
+def _prepare_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Serializes JSONB columns and derives search_text for fast AR/EN retrieval."""
+    json_ld = row.get("json_ld")
+    if isinstance(json_ld, (dict, list)):
+        row["json_ld"] = json.dumps(json_ld, ensure_ascii=False)
+    parts = [str(row.get(k) or "") for k in ("title", "meta_description", "body_text")]
+    row["search_text"] = " ".join(p for p in parts if p).strip().lower()
+    return row
 
 
 @contextmanager
@@ -81,26 +97,34 @@ def save_credentials(
     return True
 
 
-def save_items(site_id: str, prefix: str, items: list[ContentItem]) -> dict[str, int]:
-    """Replaces this adapter's items for one site in a single transaction."""
+def save_items(
+    site_id: str, prefix: str, items: list[ContentItem], allow_delete: bool = True
+) -> dict[str, int]:
+    """Upserts this adapter's items for one site in a single transaction.
+
+    ``allow_delete=False`` preserves existing rows that are missing from ``items`` (used when a
+    crawl had partial failures so a degraded crawl can never wipe the Site Brain).
+    """
     rows = []
     for item in items:
-        row = item.as_row()
+        base_row = item.as_row()
+        row = _prepare_row(dict(base_row))
         row["site_id"] = site_id
         row["content_hash"] = hashlib.sha256(
-            json.dumps(item.as_row(), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            json.dumps(base_row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         rows.append(row)
-    names = ", ".join(("site_id", *COLUMNS, "content_hash"))
-    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash"))
-    updates = ", ".join(f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash") if n != "url")
+    names = ", ".join(("site_id", *COLUMNS, "content_hash", "search_text"))
+    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash", "search_text"))
+    updates = ", ".join(f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash", "search_text") if n != "url")
     removed = 0
     with transaction() as cur:
         # An empty result is treated as suspicious: nothing is deleted.
         if rows:
-            cur.execute(
-                "DELETE FROM site_brain_items WHERE site_id = %s AND starts_with(external_id, %s) "
-                "AND NOT (url = ANY(%s))", (site_id, prefix, [r["url"] for r in rows]))
-            removed = cur.rowcount
+            if allow_delete:
+                cur.execute(
+                    "DELETE FROM site_brain_items WHERE site_id = %s AND starts_with(external_id, %s) "
+                    "AND NOT (url = ANY(%s))", (site_id, prefix, [r["url"] for r in rows]))
+                removed = cur.rowcount
             execute_batch(
                 cur,
                 f"INSERT INTO site_brain_items ({names}) VALUES ({values}) "
@@ -115,9 +139,10 @@ def save_llms_txt(site_id: str, item: ContentItem) -> int:
     row["content_hash"] = hashlib.sha256(
         json.dumps(row, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
-    names = ", ".join(("site_id", *COLUMNS, "content_hash"))
-    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash"))
-    updates = ", ".join(f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash") if n != "url")
+    row = _prepare_row(row)
+    names = ", ".join(("site_id", *COLUMNS, "content_hash", "search_text"))
+    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash", "search_text"))
+    updates = ", ".join(f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash", "search_text") if n != "url")
     with transaction() as cur:
         cur.execute(
             f"INSERT INTO site_brain_items ({names}) VALUES ({values}) "
@@ -233,10 +258,21 @@ def save_snapshot(site_id: str, calendar_id: str, snap: dict[str, Any]) -> str:
 
 
 def mark_published(calendar_id: str, external_id: str, published_url: str) -> None:
+    """Marks a real live publish. Sets published_at (never used for copy_ready packages)."""
     with transaction() as cur:
         cur.execute(
             "UPDATE content_calendar SET status = 'published', published_external_id = %s, "
-            "published_url = %s, updated_at = NOW() WHERE calendar_id = %s",
+            "published_url = %s, published_at = NOW(), updated_at = NOW() WHERE calendar_id = %s",
+            (external_id, published_url, calendar_id),
+        )
+
+
+def mark_copy_ready(calendar_id: str, external_id: str | None, published_url: str | None) -> None:
+    """Marks a packaged (copy_ready) item without touching published_at."""
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE content_calendar SET status = 'copy_ready', published_external_id = %s, "
+            "published_url = %s, updated_at = NOW() WHERE calendar_id = %s::uuid",
             (external_id, published_url, calendar_id),
         )
 
@@ -276,46 +312,69 @@ def mark_rolled_back(calendar_id: str | None) -> None:
 
 
 def load_site_by_domain(domain: str, tenant_id: str | None = None) -> dict[str, Any] | None:
-    clean = domain.strip().lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/", 1)[0]
+    """Exact normalized domain match (scheme/www/trailing slash stripped); apex == www only."""
+    clean = normalize_domain(domain)
+    if not clean:
+        return None
+    norm_col = NORM_DOMAIN_SQL.format(col="domain")
     with transaction() as cur:
         if tenant_id:
             cur.execute(
-                "SELECT site_id, tenant_id, domain, platform_adapter, en_enabled, ar_enabled "
-                "FROM sites WHERE is_active = TRUE AND tenant_id = %s::uuid "
-                "AND REPLACE(REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', ''), 'www.', '') = %s "
-                "LIMIT 1",
+                f"SELECT site_id, tenant_id, domain, platform_adapter, en_enabled, ar_enabled, canonical_host, market_json "
+                f"FROM sites WHERE is_active = TRUE AND tenant_id = %s::uuid AND {norm_col} = %s LIMIT 1",
                 (tenant_id, clean),
             )
         else:
             cur.execute(
-                "SELECT site_id, tenant_id, domain, platform_adapter, en_enabled, ar_enabled "
-                "FROM sites WHERE is_active = TRUE "
-                "AND REPLACE(REPLACE(REPLACE(LOWER(domain), 'https://', ''), 'http://', ''), 'www.', '') = %s "
-                "LIMIT 1",
+                f"SELECT site_id, tenant_id, domain, platform_adapter, en_enabled, ar_enabled, canonical_host, market_json "
+                f"FROM sites WHERE is_active = TRUE AND {norm_col} = %s LIMIT 1",
                 (clean,),
             )
         row = cur.fetchone()
     return dict(row) if row else None
 
 
+def _scores_all_zero(audit: dict[str, Any]) -> bool:
+    keys = ("overall_score", "cta_score", "ux_score", "mobile_score", "trust_score")
+    return all(int(audit.get(k) or 0) == 0 for k in keys)
+
+
 def save_cro_ux_audit(site_id: str, audit: dict[str, Any]) -> str:
+    """Persists a CRO audit. Valid rows are upserted per (site, url_canonical, UTC day); failed or
+    all-zero runs are stored with audit_status='failed' (never as a valid audit)."""
+    from worker.urls import canonical_url
+
+    raw_url = str(audit.get("url") or "")
+    url_canonical = canonical_url(raw_url, trailing_slash="strip") or raw_url
+    status = str(audit.get("audit_status") or "ok")
+    if _scores_all_zero(audit):
+        status = "failed"
+    params = (
+        site_id,
+        raw_url,
+        url_canonical,
+        status,
+        audit.get("overall_score"),
+        audit.get("cta_score"),
+        audit.get("ux_score"),
+        audit.get("mobile_score"),
+        audit.get("trust_score"),
+        json.dumps(audit.get("dom_metrics") or {}),
+        json.dumps(audit.get("vision_findings") or {}),
+        audit.get("action_plan_md") or "",
+    )
     with transaction() as cur:
+        if status == "ok":
+            cur.execute(
+                "DELETE FROM cro_ux_audits WHERE site_id = %s AND url_canonical = %s "
+                "AND audit_status = 'ok' AND (created_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date",
+                (site_id, url_canonical),
+            )
         cur.execute(
             "INSERT INTO cro_ux_audits "
-            "(site_id, url, overall_score, cta_score, ux_score, mobile_score, trust_score, "
+            "(site_id, url, url_canonical, audit_status, overall_score, cta_score, ux_score, mobile_score, trust_score, "
             "dom_metrics, vision_findings, action_plan_md) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s) RETURNING id",
-            (
-                site_id,
-                audit["url"],
-                audit.get("overall_score"),
-                audit.get("cta_score"),
-                audit.get("ux_score"),
-                audit.get("mobile_score"),
-                audit.get("trust_score"),
-                json.dumps(audit.get("dom_metrics") or {}),
-                json.dumps(audit.get("vision_findings") or {}),
-                audit.get("action_plan_md") or "",
-            ),
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s) RETURNING id",
+            params,
         )
         return str(cur.fetchone()["id"])

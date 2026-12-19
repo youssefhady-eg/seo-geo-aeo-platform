@@ -8,6 +8,8 @@ from typing import Any
 import httpx
 import trafilatura
 
+from worker.urls import normalize_domain
+
 
 def analyze_html(url: str, html_text: str) -> dict[str, Any]:
     title_match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.I | re.S)
@@ -99,33 +101,43 @@ def analyze_html(url: str, html_text: str) -> dict[str, Any]:
 
 from urllib.parse import urljoin, urlparse
 
+from worker.safe_http import SafeHTTPError, safe_get
+
 
 def run_aeo_audit(domain: str, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
     bare = domain.lower().removeprefix("www.")
     allowed_hosts = {bare, f"www.{bare}"}
     url = f"https://{domain}"
+    try:
+        resp = safe_get(
+            url,
+            timeout=20.0,
+            headers={"User-Agent": "BoostRank-AuditBot/1.0"},
+            follow_redirects=True,
+            max_redirects=3,
+            transport=transport,
+        )
+    except SafeHTTPError as exc:
+        if "Too many redirects" in str(exc):
+            raise RuntimeError("Too many redirects") from exc
+        raise RuntimeError(f"Homepage fetch failed: {exc}") from exc
+
     redirect_chain: list[dict[str, Any]] = []
-    with httpx.Client(timeout=20.0, follow_redirects=False, transport=transport) as client:
-        for _ in range(4):
-            resp = client.get(url, headers={"User-Agent": "BoostRank-AuditBot/1.0"})
-            if resp.status_code in (301, 302, 303, 307, 308):
-                loc = resp.headers.get("location")
-                if not loc:
-                    raise RuntimeError(f"Redirect HTTP {resp.status_code} without Location header")
-                next_url = urljoin(url, loc)
-                parsed = urlparse(next_url)
-                if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in allowed_hosts:
-                    raise RuntimeError(f"Refusing cross-host redirect to {next_url}")
-                redirect_chain.append({"from": url, "to": next_url, "status": resp.status_code})
-                url = next_url
-                continue
-            if resp.status_code != 200:
-                raise RuntimeError(f"Homepage returned HTTP {resp.status_code}")
-            result = analyze_html(url, resp.text)
-            result["redirect_hops"] = len(redirect_chain)
-            result["redirect_chain"] = redirect_chain
-            if len(redirect_chain) > 1:
-                result["issues"].append(f"Multi-hop redirect chain ({len(redirect_chain)} hops) to {url}")
-                result["aeo_score"] = max(0, int(result["aeo_score"]) - 5)
-            return result
-    raise RuntimeError("Too many redirects")
+    for hop in resp.history:
+        next_host = (urlparse(hop["to"]).hostname or "").lower()
+        if (urlparse(hop["to"]).scheme not in ("http", "https")) or next_host not in allowed_hosts:
+            raise RuntimeError(f"Refusing cross-host redirect to {hop['to']}")
+        redirect_chain.append({"from": hop["from"], "to": hop["to"], "status": hop["status"]})
+    final_host = normalize_domain(resp.url, strip_www=False)
+    if final_host not in allowed_hosts:
+        raise RuntimeError(f"Refusing cross-host redirect to {resp.url}")
+    if resp.status_code != 200:
+        raise RuntimeError(f"Homepage returned HTTP {resp.status_code}")
+
+    result = analyze_html(resp.url, resp.text)
+    result["redirect_hops"] = len(redirect_chain)
+    result["redirect_chain"] = redirect_chain
+    if len(redirect_chain) > 1:
+        result["issues"].append(f"Multi-hop redirect chain ({len(redirect_chain)} hops) to {resp.url}")
+        result["aeo_score"] = max(0, int(result["aeo_score"]) - 5)
+    return result

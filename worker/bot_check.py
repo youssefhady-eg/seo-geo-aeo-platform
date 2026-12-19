@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
+from worker.safe_http import SafeHTTPError, SafeSession
 
 SEARCH_AI_BOTS: dict[str, str] = {
     "Googlebot": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
@@ -14,7 +14,7 @@ SEARCH_AI_BOTS: dict[str, str] = {
 
 TRAINING_BOTS: dict[str, str] = {
     "GPTBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.2; +https://openai.com/gptbot",
-    "ClaudeBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)",
+    "ClaudeBot": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ClaudeBot/1.0; +claudebot@anthropic.com)",
 }
 
 
@@ -29,7 +29,7 @@ def check_bot_access(domain: str, include_training_bots: bool = False) -> dict[s
     results: dict[str, Any] = {}
     blocked: list[str] = []
 
-    with httpx.Client(timeout=12.0, follow_redirects=True) as client:
+    with SafeSession(timeout=12.0) as client:
         for bot_name, ua in bots.items():
             try:
                 resp = client.get(url, headers={"User-Agent": ua})
@@ -43,6 +43,10 @@ def check_bot_access(domain: str, include_training_bots: bool = False) -> dict[s
                 }
                 if is_blocked and bot_name in SEARCH_AI_BOTS:
                     blocked.append(f"{bot_name} (HTTP {status})")
+            except SafeHTTPError as exc:
+                results[bot_name] = {"status_code": None, "blocked": True, "error": type(exc).__name__}
+                if bot_name in SEARCH_AI_BOTS:
+                    blocked.append(f"{bot_name} ({type(exc).__name__})")
             except Exception as exc:
                 results[bot_name] = {"status_code": None, "blocked": True, "error": type(exc).__name__}
                 if bot_name in SEARCH_AI_BOTS:

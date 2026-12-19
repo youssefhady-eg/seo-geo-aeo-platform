@@ -42,6 +42,8 @@ class ContentItem:
     in_stock: bool = True
     featured_image_url: str | None = None
     featured_image_alt: str | None = None
+    json_ld: Any = None
+    paired_language_url: str | None = None
 
     def as_row(self) -> dict[str, Any]:
         return asdict(self)

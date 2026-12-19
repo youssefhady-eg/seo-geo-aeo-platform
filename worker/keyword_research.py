@@ -66,17 +66,22 @@ def _clean_host(domain: str) -> str:
     return host.removeprefix("www.")
 
 
-def _http_get_text(url: str, timeout: float = 8.0) -> str:
-    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-        resp = client.get(
-            url,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Accept-Language": "en-US,en;q=0.9,ar;q=0.8",
-            },
-        )
-        resp.raise_for_status()
-        return resp.text[:250_000]
+def _http_get_text(url: str, timeout: float = 8.0, allow_private: bool = False) -> str:
+    """SSRF-safe GET. allow_private is only for the configured internal SearXNG service."""
+    from worker.safe_http import safe_get
+
+    resp = safe_get(
+        url,
+        timeout=timeout,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept-Language": "en-US,en;q=0.9,ar;q=0.8",
+        },
+        allow_private=allow_private,
+    )
+    if resp.status_code >= 400:
+        raise httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=None, response=None)  # type: ignore[arg-type]
+    return resp.text[:250_000]
 
 
 def _extract_homepage_context(domain: str) -> str:
@@ -215,7 +220,7 @@ def _searxng_search(
     )
     url = f"{base}/search?{params}"
     try:
-        raw = _http_get_text(url, timeout=8.0)
+        raw = _http_get_text(url, timeout=8.0, allow_private=True)
         data = json.loads(raw)
         results = [r for r in (data.get("results") or []) if isinstance(r, dict)]
         suggestions = [str(s).strip() for s in (data.get("suggestions") or []) if str(s).strip()][:10]

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -22,6 +23,7 @@ from worker.sanitize import sanitize_html
 from worker.schema_gate import validate_and_deduplicate_json_ld
 from worker.search_connectors import sync_bing_metrics, sync_ga4_metrics, sync_gsc_metrics
 from worker.subdomains import discover_subdomains
+from worker.urls import canonical_url, normalize_domain, same_site_host
 from worker.audit import run_aeo_audit
 from worker.keyword_research import discover_keywords
 from typing import Any
@@ -116,7 +118,9 @@ def sync(req: SyncRequest) -> dict:
     except PlatformError as exc:
         log.warning("sync failed for site %s: %s", site_id, exc)
         raise HTTPException(502, str(exc)) from exc
-    saved = store.save_items(site_id, adapter.external_id_prefix, items)
+    saved = store.save_items(
+        site_id, adapter.external_id_prefix, items, allow_delete=getattr(adapter, "allow_delete_on_sync", True)
+    )
     llms_item = build_llms_txt_item(site["domain"], site.get("niche"), items)
     llms_chars = store.save_llms_txt(site_id, llms_item)
     return {"site_id": site_id, **saved, "llms_txt_chars": llms_chars}
@@ -218,11 +222,7 @@ def publish(req: PublishRequest) -> dict:
     try:
         if is_copy_ready:
             snapshot_id = None
-            with store._conn() as conn, conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE content_calendar SET status = 'copy_ready', published_external_id = %s, published_url = %s, updated_at = NOW() WHERE calendar_id = %s::uuid",
-                    (result.get("external_id"), result.get("published_url"), calendar_id),
-                )
+            store.mark_copy_ready(calendar_id, result.get("external_id"), result.get("published_url"))
         else:
             snapshot_id = store.save_snapshot(site_id, calendar_id, snap_payload)
             store.mark_published(calendar_id, result["external_id"], result["published_url"])
@@ -378,24 +378,51 @@ class CroUxAuditRequest(BaseModel):
     url: str | None = None
 
 
+def _cro_target_url(site: dict[str, Any], raw_url: str | None) -> str:
+    """Resolves the CRO target to a canonical same-site URL; HTTP 400 for cross-host targets."""
+    canonical_host = normalize_domain(site.get("canonical_host") or site.get("domain") or "", strip_www=False)
+    if not canonical_host:
+        raise HTTPException(400, "Site has no valid domain or canonical host")
+    raw = (raw_url or "").strip()
+    if not raw:
+        return canonical_url(f"https://{canonical_host}/", canonical_host=canonical_host)
+    if raw.startswith("//") or raw.lower().startswith(("javascript:", "data:", "file:")):
+        raise HTTPException(400, "Only http(s) URLs or relative paths are allowed")
+    if raw.startswith(("http://", "https://")):
+        candidate = raw
+    elif raw.startswith("/"):
+        candidate = f"https://{canonical_host}{raw}"
+    else:
+        first_segment = raw.split("/", 1)[0]
+        if "." in first_segment or ":" in first_segment or first_segment.lower() == "localhost":
+            candidate = f"https://{raw}"
+        else:
+            candidate = f"https://{canonical_host}/{raw}"
+    parsed_host = urlparse(candidate).hostname or ""
+    if not parsed_host or not same_site_host(candidate, canonical_host):
+        raise HTTPException(400, f"Target URL host is outside the site scope ({canonical_host})")
+    return canonical_url(candidate, canonical_host=canonical_host)
+
+
 @app.post("/audit/cro-ux", dependencies=[Depends(require_token)])
 def audit_cro_ux_route(req: CroUxAuditRequest) -> dict:
     site = store.load_site_by_domain(req.domain)
     if site is None:
         raise HTTPException(404, "Unknown or inactive site")
-    clean_dom = site["domain"].strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
-    raw_url = (req.url or "").strip()
-    if not raw_url:
-        target_url = f"https://{clean_dom}/"
-    elif raw_url.startswith(("http://", "https://")):
-        target_url = raw_url
-    else:
-        target_url = f"https://{clean_dom}/{raw_url.lstrip('/')}"
+    canonical_host = normalize_domain(site.get("canonical_host") or site["domain"] or "", strip_www=False)
+    target_url = _cro_target_url(site, req.url)
     lang = "ar" if (site.get("ar_enabled") and not site.get("en_enabled")) else "en"
     report = audit_cro_ux(target_url, adapter=site.get("platform_adapter") or "custom", language=lang)
-    audit_id = store.save_cro_ux_audit(str(site["site_id"]), report)
+    report["url"] = canonical_url(report.get("url") or target_url, canonical_host=canonical_host)
+    status = str(report.get("audit_status") or "ok")
+    audit_id = None
+    if status == "ok":
+        audit_id = store.save_cro_ux_audit(str(site["site_id"]), report)
+    else:
+        log.warning("CRO audit for %s/%s failed (%s); not persisted as a valid audit", site["domain"], target_url, report.get("error"))
     return {
         "audit_id": audit_id,
+        "audit_status": status,
         "site_id": str(site["site_id"]),
         "domain": site["domain"],
         **report,

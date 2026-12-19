@@ -1,7 +1,9 @@
-"""Custom / headless / non-API site adapter (FreeCrawl + HTTP sitemap/page fallback & copy-ready package)."""
+"""Custom / headless / non-API site adapter (FreeCrawl + SSRF-safe HTTP sitemap/page fallback)."""
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import os
 import re
 import time
@@ -10,11 +12,13 @@ from collections import Counter
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-import httpx
-
 from adapters.base import Adapter, Capabilities, ContentItem, PlatformError
 from adapters.custom.package_fallback import build_copy_ready_package
 from adapters.custom.sync_freecrawl import crawl_custom_site
+from worker.safe_http import SafeResponse, SafeSession, SafeHTTPError
+from worker.urls import apex_domain, normalize_domain, same_site_host
+
+log = logging.getLogger("adapter.custom")
 
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _META_DESC_RE = re.compile(
@@ -23,6 +27,13 @@ _META_DESC_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _HREF_RE = re.compile(r'<a[^>]+href=["\']([^"\'#]+)["\']', re.IGNORECASE)
+_HTML_LANG_RE = re.compile(r"<html\b[^>]*\blang\s*=\s*[\"']([A-Za-z-]+)[\"']", re.IGNORECASE)
+_LINK_TAG_RE = re.compile(r"<link\b[^>]*>", re.IGNORECASE)
+_ATTR_RE = re.compile(r'([a-zA-Z-]+)\s*=\s*["\']([^"\']*)["\']')
+_LD_JSON_RE = re.compile(
+    r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.IGNORECASE | re.DOTALL
+)
+_LOCALE_PATH_RE = re.compile(r"^/([a-z]{2})(?:[-_][a-z]{2})?(?=/|$)", re.IGNORECASE)
 _TAG_RE = re.compile(r"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>|<[^>]+>", re.IGNORECASE | re.DOTALL)
 _WS_RE = re.compile(r"\s+")
 _SKIP_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css", ".js", ".pdf", ".xml", ".json", ".zip")
@@ -30,6 +41,7 @@ _RETRY_BACKOFF_S = 1.0
 _SITEMAP_DEPTH_LIMIT = 1
 _MAX_CHILD_SITEMAPS = 25
 _MAX_DISCOVERED_URLS = 5000
+_PARTIAL_FAILURE_THRESHOLD = 0.10
 _LOCALE_TIER_OFFSET = 10
 _MID_DEPTH_TIER = 4
 _TIER_1_SEGMENTS = frozenset({
@@ -83,16 +95,70 @@ def _make_ext_id(url: str) -> str:
     return f"custom_{digest}"
 
 
+def _extract_html_lang(html: str) -> str:
+    m = _HTML_LANG_RE.search(html[:20000])
+    if not m:
+        return ""
+    return m.group(1).strip().lower().split("-")[0][:2]
+
+
+def _extract_hreflangs(html: str, base_url: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for tag in _LINK_TAG_RE.findall(html[:120000]):
+        attrs = {k.lower(): v.strip() for k, v in _ATTR_RE.findall(tag)}
+        rel = (attrs.get("rel") or "").lower()
+        if "alternate" not in rel or not attrs.get("hreflang") or not attrs.get("href"):
+            continue
+        lang = attrs["hreflang"].lower().split("-")[0][:2]
+        out.setdefault(lang, urljoin(base_url, attrs["href"]))
+    return out
+
+
+def _extract_json_ld(html: str) -> list[Any]:
+    blocks: list[Any] = []
+    for raw in _LD_JSON_RE.findall(html):
+        try:
+            parsed = json.loads(raw.strip())
+        except (ValueError, TypeError):
+            continue
+        if isinstance(parsed, list):
+            blocks.extend(parsed)
+        elif isinstance(parsed, dict):
+            blocks.append(parsed)
+    return blocks
+
+
+def _infer_language(html_lang: str, url: str, title: str, body_text: str) -> str:
+    """<html lang> -> URL locale prefix -> body script ratio -> title script fallback."""
+    if html_lang in ("ar", "en"):
+        return html_lang
+    path = urlparse(url).path or ""
+    m = _LOCALE_PATH_RE.match(path)
+    if m and m.group(1).lower() in ("ar", "en"):
+        return m.group(1).lower()
+    sample = (body_text or "")[:5000]
+    ar = len(re.findall(r"[\u0600-\u06FF]", sample))
+    la = len(re.findall(r"[A-Za-z]", sample))
+    if ar or la:
+        return "ar" if ar > la else "en"
+    if re.search(r"[\u0600-\u06FF]", title or ""):
+        return "ar"
+    return "en"
+
+
+def _paired_language_url(hreflangs: dict[str, str], own_lang: str) -> str | None:
+    for lang, href in hreflangs.items():
+        if lang in ("ar", "en") and lang != own_lang:
+            return href
+    return None
+
+
 def _is_retryable_status(status: int) -> bool:
     return status == 429 or status >= 500
 
 
-def _fetch_with_retry(client: httpx.Client, url: str) -> tuple[httpx.Response | None, str | None]:
-    """GETs url, retrying once on transport errors, HTTP 429 or 5xx.
-
-    Returns (response, None) for any non-retryable response, or (None, reason)
-    when the request still failed after the retry.
-    """
+def _fetch_with_retry(client: SafeSession, url: str) -> tuple[SafeResponse | None, str | None]:
+    """SSRF-safe GET with one retry on transport errors, HTTP 429 or 5xx."""
     reason: str | None = None
     for attempt in range(2):
         try:
@@ -100,7 +166,7 @@ def _fetch_with_retry(client: httpx.Client, url: str) -> tuple[httpx.Response | 
             if not _is_retryable_status(resp.status_code):
                 return resp, None
             reason = f"HTTP {resp.status_code}"
-        except httpx.TransportError as exc:
+        except SafeHTTPError as exc:
             reason = type(exc).__name__
         except Exception as exc:
             return None, type(exc).__name__
@@ -125,7 +191,7 @@ def _parse_sitemap(text: str) -> tuple[str | None, list[str]]:
 
 
 def _as_prefix_list(value: Any) -> tuple[str, ...]:
-    """Normalizes credentials prefix overrides into ('/foo', '/bar/baz') form."""
+    """Normalizes credentials prefix overrides into ('foo', 'bar/baz') form."""
     if not value:
         return ()
     items = value.split(",") if isinstance(value, str) else list(value) if isinstance(value, (list, tuple, set)) else []
@@ -191,45 +257,72 @@ class CustomAdapter(Adapter):
     platform = "custom"
     capabilities = Capabilities(sync=True, publish=True)
     external_id_prefix = "custom_"
+    allow_delete_on_sync = True
 
     def __init__(self, domain: str, credentials: dict[str, Any] | None = None) -> None:
-        clean = domain.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
+        clean = normalize_domain(domain, strip_www=False) or domain.strip().lower().rstrip("/")
         self.domain = clean
         self.base_url = f"https://{clean}"
         self.credentials = credentials or {}
+        self.canonical_host = clean
+        self._apex = apex_domain(clean)
 
-    def _collect_sitemap_urls(self, client: httpx.Client, failures: list[str]) -> list[str]:
-        """Robots.txt `Sitemap:` entries first, else /sitemap.xml and /sitemap_index.xml."""
+    # -- canonical origin -------------------------------------------------
+    def _canonical_origin(self) -> str:
+        return f"https://{self.canonical_host}"
+
+    def _detect_canonical_host(self, client: SafeSession) -> SafeResponse | None:
+        """Follows the homepage redirects once and pins self.canonical_host to the final host."""
+        home, err = _fetch_with_retry(client, self.base_url)
+        if home is None:
+            return None
+        final_host = normalize_domain(home.url, strip_www=False)
+        if final_host and final_host != self.canonical_host:
+            log.info("custom adapter: canonical host for %s is %s", self.domain, final_host)
+            self.canonical_host = final_host
+        return home
+
+    def _collect_sitemap_urls(self, client: SafeSession, failures: list[str]) -> list[str]:
+        """Robots.txt `Sitemap:` entries first (same-site only), else /sitemap.xml variants."""
         sitemaps: list[str] = []
-        robots, err = _fetch_with_retry(client, f"{self.base_url}/robots.txt")
+        robots, err = _fetch_with_retry(client, f"{self._canonical_origin()}/robots.txt")
         if robots is not None and robots.status_code == 200:
             for line in robots.text.splitlines():
                 m = re.match(r"^\s*sitemap\s*:\s*(\S+)", line, re.IGNORECASE)
-                if m and m.group(1) not in sitemaps:
-                    sitemaps.append(m.group(1))
+                if not m:
+                    continue
+                candidate = m.group(1).strip()
+                if not same_site_host(candidate, self.canonical_host):
+                    failures.append(f"sitemap rejected (cross-host): {urlparse(candidate).hostname}")
+                    continue
+                if candidate not in sitemaps:
+                    sitemaps.append(candidate)
         elif robots is not None and robots.status_code >= 400:
             failures.append(f"robots.txt HTTP {robots.status_code}")
         elif err:
             failures.append(f"robots.txt {err}")
         if not sitemaps:
-            sitemaps = [f"{self.base_url}/sitemap.xml", f"{self.base_url}/sitemap_index.xml"]
+            sitemaps = [f"{self._canonical_origin()}/sitemap.xml", f"{self._canonical_origin()}/sitemap_index.xml"]
         return sitemaps
 
     def _discover_urls(
-        self, client: httpx.Client, max_pages: int, failures: list[str] | None = None
+        self,
+        client: SafeSession,
+        max_pages: int,
+        failures: list[str] | None = None,
+        homepage: SafeResponse | None = None,
     ) -> list[str]:
         failures = failures if failures is not None else []
         urls: list[str] = []
         seen_paths: set[str] = set()
-        own = self.domain.removeprefix("www.")
+        home_resp = homepage if homepage is not None else self._detect_canonical_host(client)
+        origin_host = self.canonical_host
 
         def add(u: str) -> None:
             parsed = urlparse(u)
             if parsed.scheme not in ("http", "https"):
                 return
-            # Normalize www.<apex> to <apex> so apex and www never dedupe/duplicate separately.
-            host = (parsed.hostname or "").lower().removeprefix("www.")
-            if host != own:
+            if not same_site_host(u, origin_host):
                 return
             path = parsed.path.rstrip("/")
             if any(path.lower().endswith(ext) for ext in _SKIP_EXT):
@@ -237,12 +330,16 @@ class CustomAdapter(Adapter):
             if path in seen_paths:
                 return
             seen_paths.add(path)
-            urls.append(f"{parsed.scheme}://{own}{path}")
+            urls.append(f"https://{origin_host}{path}")
 
         add(self.base_url)
+        add(f"https://{origin_host}/")
 
         def consume_sitemap(sm_url: str, depth: int) -> None:
             if len(urls) >= _MAX_DISCOVERED_URLS:
+                return
+            if not same_site_host(sm_url, origin_host):
+                failures.append(f"sitemap rejected (cross-host): {urlparse(sm_url).hostname}")
                 return
             resp, err = _fetch_with_retry(client, sm_url)
             if resp is None:
@@ -259,6 +356,9 @@ class CustomAdapter(Adapter):
                 if depth >= _SITEMAP_DEPTH_LIMIT:
                     return
                 for child in locs[:_MAX_CHILD_SITEMAPS]:
+                    if not same_site_host(child, origin_host):
+                        failures.append(f"child sitemap rejected (cross-host): {urlparse(child).hostname}")
+                        continue
                     consume_sitemap(child, depth + 1)
                 return
             for loc in locs:
@@ -271,18 +371,18 @@ class CustomAdapter(Adapter):
             if len(urls) >= _MAX_DISCOVERED_URLS:
                 break
 
-        # Fallback: extract internal links from homepage
+        # Fallback: extract internal links from the (already fetched) homepage.
         if len(urls) < max_pages:
-            home, err = _fetch_with_retry(client, self.base_url)
-            if home is not None and home.status_code == 200:
-                for href in _HREF_RE.findall(home.text):
-                    add(urljoin(self.base_url + "/", href.strip()))
+            if home_resp is not None and home_resp.status_code == 200:
+                base_for_links = home_resp.url if home_resp.url.endswith("/") else home_resp.url + "/"
+                for href in _HREF_RE.findall(home_resp.text):
+                    add(urljoin(base_for_links, href.strip()))
                     if len(urls) >= max_pages:
                         break
-            elif home is not None and home.status_code >= 400:
-                failures.append(f"homepage HTTP {home.status_code}")
-            elif err:
-                failures.append(f"homepage {err}")
+            elif home_resp is not None and home_resp.status_code >= 400:
+                failures.append(f"homepage HTTP {home_resp.status_code}")
+            elif home_resp is None:
+                failures.append("homepage fetch failed")
 
         include_locale_mirrors_first = bool(self.credentials.get("include_locale_mirrors_first"))
         priority_prefixes = _as_prefix_list(self.credentials.get("priority_prefixes"))
@@ -325,8 +425,9 @@ class CustomAdapter(Adapter):
         failures: list[str] = []
         total = 0
         try:
-            with httpx.Client(timeout=20.0, follow_redirects=True, headers=headers) as client:
-                urls = self._discover_urls(client, max_pages=max_pages, failures=failures)
+            with SafeSession(timeout=20.0, headers=headers) as client:
+                homepage = self._detect_canonical_host(client)
+                urls = self._discover_urls(client, max_pages=max_pages, failures=failures, homepage=homepage)
                 total = len(urls)
                 for idx, u in enumerate(urls):
                     resp, err = _fetch_with_retry(client, u)
@@ -348,11 +449,16 @@ class CustomAdapter(Adapter):
                     body_text = _clean_text(html)[:12000]
                     slug = _slug_from_url(u, f"page-{idx}")
                     is_blog = any(seg in urlparse(u).path.lower() for seg in ("/blog", "/post", "/article", "/guide"))
+                    html_lang = _extract_html_lang(html)
+                    language = _infer_language(html_lang, u, title, body_text)
+                    hreflangs = _extract_hreflangs(html, u)
+                    paired = _paired_language_url(hreflangs, language)
+                    json_ld_blocks = _extract_json_ld(html)
                     items.append(
                         ContentItem(
                             external_id=_make_ext_id(u),
                             asset_type="blog_post" if is_blog else "page",
-                            language="ar" if re.search(r"[\u0600-\u06FF]", title or "") else "en",
+                            language=language,
                             url=u,
                             slug=slug,
                             title=title[:300] if title else None,
@@ -360,8 +466,12 @@ class CustomAdapter(Adapter):
                             meta_description=meta_desc[:500] if meta_desc else None,
                             body_text=body_text,
                             in_stock=True,
+                            json_ld=json_ld_blocks or None,
+                            paired_language_url=paired,
                         )
                     )
+        except PlatformError:
+            raise
         except Exception as exc:
             raise PlatformError(f"Custom HTTP sync failed for {self.domain}: {exc}") from exc
 
@@ -371,6 +481,18 @@ class CustomAdapter(Adapter):
             ) or "no URLs discovered"
             raise PlatformError(
                 f"Custom sync returned 0 HTML pages for {self.domain} (0/{total} fetched: {summary})"
+            )
+
+        failed_pages = total - len(items)
+        if total > 0 and failed_pages / total > _PARTIAL_FAILURE_THRESHOLD:
+            summary = ", ".join(f"{count} x {reason}" for reason, count in Counter(failures).most_common())
+            log.warning(
+                "custom sync aborted for %s: %d/%d page fetches failed (>%.0f%%); existing Site Brain rows preserved",
+                self.domain, failed_pages, total, _PARTIAL_FAILURE_THRESHOLD * 100,
+            )
+            raise PlatformError(
+                f"Custom sync aborted for {self.domain}: {failed_pages}/{total} page fetches failed "
+                f"(>10% threshold: {summary}). Existing Site Brain rows were not modified; retry the sync."
             )
         return items
 
