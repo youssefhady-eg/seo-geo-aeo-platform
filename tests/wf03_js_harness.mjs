@@ -28,7 +28,8 @@ const baseSite = {
   market_json: { pricing_path: '/pricing' },
   total_pages: 160, page_count: 116, blog_post_count: 44, product_count: 0, collection_count: 0,
   missing_meta_count: 0, missing_meta_title_count: 0, thin_pages_count: 2,
-  pricing_hub_pages: 5, comparison_hub_pages: 3, blog_hub_pages: 44, faq_hub_pages: 2,
+  pricing_url_count: 1, comparison_url_count: 14, blog_url_count: 44, faq_url_count: 0,
+  pricing_keyword_pages: 61, comparison_keyword_pages: 32, faq_keyword_pages: 21,
   latest_sync_at: new Date().toISOString(), child_site_count: 0, child_sites: [],
   sample_pages: [], utility_urls_indexed: [],
 };
@@ -193,8 +194,8 @@ await test('GEO probes: Arabic brand matching + failed SearXNG probe recorded as
 
   // Merge must summarize only ok probes and record the failed one as skipped
   const m = merge(baseSite, baseAeo, psiWithoutCrux, geo);
-  const okCount = geo.geo_probes.filter((p) => p.probe_status === 'ok').length;
-  assert.equal(okCount, 4, 'queries 1,3,4,5 returned valid (possibly empty) results');
+  const okCount = geo.geo_probes.filter((p) => p.probe_status === 'ok' && (p.query_type || 'category') === 'category').length;
+  assert.equal(okCount, 4, 'category queries 1,3,4,5 returned valid (possibly empty) results');
   assert.equal(m.audit_context.geo_citation_summary.ok, 4);
   assert.equal(m.audit_context.geo_citation_summary.failed, 1);
   assert.equal(m.audit_context.geo_citation_summary.brand_mentioned, true);
@@ -207,7 +208,7 @@ await test('Evidence rules: unverified probes and empty Site Brain', async () =>
   const emptySite = {
     ...baseSite,
     total_pages: 0, page_count: 0, blog_post_count: 0, missing_meta_count: 0, thin_pages_count: 0,
-    pricing_hub_pages: 0, comparison_hub_pages: 0, blog_hub_pages: 0, faq_hub_pages: 0,
+    pricing_url_count: 0, comparison_url_count: 0, blog_url_count: 0, faq_url_count: 0,
     latest_sync_at: '2026-11-01T00:00:00.000Z',
   };
   const aeo = {

@@ -286,8 +286,10 @@ class WorkflowSQLTests(unittest.TestCase):
     def test_wf03_load_query_inventory(self):
         q = self._query(WF03, "Load Active Sites")
         self.assertNotIn("has_llms_txt", q)
-        for col in ("total_pages", "missing_meta_title_count", "thin_pages_count", "pricing_hub_pages",
-                    "comparison_hub_pages", "blog_hub_pages", "faq_hub_pages", "latest_sync_at", "child_sites"):
+        for col in ("total_pages", "missing_meta_title_count", "thin_pages_count", "pricing_url_count",
+                    "comparison_url_count", "blog_url_count", "faq_url_count",
+                    "pricing_keyword_pages", "comparison_keyword_pages", "faq_keyword_pages",
+                    "latest_sync_at", "child_sites"):
             self.assertIn(col, q)
         with self._conn() as conn, conn.cursor() as cur:
             cur.execute("DEALLOCATE ALL")

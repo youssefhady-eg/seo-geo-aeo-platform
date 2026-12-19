@@ -69,8 +69,22 @@ def _estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -
     return round((prompt_tokens * in_rate + completion_tokens * out_rate) / 1_000_000.0, 6)
 
 
+def _safe_default_token_cap() -> int:
+    """Fail-closed monthly token cap used whenever governance cannot be verified."""
+    raw = os.environ.get("LLM_SAFE_DEFAULT_CAP", "200000")
+    try:
+        cap = int(raw)
+    except (TypeError, ValueError):
+        cap = 200000
+    return cap if cap > 0 else 200000
+
+
 def _get_site_llm_governance(site_id: str | None) -> tuple[str, int | None, int]:
-    """Returns (llm_tier, monthly_token_cap, current_month_tokens_used)."""
+    """Returns (llm_tier, monthly_token_cap, current_month_tokens_used).
+
+    Fails closed: if the governance query errors or the site row is missing, the caller still gets
+    a finite safe default cap instead of ``cap=None`` (which would mean unlimited spend).
+    """
     if not site_id:
         return "free", None, 0
     try:
@@ -82,7 +96,8 @@ def _get_site_llm_governance(site_id: str | None) -> tuple[str, int | None, int]
             )
             site_row = cur.fetchone()
             if not site_row:
-                return "free", None, 0
+                log.error("LLM governance: unknown site %s — failing closed with safe default cap", site_id)
+                return "free", _safe_default_token_cap(), 0
             cur.execute(
                 "SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS used "
                 "FROM llm_usage_logs "
@@ -96,8 +111,8 @@ def _get_site_llm_governance(site_id: str | None) -> tuple[str, int | None, int]
                 int(used_row["used"] or 0) if used_row else 0,
             )
     except Exception as exc:
-        log.warning("Could not check site LLM budget for %s: %s", site_id, exc)
-        return "free", None, 0
+        log.error("Could not check site LLM budget for %s: %s — failing closed with safe default cap", site_id, exc)
+        return "free", _safe_default_token_cap(), 0
 
 
 def _log_usage(

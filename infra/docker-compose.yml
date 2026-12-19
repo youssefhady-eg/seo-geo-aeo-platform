@@ -63,6 +63,7 @@
       EXECUTIONS_DATA_PRUNE: ${EXECUTIONS_DATA_PRUNE}
       EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_DATA_MAX_AGE}
       NODE_OPTIONS: "--max-old-space-size=2560"
+      PAGESPEED_API_KEY: ${PAGESPEED_API_KEY:-}
     volumes:
       - n8n_data:/home/node/.n8n
       - ../skills:/opt/seo-platform/skills:ro
@@ -108,7 +109,9 @@
       LLM_API_BASE_URL: ${LLM_API_BASE_URL:-https://openrouter.ai/api/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      LLM_MODE: ${LLM_MODE:-free}
+      LLM_MODE: ${LLM_MODE:-balanced}
+      ALLOW_GLOBAL_GOOGLE_FALLBACK: ${ALLOW_GLOBAL_GOOGLE_FALLBACK:-false}
+      LLM_SAFE_DEFAULT_CAP: ${LLM_SAFE_DEFAULT_CAP:-200000}
       LLM_FREE_MODEL: ${LLM_FREE_MODEL:-openrouter/free}
       LLM_PROFILES_JSON: ${LLM_PROFILES_JSON:-}
       CRO_VISION_MODEL: ${CRO_VISION_MODEL:-google/gemini-2.0-flash-001}

@@ -54,7 +54,7 @@ def load_site(site_id: str) -> dict[str, Any] | None:
     key = _vault_key()
     with transaction() as cur:
         cur.execute(
-            "SELECT s.domain, s.canonical_host, s.market_json, s.platform_adapter, s.niche, s.gsc_property, "
+            "SELECT s.domain, s.canonical_host, s.market_json, s.platform_adapter, s.niche, s.gsc_property, s.ga4_property_id, "
             "CASE WHEN c.encrypted_payload IS NOT NULL "
             "THEN pgp_sym_decrypt(c.encrypted_payload, %s) END AS credentials "
             "FROM sites s LEFT JOIN site_credentials c USING (site_id) "

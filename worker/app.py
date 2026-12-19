@@ -481,12 +481,15 @@ def sync_search_metrics(req: SearchMetricsSyncRequest) -> dict:
     if site is None:
         raise HTTPException(404, "Unknown or inactive site")
     creds = site.get("credentials") or {}
+    canonical_host = site.get("canonical_host") or None
     return {
         "site_id": site_id,
         "domain": site["domain"],
-        "gsc": sync_gsc_metrics(site_id, site.get("gsc_property"), credentials=creds),
-        "ga4": sync_ga4_metrics(site_id, site.get("ga4_property_id"), credentials=creds),
-        "bing": sync_bing_metrics(site_id, site["domain"]),
+        "gsc": sync_gsc_metrics(site_id, site.get("gsc_property"), credentials=creds,
+                               domain=site["domain"], canonical_host=canonical_host),
+        "ga4": sync_ga4_metrics(site_id, site.get("ga4_property_id"), credentials=creds,
+                               domain=site["domain"], canonical_host=canonical_host),
+        "bing": sync_bing_metrics(site_id, site["domain"], canonical_host=canonical_host),
     }
 
 class CredentialsRequest(BaseModel):
