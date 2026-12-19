@@ -121,7 +121,7 @@ def sync(req: SyncRequest) -> dict:
     saved = store.save_items(
         site_id, adapter.external_id_prefix, items, allow_delete=getattr(adapter, "allow_delete_on_sync", True)
     )
-    llms_item = build_llms_txt_item(site["domain"], site.get("niche"), items)
+    llms_item = build_llms_txt_item(site["domain"], site.get("niche"), items, canonical_host=site.get("canonical_host"))
     llms_chars = store.save_llms_txt(site_id, llms_item)
     return {"site_id": site_id, **saved, "llms_txt_chars": llms_chars}
 
@@ -319,30 +319,62 @@ def reconcile() -> dict:
 
 class AuditRequest(BaseModel):
     site_id: UUID
+    include_training_bots: bool = False
+    sample_pages: int = Field(default=3, ge=0, le=5)
+    rules: dict[str, Any] | None = None
 
 
 @app.post("/audit/aeo", dependencies=[Depends(require_token)])
 def audit_aeo(req: AuditRequest) -> dict:
+    """Unified, canonicalized audit payload used by WF 03.
+
+    Contains canonical_origin, live llms_txt / llms_full_txt probes, sample_pages_meta,
+    ai_bot_checks and unverified_probes. Persists sites.canonical_host when newly discovered.
+    """
     site_id = str(req.site_id)
     site = store.load_site(site_id)
     if site is None:
         raise HTTPException(404, "Unknown or inactive site")
     try:
-        report = run_aeo_audit(site["domain"])
+        report = run_aeo_audit(site["domain"], sample_pages=req.sample_pages)
     except Exception as exc:
         log.warning("audit failed for site %s: %s", site_id, exc)
         raise HTTPException(502, f"Audit fetch failed: {type(exc).__name__}") from exc
-    return {"site_id": site_id, "domain": site["domain"], **report}
+    canonical_host = (report.get("canonical_origin") or {}).get("canonical_host") or ""
+    if canonical_host and canonical_host != (site.get("canonical_host") or ""):
+        try:
+            store.set_canonical_host(site_id, canonical_host)
+        except Exception:
+            log.exception("could not persist canonical_host for site %s", site_id)
+    try:
+        ai_bot_checks = check_bot_access(
+            site["domain"], include_training_bots=req.include_training_bots, rules=req.rules
+        )
+    except Exception as exc:
+        log.warning("bot check failed for site %s: %s", site_id, exc)
+        ai_bot_checks = {"error": type(exc).__name__, "bots": {}, "blocked_search_bots": [], "unverified_bots": []}
+    unverified = list(report.get("unverified_probes") or [])
+    for name in ai_bot_checks.get("unverified_bots") or []:
+        unverified.append({"probe": f"ai_bot:{name}", "url": ai_bot_checks.get("url"), "error": "transient"})
+    return {
+        "site_id": site_id,
+        "domain": site["domain"],
+        **report,
+        "ai_bot_checks": ai_bot_checks,
+        "unverified_probes": unverified,
+    }
 
 
 class BotCheckRequest(BaseModel):
     domain: str
     include_training_bots: bool = False
+    rules: dict[str, Any] | None = None
 
 
 @app.post("/audit/bot-access", dependencies=[Depends(require_token)])
 def audit_bot_access(req: BotCheckRequest) -> dict:
-    return check_bot_access(req.domain, include_training_bots=req.include_training_bots)
+    """Edge/WAF bot access check. Honors alert_profiles.rules_json passed as `rules`."""
+    return check_bot_access(req.domain, include_training_bots=req.include_training_bots, rules=req.rules)
 
 
 class LLMCompleteRequest(BaseModel):
@@ -482,6 +514,7 @@ class OpenAEORequest(BaseModel):
     domain: str
     pricing: str | None = None
     crawl: int = Field(default=0, ge=0, le=20)
+    market: dict[str, Any] | None = None
 
 
 # What the subprocess is allowed to see. It must not inherit VAULT_KEY, PG* or WORKER_TOKEN.
@@ -510,13 +543,22 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
+    market = dict(req.market or {})
+    pricing = req.pricing or market.get("pricing_path")
+    if pricing is not None and not valid_pricing_path(pricing):
+        raise HTTPException(422, "market.pricing_path must be a path that starts with /, such as /pricing")
+    if market.get("pricing_path") and not valid_pricing_path(str(market["pricing_path"])):
+        raise HTTPException(422, "market.pricing_path must be a path that starts with /, such as /pricing")
+
     script = _Path(__file__).resolve().parent.parent / "adapters" / "shared" / "openaeo_site_check.py"
     env = {k: _os.environ[k] for k in _SUBPROCESS_ENV_KEYS if k in _os.environ}
     with _tf.TemporaryDirectory(prefix="openaeo_") as tmpdir:
         out_file = _Path(tmpdir) / "report.json"
         cmd = [_sys.executable, str(script), domain, "--out", str(out_file)]
-        if req.pricing:
-            cmd.extend(["--pricing", req.pricing])
+        if pricing:
+            cmd.extend(["--pricing", pricing])
+        if market:
+            cmd.extend(["--market", _json.dumps(market)])
         if req.crawl > 0:
             cmd.extend(["--crawl", str(req.crawl)])
         try:

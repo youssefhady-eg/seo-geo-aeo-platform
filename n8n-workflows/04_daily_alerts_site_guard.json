@@ -43,34 +43,13 @@
     },
     {
       "parameters": {
-        "method": "GET",
-        "url": "={{'https://' + $json.domain + '/robots.txt'}}",
-        "options": {
-          "response": {
-            "response": {
-              "neverError": true
-            }
-          }
-        }
-      },
-      "id": "w04_robots",
-      "name": "Check Live robots.txt",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        660,
-        300
-      ]
-    },
-    {
-      "parameters": {
         "method": "POST",
         "url": "http://worker:8000/audit/bot-access",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ domain: $('Load Site Alert Profiles (1-5)').item.json.domain, include_training_bots: Boolean($('Load Site Alert Profiles (1-5)').item.json.effective_rules?.check_training_bots) }) }}",
+        "jsonBody": "={{ JSON.stringify({ domain: $('Load Site Alert Profiles (1-5)').item.json.domain, include_training_bots: Boolean($('Load Site Alert Profiles (1-5)').item.json.effective_rules?.check_training_bots), rules: $('Load Site Alert Profiles (1-5)').item.json.effective_rules || {} }) }}",
         "options": {
           "timeout": 30000
         }
@@ -93,21 +72,8 @@
     },
     {
       "parameters": {
-        "jsCode": "const site = $('Load Site Alert Profiles (1-5)').item.json;\nconst bots = $json || {};\nconst blocked = Array.isArray(bots.blocked_search_bots) ? bots.blocked_search_bots : [];\nif (!blocked.length) return [];\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nreturn [{\n  json: {\n    site_id: site.site_id,\n    chat_id: site.telegram_approval_chat_id,\n    text: `🚨 <b>Site Guard Alert — ${esc(site.domain)}</b>\\nEdge/WAF blocked search/AI crawlers: ${esc(blocked.join(', '))}\\nCheck Cloudflare/WAF rules even if robots.txt allows them.`\n  }\n}];"
-      },
-      "id": "w04_eval",
-      "name": "Filter Edge Block Alerts",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1100,
-        300
-      ]
-    },
-    {
-      "parameters": {
-        "chatId": "={{ $json.chat_id }}",
-        "text": "={{ $json.text }}",
+        "chatId": "={{ $json.chat_id || $('Load Site Alert Profiles (1-5)').item.json.telegram_approval_chat_id }}",
+        "text": "={{ $json.message }}",
         "additionalFields": {
           "parse_mode": "HTML",
           "appendAttribution": false
@@ -162,6 +128,43 @@
           "timeout": 30000
         }
       }
+    },
+    {
+      "parameters": {
+        "jsCode": "const site = $('Load Site Alert Profiles (1-5)').item.json;\nconst bots = $('Check AI Bot 403 Edge Blocks').item.json || {};\nconst sync = $('Sync Daily Search Metrics').item.json || {};\nconst rules = site.effective_rules || {};\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst cooldown = Number(rules.alert_cooldown_hours) > 0 ? Number(rules.alert_cooldown_hours) : 24;\nconst items = [];\nconst push = (key, severity, text) => items.push({\n  json: {\n    site_id: site.site_id,\n    chat_id: site.telegram_approval_chat_id,\n    alert_key: key,\n    severity,\n    cooldown_hours: cooldown,\n    message: text,\n  }\n});\n\n// 1) Confirmed WAF/edge blocks (verified across retries or explicit challenge header; browser baseline OK)\nconst blocked = Array.isArray(bots.blocked_search_bots) ? bots.blocked_search_bots : [];\nif (blocked.length) {\n  push('edge_block', 'critical', `🚨 <b>Site Guard Alert — ${esc(site.domain)}</b>\\nEdge/WAF blocked search/AI crawlers: ${esc(blocked.join(', '))}\\nCheck Cloudflare/WAF rules even if robots.txt allows them.`);\n}\n\n// 2) Bot-check errors are surfaced explicitly (never silently swallowed)\nif (bots.error || bots.detail) {\n  push('bot_check_error', 'warning', `⚠️ <b>Site Guard</b> — ${esc(site.domain)}\\nBot access check failed: ${esc(String(bots.error || bots.detail).slice(0, 200))}`);\n}\n\n// 3) Unverified bot probes (timeouts / single 429 / transient 5xx) — explicitly reported, not a block\nconst unverified = Array.isArray(bots.unverified_bots) ? bots.unverified_bots : [];\nif (unverified.length) {\n  push('bot_check_unverified', 'info', `ℹ️ <b>Site Guard</b> — ${esc(site.domain)}\\nBot access check unverified (transient/timeout/429, NOT a confirmed block): ${esc(unverified.join(', '))}`);\n}\n\n// 4) Search-metrics sync failures are surfaced explicitly\nconst syncErr = sync.error || sync.detail || (sync.statusCode && Number(sync.statusCode) >= 400 ? ('HTTP ' + sync.statusCode) : null);\nif (syncErr) {\n  const msg = typeof syncErr === 'object' ? (syncErr.message || JSON.stringify(syncErr)) : String(syncErr);\n  push('search_metrics_sync_error', 'warning', `⚠️ <b>Site Guard</b> — ${esc(site.domain)}\\nSearch metrics sync failed: ${esc(msg.slice(0, 200))}`);\n}\n\nreturn items;\n"
+      },
+      "id": "wf04_build_alerts",
+      "name": "Build Site Guard Alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH recent AS (\n  SELECT 1 FROM alert_log\n  WHERE site_id = $1::uuid AND alert_key = $2\n    AND sent_at > NOW() - make_interval(hours => GREATEST(1, COALESCE($4::int, 24)))\n  LIMIT 1\n), ins AS (\n  INSERT INTO alert_log (site_id, alert_key, severity, message)\n  SELECT $1::uuid, $2, $3, $5\n  WHERE NOT EXISTS (SELECT 1 FROM recent)\n  RETURNING alert_id, sent_at\n)\nSELECT ins.alert_id, ins.sent_at, $5::text AS message, $6::text AS chat_id FROM ins;",
+        "options": {
+          "queryReplacement": "={{ [$json.site_id, $json.alert_key, $json.severity, $json.cooldown_hours, $json.message, $json.chat_id] }}"
+        }
+      },
+      "id": "wf04_alert_dedup",
+      "name": "Log Alert & Dedup",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        860,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
+      }
     }
   ],
   "connections": {
@@ -180,11 +183,6 @@
       "main": [
         [
           {
-            "node": "Check Live robots.txt",
-            "type": "main",
-            "index": 0
-          },
-          {
             "node": "Sync Daily Search Metrics",
             "type": "main",
             "index": 0
@@ -192,7 +190,7 @@
         ]
       ]
     },
-    "Check Live robots.txt": {
+    "Sync Daily Search Metrics": {
       "main": [
         [
           {
@@ -207,14 +205,25 @@
       "main": [
         [
           {
-            "node": "Filter Edge Block Alerts",
+            "node": "Build Site Guard Alerts",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Filter Edge Block Alerts": {
+    "Build Site Guard Alerts": {
+      "main": [
+        [
+          {
+            "node": "Log Alert & Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Alert & Dedup": {
       "main": [
         [
           {

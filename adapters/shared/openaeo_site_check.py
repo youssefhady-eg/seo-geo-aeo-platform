@@ -4,6 +4,7 @@
 Usage: python3 site_check.py example.com [--pricing /pricing] [--out aeo/site-check.json]
 """
 import argparse
+import codecs
 import gzip
 import http.client
 import ipaddress
@@ -12,6 +13,7 @@ import re
 import socket
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.request
 import zlib
@@ -137,13 +139,59 @@ def _build_opener():
 OPENER = _build_opener()
 
 
-def fetch(url, ua=BROWSER_UA, limit=5_000_000, tries=2):
-    """Return (status, headers, text, final_url). status is None when the request never got an answer."""
-    for attempt in range(tries):
+def retryable_status(status):
+    """Transient responses that should be retried and, if they persist, reported as unverified."""
+    return status is None or status == 429 or (isinstance(status, int) and status >= 500)
+
+
+def fetch(url, ua=BROWSER_UA, limit=5_000_000, tries=3, backoff=0.4):
+    """Return (status, headers, text, final_url). status is None when no answer was received.
+
+    Retries transient HTTP 429 / 5xx / transport failures with short backoff. Callers should
+    treat a status that is still retryable_status() after all retries as ``unverified``,
+    never as ``missing``.
+    """
+    result = (None, {}, "ERROR: not attempted", url)
+    for attempt in range(max(1, tries)):
         result = _fetch_once(url, ua, limit)
-        if result[0] is not None:
+        if not retryable_status(result[0]):
             return result
+        if attempt < max(1, tries) - 1:
+            time.sleep(backoff * (attempt + 1))
     return result
+
+
+_CONTENT_TYPE_CHARSET_RE = re.compile(r"charset=['\"]?([A-Za-z0-9_.:-]+)", re.I)
+_META_CHARSET_RE = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]+)", re.I)
+
+
+def _header_value(headers, name):
+    for k, v in (headers or {}).items():
+        if k.lower() == name.lower():
+            return v
+    return None
+
+
+def _decode_body(body, headers):
+    """Decodes a response body using Content-Type charset, then <meta charset>, fallback utf-8."""
+    candidates = []
+    ct = _header_value(headers, "Content-Type") or ""
+    m = _CONTENT_TYPE_CHARSET_RE.search(ct)
+    if m:
+        candidates.append(m.group(1))
+    mm = _META_CHARSET_RE.search(body[:8192])
+    if mm:
+        candidates.append(mm.group(1).decode("ascii", "ignore"))
+    for name in candidates:
+        try:
+            codecs.lookup(name)
+        except LookupError:
+            continue
+        try:
+            return body.decode(name, "replace")
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return body.decode("utf-8", "replace")
 
 
 def _fetch_once(url, ua, limit):
@@ -161,10 +209,12 @@ def _fetch_once(url, ua, limit):
                     body = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(body, limit)
                 except Exception:
                     pass
-            return r.status, dict(r.headers), body.decode("utf-8", "replace"), r.geturl()
+            hdrs = dict(r.headers)
+            return r.status, hdrs, _decode_body(body, hdrs), r.geturl()
     except urllib.error.HTTPError as e:
-        body = e.read(200_000).decode("utf-8", "replace") if e.fp else ""
-        return e.code, dict(e.headers or {}), body, url
+        raw = e.read(200_000) if e.fp else b""
+        hdrs = dict(e.headers or {})
+        return e.code, hdrs, _decode_body(raw, hdrs), url
     except Exception as e:  # network error, TLS, timeout
         return None, {}, f"ERROR: {e}", url
 
@@ -365,18 +415,45 @@ def robots_problems(where, blocked_paths):
     return problems
 
 
-def looks_challenged(status, headers, body):
-    h = {k.lower(): v for k, v in headers.items()}
+CHALLENGE_HEADERS = ("cf-mitigated", "x-datadome", "x-datadome-cid", "x-perimeterx", "x-px-block",
+                     "x-sucuri-block", "x-iinfo", "x-amzn-waf-action")
+_TITLE_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_CHALLENGE_TITLE_RE = re.compile(
+    r"just a moment|attention required|verify you are human|verify you are a human|checking your browser|"
+    r"access denied|ddos-guard|human verification|please wait while|security check|captcha",
+    re.I,
+)
+
+
+def _title_of(body):
+    m = _TITLE_TAG_RE.search((body or "")[:20000])
+    return re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
+
+
+def challenge_evidence(status, headers, body):
+    """Returns 'header' | 'title' | 'status' | None.
+
+    Normal 200 OK pages that merely embed reCAPTCHA scripts are NOT challenges: the body is only
+    inspected through its <title> and explicit challenge headers.
+    """
+    h = {k.lower(): (v or "") for k, v in (headers or {}).items()}
+    if any(key in h for key in CHALLENGE_HEADERS):
+        return "header"
+    if _CHALLENGE_TITLE_RE.search(_title_of(body)):
+        return "title"
     if status in (403, 429, 503):
-        return True
-    if "cf-mitigated" in h:
-        return True
-    return bool(re.search(r"just a moment|attention required|verify you are human|captcha", body[:5000], re.I))
+        return "status"
+    return None
+
+
+def looks_challenged(status, headers, body):
+    return challenge_evidence(status, headers, body) is not None
 
 
 def sitemap_info(base, robots_txt):
     urls = re.findall(r"(?im)^\s*sitemap:\s*(\S+)", robots_txt) or [base + "/sitemap.xml"]
     seen, locs, lastmods, children_read, all_locs, errors, found = set(), 0, [], 0, [], [], []
+    unverified = False
     queue = list(urls)
     while queue and children_read < 8:
         sm = queue.pop(0)
@@ -388,8 +465,9 @@ def sitemap_info(base, robots_txt):
             continue
         status, _, body, _ = fetch(sm)
         children_read += 1
-        if status is None:
-            errors.append(f"{sm}: {body.removeprefix('ERROR: ')}")
+        if retryable_status(status):
+            unverified = True
+            errors.append(f"{sm}: {body.removeprefix('ERROR: ') if status is None else 'HTTP ' + str(status)}")
             continue
         if status != 200:
             continue
@@ -413,39 +491,249 @@ def sitemap_info(base, robots_txt):
         "urls_with_lastmod": len(lastmods),
         "newest_lastmod": max(lastmods) if lastmods else None,
         "distinct_lastmod_dates": len(set(lastmods)),
+        "unverified": unverified,
         "note": "counted from up to 8 sitemap files" if children_read >= 8 else "",
     }, all_locs
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("domain")
-    ap.add_argument("--pricing", default="/pricing", help="path of the pricing page")
-    ap.add_argument("--crawl", type=int, default=0, help="also check up to N pages from the sitemap")
-    ap.add_argument("--out")
-    args = ap.parse_args()
+# --- rich SEO extraction (attribute-order independent) --------------------------------------
+class SeoExtract(HTMLParser):
+    """Extracts core SEO fields from HTML regardless of attribute order or casing."""
 
-    domain = re.sub(r"^https?://", "", args.domain).strip("/").lower()
+    def __init__(self):
+        super().__init__()
+        self.title = ""
+        self.meta_description = ""
+        self.canonical = None
+        self.robots = ""
+        self.h1s = []
+        self.hreflangs = []
+        self.jsonld_blocks = []
+        self._in_title, self._title_buf = False, []
+        self._in_h1, self._h1_buf = False, []
+        self._in_ld, self._ld_buf = False, []
+
+    def handle_starttag(self, tag, attrs):
+        a = {str(k).lower(): (v or "") for k, v in attrs}
+        if tag == "title":
+            self._in_title, self._title_buf = True, []
+        elif tag == "meta":
+            name = (a.get("name") or "").strip().lower()
+            if name == "description" and not self.meta_description:
+                self.meta_description = (a.get("content") or "").strip()
+            if name in ("robots", "googlebot"):
+                self.robots += " " + (a.get("content") or "").lower()
+        elif tag == "link":
+            rel = (a.get("rel") or "").lower().split()
+            href = a.get("href") or ""
+            if "canonical" in rel and href:
+                self.canonical = href.strip()
+            if "alternate" in rel and a.get("hreflang") and href:
+                self.hreflangs.append(a["hreflang"].strip().lower())
+        elif tag == "h1":
+            self._in_h1, self._h1_buf = True, []
+        elif tag == "script" and (a.get("type") or "").strip().lower() == "application/ld+json":
+            self._in_ld, self._ld_buf = True, []
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self._in_title:
+            self.title = re.sub(r"\s+", " ", "".join(self._title_buf)).strip()
+            self._in_title = False
+        elif tag == "h1" and self._in_h1:
+            self.h1s.append(re.sub(r"\s+", " ", "".join(self._h1_buf)).strip())
+            self._in_h1 = False
+        elif tag == "script" and self._in_ld:
+            self.jsonld_blocks.append("".join(self._ld_buf))
+            self._in_ld = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self._title_buf.append(data)
+        elif self._in_h1:
+            self._h1_buf.append(data)
+        elif self._in_ld:
+            self._ld_buf.append(data)
+
+
+def jsonld_types(blocks):
+    types = set()
+    for blob in blocks:
+        try:
+            data = json.loads(blob)
+        except Exception:
+            continue
+        stack = [data]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, list):
+                stack.extend(item)
+            elif isinstance(item, dict):
+                t = item.get("@type")
+                if isinstance(t, list):
+                    types.update(map(str, t))
+                elif t:
+                    types.add(str(t))
+                stack.extend(v for v in item.values() if isinstance(v, (dict, list)))
+    return sorted(types)
+
+
+def extract_page_seo(html):
+    p = SeoExtract()
+    try:
+        p.feed(html or "")
+    except Exception:
+        pass
+    return {
+        "title": p.title,
+        "meta_description": p.meta_description,
+        "canonical": p.canonical,
+        "h1": p.h1s[0] if p.h1s else "",
+        "h1_count": len(p.h1s),
+        "hreflang": sorted(set(p.hreflangs)),
+        "noindex": "noindex" in (p.robots or ""),
+        "json_ld_types": jsonld_types(p.jsonld_blocks),
+    }
+
+
+# --- llms.txt / llms-full.txt live probes ----------------------------------------------------
+def _looks_like_html(text):
+    head = (text or "").lstrip()[:64].lower()
+    return head.startswith(("<!doctype", "<html", "<head"))
+
+
+def probe_llms(base_url, filename="llms.txt"):
+    """Probes {base}/{filename} on the canonical origin.
+
+    status is the HTTP status, or "unverified" when transient failures persisted through retries.
+    present is True only for a non-empty HTTP 200 text body that is not an HTML page.
+    """
+    url = base_url.rstrip("/") + "/" + filename.lstrip("/")
+    status, headers, body, final = fetch(url, limit=500_000)
+    info = {"url": url, "final_url": final, "status": status, "present": False,
+            "bytes": 0, "lines": 0, "unverified": False}
+    if retryable_status(status):
+        info["status"] = "unverified"
+        info["unverified"] = True
+        info["error"] = body.removeprefix("ERROR: ") if status is None else f"HTTP {status}"
+        return info
+    if status == 200:
+        text = body.strip()
+        present = bool(text) and not _looks_like_html(text)
+        cl = _header_value(headers, "Content-Length")
+        size = None
+        try:
+            size = int(cl) if cl is not None else None
+        except (TypeError, ValueError):
+            size = None
+        info["present"] = present
+        info["bytes"] = size if size is not None else len(text.encode("utf-8", "replace"))
+        info["lines"] = len(body.splitlines()) if present else 0
+    return info
+
+
+# --- pricing extraction (MENA + major currencies; optional market_json) -----------------------
+_CURRENCY_TOKENS = r"(?:USD|EUR|GBP|EGP|SAR|AED|KWD|QAR|جنيه|ريال|درهم|دولار|ج\.م)"
+PRICE_RE = re.compile(
+    r"(?:[$€£¥]\s?\d[\d,.]*"
+    r"|\d[\d,.]*\s?" + _CURRENCY_TOKENS +
+    r"|" + _CURRENCY_TOKENS + r"\s?\d[\d,.]*)",
+    re.I,
+)
+
+
+def find_prices(text):
+    return list(dict.fromkeys(m.group(0).strip() for m in PRICE_RE.finditer(text or "")))[:12]
+
+
+# --- sample pages (canonical homepage + up to N priority pages) ------------------------------
+def _canonical_url(url, canonical_host=None):
+    """Local canonical URL helper (keeps this script standalone/stdlib-only)."""
+    u = urlparse(url)
+    host = (canonical_host or u.hostname or "").lower()
+    path = (u.path or "/").rstrip("/") or "/"
+    return f"https://{host}{path}"
+
+
+def _origin_of(url):
+    u = urlparse(url)
+    if u.scheme in ("http", "https") and u.netloc:
+        return f"{u.scheme}://{u.netloc}"
+    return url.rstrip("/")
+
+
+def sample_page_urls(final_url, sitemap_urls, html, limit=5):
+    host = urlparse(final_url).hostname or ""
+    candidates = []
+    if html:
+        for href in re.findall(r"""href\s*=\s*["']([^"'#]+)""", html):
+            u = urljoin(final_url, href)
+            if same_site(u, host):
+                candidates.append(u)
+    candidates.extend(u for u in sitemap_urls if same_site(u, host))
+    ordered = crawl_order(list(dict.fromkeys(candidates)))
+    home_norm = norm(final_url)
+    return [u for u in ordered if norm(u) != home_norm][:limit]
+
+
+def inspect_sample_pages(final_url, sitemap_urls, html, limit=5):
+    pages = []
+    for u in sample_page_urls(final_url, sitemap_urls, html, limit=limit):
+        status, headers, page_html, final = fetch(u, limit=1_500_000)
+        if retryable_status(status):
+            pages.append({"url": u, "status": "unverified"})
+            continue
+        if status != 200:
+            continue
+        seo = extract_page_seo(page_html)
+        h = {k.lower(): v for k, v in headers.items()}
+        seo["noindex"] = bool(seo["noindex"] or "noindex" in (h.get("x-robots-tag") or "").lower())
+        pages.append({"url": final, "status": 200, **seo})
+    return pages
+
+
+def check_site(domain, pricing=None, crawl=0, market=None):
+    """Runs all AEO/GEO checks for one domain and returns the report dict."""
+    market = market or {}
+    problems, unverified_probes, unreachable = [], [], []
+    domain = re.sub(r"^https?://", "", str(domain)).strip("/").lower()
     if not valid_domain(domain):
-        print("The domain must be a plain hostname such as example.com (no port, path or credentials).")
-        return 2
-    if not valid_pricing_path(args.pricing):
-        print("--pricing must be a path that starts with / such as /pricing.")
-        return 2
+        raise ValueError("The domain must be a plain hostname such as example.com (no port, path or credentials).")
+    pricing_path = pricing or market.get("pricing_path") or "/pricing"
+    explicit_pricing = bool(pricing or market.get("pricing_path"))
+    if not valid_pricing_path(pricing_path):
+        raise ValueError("pricing_path must be a path that starts with / such as /pricing.")
     base = "https://" + domain
-    report, problems = {"domain": domain}, []
+    report = {"domain": domain, "market": market}
 
     # Homepage as a browser
     status, headers, html, final_url = fetch(base + "/")
-    if status is None:
-        print(f"Couldn't reach {base}: {html.removeprefix('ERROR: ')}")
-        print("Check the domain and your internet connection. Nothing was checked, so nothing here says the site has a problem.")
-        return 2
-    unreachable = []
+    if retryable_status(status):
+        unverified_probes.append({"probe": "homepage", "url": base + "/",
+                                  "error": html.removeprefix("ERROR: ") if status is None else f"HTTP {status}"})
+        report["homepage"] = {"status": "unverified", "final_url": final_url}
+        report["problems"] = problems
+        report["could_not_fetch"] = unreachable
+        report["unverified_probes"] = unverified_probes
+        raise RuntimeError(f"Couldn't reach {base}: {html.removeprefix('ERROR: ') if status is None else 'HTTP ' + str(status)}")
+
+    final_origin = _origin_of(final_url)
+    final_host = urlparse(final_url).hostname or domain
+    requested_host = domain
+    report["canonical_origin"] = {
+        "requested_url": base + "/",
+        "canonical_url": _canonical_url(final_url, canonical_host=final_host),
+        "canonical_host": final_host,
+        "redirect_hops": 0 if final_host == requested_host else 1,
+        "redirected": final_host != requested_host,
+        "apex_redirects_to_www": (requested_host == requested_host.removeprefix("www.")
+                                  and final_host == "www." + requested_host),
+    }
+
     text, schema_types, canonical = parse_html(html) if status == 200 else ("", [], None)
+    home_seo = extract_page_seo(html) if status == 200 else extract_page_seo("")
     report["homepage"] = {"status": status, "final_url": final_url,
                           "raw_html_text_chars": len(text), "schema_types": schema_types,
-                          "canonical": canonical}
+                          "canonical": canonical, **{k: v for k, v in home_seo.items() if k not in ("canonical",)}}
     if status != 200:
         problems.append(f"Homepage returned {status} to a normal browser request.")
     else:
@@ -458,16 +746,20 @@ def main():
             problems.append("No canonical tag on the homepage.")
 
     # robots.txt
-    r_status, _, robots_txt, _ = fetch(base + "/robots.txt")
-    if r_status is None:
+    r_status, r_headers, robots_txt, _ = fetch(base + "/robots.txt")
+    if retryable_status(r_status):
+        unverified_probes.append({"probe": "robots_txt", "url": base + "/robots.txt",
+                                  "error": robots_txt.removeprefix("ERROR: ") if r_status is None else f"HTTP {r_status}"})
+    elif r_status is None:
         unreachable.append(f"{base}/robots.txt: {robots_txt.removeprefix('ERROR: ')}")
     robots_txt = robots_txt if r_status == 200 else ""
     groups = robots_rules(robots_txt)
-    key_paths = list(dict.fromkeys(["/", "/blog/", "/docs/", args.pricing]))
+    key_paths = list(dict.fromkeys(["/", "/blog/", "/docs/", pricing_path]))
     blocked_paths = check_robots(groups, key_paths)
     report["robots_txt"] = {"status": r_status, "paths_checked": key_paths,
                             "blocked_paths": {t: p for t, p in blocked_paths.items() if p}}
-    problems.extend(robots_problems("The site's", blocked_paths))
+    if not retryable_status(r_status):
+        problems.extend(robots_problems("The site's", blocked_paths))
 
     # CDN / firewall: same homepage as AI crawler user agents
     report["crawler_fetch"] = {}
@@ -475,41 +767,63 @@ def main():
     report["crawler_fetch_caveat"] = CDN_CAVEAT
     for name, ua in CRAWLER_UAS.items():
         c_status, c_headers, c_body, _ = fetch(base + "/", ua=ua)
-        if c_status is None:
-            report["crawler_fetch"][name] = {"status": None, "error": c_body}
-            unreachable.append(f"homepage as {name}: {c_body.removeprefix('ERROR: ')}")
+        if retryable_status(c_status):
+            report["crawler_fetch"][name] = {"status": "unverified", "unverified": True, "challenged": False,
+                                             "cdn_warning": False,
+                                             "error": c_body.removeprefix("ERROR: ") if c_status is None else f"HTTP {c_status}"}
+            unverified_probes.append({"probe": f"crawler_fetch:{name}", "url": base + "/",
+                                      "error": c_body.removeprefix("ERROR: ") if c_status is None else f"HTTP {c_status}"})
             continue
-        challenged = looks_challenged(c_status, c_headers, c_body)
-        report["crawler_fetch"][name] = {"status": c_status, "challenged": challenged}
+        ev = challenge_evidence(c_status, c_headers, c_body)
+        challenged = ev is not None
+        # CDN bot verification is IP-based: a UA-only mismatch is a caveat/warning, not a confirmed block.
+        confirmed = ev in ("header", "title") or (c_status in (401, 403, 406) and ev == "status")
+        report["crawler_fetch"][name] = {"status": c_status, "challenged": challenged,
+                                         "challenge_evidence": ev, "confirmed": confirmed,
+                                         "cdn_warning": bool(challenged and not confirmed)}
         if browser_ok and challenged:
             problems.append(f"Homepage loads for a browser but {name} gets status {c_status} or a challenge page. "
                             "The CDN or firewall may be blocking it even if robots.txt allows it (see the CDN caveat).")
 
-    # llms.txt
-    l_status, _, l_body, _ = fetch(base + "/llms.txt", limit=500_000)
-    has_llms = l_status == 200 and not l_body.lstrip().lower().startswith(("<!doctype", "<html"))
-    report["llms_txt"] = {"status": l_status, "present": has_llms,
-                          "lines": len(l_body.splitlines()) if has_llms else 0}
+    # llms.txt + llms-full.txt on the canonical origin (after redirects)
+    report["llms_txt"] = probe_llms(final_origin, "llms.txt")
+    report["llms_full_txt"] = probe_llms(final_origin, "llms-full.txt")
+    for key in ("llms_txt", "llms_full_txt"):
+        if report[key].get("unverified"):
+            unverified_probes.append({"probe": key, "url": report[key]["url"], "error": report[key].get("error", "")})
+        elif report[key]["status"] == 404:
+            pass  # genuinely missing; reported as absence, not a fetch problem
 
     # Pricing page
-    p_status, _, p_html, p_url = fetch(base + args.pricing)
+    p_status, p_headers, p_html, p_url = fetch(base + pricing_path)
+    if retryable_status(p_status):
+        unverified_probes.append({"probe": "pricing_page", "url": base + pricing_path,
+                                  "error": p_html.removeprefix("ERROR: ") if p_status is None else f"HTTP {p_status}"})
     p_text = parse_html(p_html)[0] if p_status == 200 else ""
-    prices = re.findall(r"(?:[$€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:USD|EUR|GBP))", p_text)
-    report["pricing_page"] = {"url": p_url, "status": p_status, "raw_html_text_chars": len(p_text),
-                              "prices_in_raw_html": prices[:12]}
+    prices = find_prices(p_text) if p_status == 200 else []
+    report["pricing_page"] = {"url": p_url, "path": pricing_path, "status": "unverified" if retryable_status(p_status) else p_status,
+                              "applicable": bool(explicit_pricing or p_status == 200),
+                              "raw_html_text_chars": len(p_text), "prices_in_raw_html": prices}
     if p_status == 200 and not prices:
-        problems.append(f"No prices found in the raw HTML of {args.pricing}. If the page shows prices, "
+        problems.append(f"No prices found in the raw HTML of {pricing_path}. If the page shows prices, "
                         "they're in images or JavaScript, so AI can't quote them.")
-    elif p_status is None:
+    elif p_status is None and not retryable_status(p_status):
         unreachable.append(f"{p_url}: {p_html.removeprefix('ERROR: ')}")
-    elif p_status != 200:
-        problems.append(f"{args.pricing} returned {p_status}. If pricing lives elsewhere, rerun with --pricing <path>.")
+    elif isinstance(p_status, int) and p_status not in (200, 429) and p_status < 500 and explicit_pricing:
+        problems.append(f"{pricing_path} returned {p_status}. If pricing lives elsewhere, set market_json.pricing_path.")
+    elif isinstance(p_status, int) and p_status not in (200, 429) and p_status < 500 and not explicit_pricing:
+        report["pricing_page"]["applicable"] = False
 
     # Sitemap
     report["sitemap"], sitemap_urls = sitemap_info(base, robots_txt)
     sm = report["sitemap"]
-    unreachable.extend(sm["fetch_errors"])
-    if sm["urls_counted"] == 0 and sm["fetch_errors"] and not sm["sitemaps_found"]:
+    if sm.get("unverified"):
+        unverified_probes.append({"probe": "sitemap", "url": base + "/sitemap.xml", "error": "transient fetch failure"})
+    else:
+        unreachable.extend(sm["fetch_errors"])
+    if sm.get("unverified"):
+        pass
+    elif sm["urls_counted"] == 0 and sm["fetch_errors"] and not sm["sitemaps_found"]:
         pass  # couldn't fetch it; reported under could_not_fetch, not as a site problem
     elif sm["urls_counted"] == 0:
         problems.append("No sitemap found (checked robots.txt and /sitemap.xml).")
@@ -523,6 +837,9 @@ def main():
     report["subdomain_robots_txt"] = {}
     for sub in related_hosts(domain, sitemap_urls + links):
         s_status, _, s_txt, _ = fetch(f"https://{sub}/robots.txt")
+        if retryable_status(s_status):
+            unverified_probes.append({"probe": f"robots_txt:{sub}", "url": f"https://{sub}/robots.txt", "error": "transient fetch failure"})
+            continue
         if s_status is None:
             unreachable.append(f"https://{sub}/robots.txt: {s_txt.removeprefix('ERROR: ')}")
             continue
@@ -531,29 +848,86 @@ def main():
                                                "blocked_paths": {t: p for t, p in s_blocked.items() if p}}
         problems.extend(robots_problems(sub, s_blocked))
 
-    if args.crawl:
+    # Sample pages: canonical homepage + up to 5 high-value pages (JSON-LD types + core SEO meta)
+    sampled = inspect_sample_pages(final_url, sitemap_urls, html, limit=5)
+    sampled = [p for p in sampled if p.get("status") == 200]
+    report["sample_pages_meta"] = {
+        "url": final_url,
+        "title": home_seo["title"],
+        "meta_description": home_seo["meta_description"],
+        "canonical": home_seo["canonical"],
+        "h1": home_seo["h1"],
+        "hreflang": home_seo["hreflang"],
+        "noindex": home_seo["noindex"],
+        "json_ld_types": sorted(set(home_seo["json_ld_types"]) | {t for p in sampled for t in p.get("json_ld_types", [])}),
+        "pages": [{"url": final_url, "status": status, "title": home_seo["title"], "meta_description": home_seo["meta_description"],
+                   "canonical": home_seo["canonical"], "h1": home_seo["h1"], "hreflang": home_seo["hreflang"],
+                   "noindex": home_seo["noindex"], "json_ld_types": home_seo["json_ld_types"]}] + sampled,
+    }
+    for p in report["sample_pages_meta"]["pages"]:
+        if p.get("status") == "unverified":
+            unverified_probes.append({"probe": "sample_page", "url": p.get("url", ""), "error": "transient fetch failure"})
+
+    if crawl:
         on_site = [u for u in sitemap_urls if same_site(u, domain)]
-        must = [base + "/", base + args.pricing]
-        rows, crawl_problems, crawl_unreachable = crawl(must + [u for u in on_site if norm(u) not in {norm(m) for m in must}], args.crawl)
+        must = [final_origin + "/", base + pricing_path]
+        rows, crawl_problems, crawl_unreachable = crawl(
+            must + [u for u in on_site if norm(u) not in {norm(m) for m in must}], crawl)
         report["crawl"] = rows
         problems.extend(crawl_problems)
         unreachable.extend(crawl_unreachable)
 
     report["problems"] = problems
     report["could_not_fetch"] = unreachable
+    report["unverified_probes"] = unverified_probes
+    return report
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("domain")
+    ap.add_argument("--pricing", default=None, help="path of the pricing page (default: market_json.pricing_path or /pricing)")
+    ap.add_argument("--crawl", type=int, default=0, help="also check up to N pages from the sitemap")
+    ap.add_argument("--market", default=None, help="JSON object with optional pricing_path, currency, locales, country")
+    ap.add_argument("--out")
+    args = ap.parse_args()
+
+    market = {}
+    if args.market:
+        try:
+            parsed = json.loads(args.market)
+            if isinstance(parsed, dict):
+                market = parsed
+        except ValueError:
+            print("--market must be a JSON object")
+            return 2
+    try:
+        report = check_site(args.domain, pricing=args.pricing, crawl=args.crawl, market=market)
+    except ValueError as exc:
+        print(str(exc))
+        return 2
+    except RuntimeError as exc:
+        print(str(exc))
+        return 2
 
     out = json.dumps(report, indent=2)
     if args.out:
         with open(args.out, "w") as f:
             f.write(out)
     print(out if not args.out else f"Saved {args.out}")
+    problems = report.get("problems") or []
     print("\nProblems found:" if problems else "\nNo problems found by the automatic checks.")
     for p in problems:
         print(" -", p)
     print("\nCaveat:", CDN_CAVEAT)
-    if unreachable:
+    unverified = report.get("unverified_probes") or []
+    if unverified:
+        print("\nUnverified probes (transient network/HTTP failures after retries — NOT site problems):")
+        for u in unverified:
+            print(f" - {u.get('probe')}: {u.get('url')} ({u.get('error')})")
+    if report.get("could_not_fetch"):
         print("\nCouldn't fetch these (network errors or timeouts, not site problems; check them with curl or rerun):")
-        for u in unreachable:
+        for u in report["could_not_fetch"]:
             print(" -", u)
 
 

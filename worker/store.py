@@ -54,7 +54,7 @@ def load_site(site_id: str) -> dict[str, Any] | None:
     key = _vault_key()
     with transaction() as cur:
         cur.execute(
-            "SELECT s.domain, s.platform_adapter, s.niche, s.gsc_property, "
+            "SELECT s.domain, s.canonical_host, s.market_json, s.platform_adapter, s.niche, s.gsc_property, "
             "CASE WHEN c.encrypted_payload IS NOT NULL "
             "THEN pgp_sym_decrypt(c.encrypted_payload, %s) END AS credentials "
             "FROM sites s LEFT JOIN site_credentials c USING (site_id) "
@@ -309,6 +309,20 @@ def mark_rolled_back(calendar_id: str | None) -> None:
             "WHERE calendar_id = %s AND status = 'published'",
             (calendar_id,),
         )
+
+
+def set_canonical_host(site_id: str, canonical_host: str) -> bool:
+    """Persists the canonical host discovered by a live probe when it differs from the stored one."""
+    host = (canonical_host or "").strip().lower().strip(".")
+    if not host:
+        return False
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE sites SET canonical_host = %s WHERE site_id = %s::uuid AND is_active "
+            "AND COALESCE(canonical_host, '') <> %s",
+            (host, str(site_id), host),
+        )
+        return cur.rowcount > 0
 
 
 def load_site_by_domain(domain: str, tenant_id: str | None = None) -> dict[str, Any] | None:

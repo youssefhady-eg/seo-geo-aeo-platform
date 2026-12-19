@@ -15,10 +15,40 @@ _SECTION_LABELS = {
 _SECTION_ORDER = ("page", "blog_post", "collection", "product")
 
 
-def generate_llms_txt(domain: str, niche: str | None, items: list[ContentItem]) -> str:
-    """Generates a clean llmstxt.org-compliant llms.txt grouped by asset type."""
-    clean_domain = domain.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
-    lines: list[str] = [f"# {clean_domain}"]
+def _canonical_host(domain: str, canonical_host: str | None = None) -> str:
+    raw = (canonical_host or domain or "").strip().lower()
+    raw = raw.removeprefix("https://").removeprefix("http://").rstrip("/")
+    host = raw.split("/", 1)[0].strip(".")
+    return host or raw
+
+
+def _link(url: str, host: str) -> str:
+    """Rewrites a stored URL onto the canonical origin so generated links do not redirect."""
+    clean = (url or "").strip()
+    if not clean:
+        return f"https://{host}/"
+    if clean.startswith("//"):
+        clean = "https:" + clean
+    if "://" not in clean:
+        path = clean if clean.startswith("/") else "/" + clean
+        return f"https://{host}{path}"
+    scheme, _, rest = clean.partition("://")
+    host_part, sep, path = rest.partition("/")
+    path = "/" + path if sep else "/"
+    return f"https://{host}{path}"
+
+
+def generate_llms_txt(
+    domain: str, niche: str | None, items: list[ContentItem], canonical_host: str | None = None
+) -> str:
+    """Generates a clean llmstxt.org-compliant llms.txt grouped by asset type.
+
+    ``canonical_host`` (e.g. ``www.example.com`` when apex redirects there) is used for the
+    title, canonical llms.txt URL and every listed link so the generated file never points at
+    redirecting apex URLs.
+    """
+    host = _canonical_host(domain, canonical_host)
+    lines: list[str] = [f"# {host}"]
     if niche and niche.strip():
         lines.append(f"> {niche.strip()}")
     lines.append("")
@@ -37,27 +67,30 @@ def generate_llms_txt(domain: str, niche: str | None, items: list[ContentItem]) 
         for it in bucket[:30]:
             title = (it.title or it.slug or it.url).replace("\n", " ").strip()
             desc = (it.meta_description or "").replace("\n", " ").strip()
+            link = _link(it.url, host)
             if desc:
-                lines.append(f"- [{title}]({it.url}): {desc[:180]}")
+                lines.append(f"- [{title}]({link}): {desc[:180]}")
             else:
-                lines.append(f"- [{title}]({it.url})")
+                lines.append(f"- [{title}]({link})")
         lines.append("")
 
     return "\n".join(lines).strip() + "\n"
 
 
-def build_llms_txt_item(domain: str, niche: str | None, items: list[ContentItem]) -> ContentItem:
-    clean_domain = domain.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
-    body = generate_llms_txt(clean_domain, niche, items)
+def build_llms_txt_item(
+    domain: str, niche: str | None, items: list[ContentItem], canonical_host: str | None = None
+) -> ContentItem:
+    host = _canonical_host(domain, canonical_host)
+    body = generate_llms_txt(domain, niche, items, canonical_host=canonical_host)
     return ContentItem(
         external_id="system_llms_txt",
         asset_type="page",
         language="en",
-        url=f"https://{clean_domain}/llms.txt",
+        url=f"https://{host}/llms.txt",
         slug="llms.txt",
-        title=f"{clean_domain} llms.txt",
-        meta_title=f"{clean_domain} llms.txt",
-        meta_description=f"Auto-generated canonical llms.txt for {clean_domain}",
+        title=f"{host} llms.txt",
+        meta_title=f"{host} llms.txt",
+        meta_description=f"Auto-generated canonical llms.txt for {host}",
         body_text=body,
         in_stock=True,
     )
