@@ -2334,7 +2334,7 @@
         "operation": "executeQuery",
         "query": "WITH u AS (\n  SELECT user_id, role, tenant_id FROM users WHERE user_id = $1::uuid\n), owned AS (\n  SELECT EXISTS(\n    SELECT 1 FROM sites s\n    JOIN user_site_access usa ON usa.site_id = s.site_id\n    WHERE usa.user_id = u.user_id AND s.is_active AND s.tenant_id = u.tenant_id\n      AND SPLIT_PART(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(s.domain), '^https?://', '', 'i'), '^www[.]', '', 'i')), '/', 1) =\n          SPLIT_PART(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM($2), '^https?://', '', 'i'), '^www[.]', '', 'i')), '/', 1)\n  ) AS ok FROM u\n), recent AS (\n  SELECT COUNT(*) AS cnt FROM audit_requests WHERE user_id = $1::uuid AND requested_at > NOW() - INTERVAL '1 hour'\n), ins AS (\n  INSERT INTO audit_requests (user_id, domain)\n  SELECT u.user_id, $2 FROM u, owned, recent\n  WHERE $2 <> '' AND (u.role IN ('owner', 'admin') OR owned.ok) AND recent.cnt < 10\n  RETURNING request_id\n)\nSELECT\n  ((SELECT COUNT(*) FROM ins) > 0) AS allowed,\n  (SELECT ok FROM owned) AS owned,\n  (SELECT cnt FROM recent) AS recent_requests,\n  (SELECT role FROM u) AS role,\n  $3::text AS chat_id,\n  $2::text AS audit_domain,\n  CASE\n    WHEN $2 = '' THEN 'Usage: /audit <domain>'\n    WHEN ((SELECT role FROM u) IN ('owner', 'admin') OR (SELECT ok FROM owned)) AND (SELECT cnt FROM recent) >= 10\n      THEN '⚠️ Audit rate limit reached (10 audits per hour). Please try again later.'\n    ELSE '⛔ You do not have access to audit ' || $2 || '. Ask an admin to add the site first.'\n  END AS deny_message;",
         "options": {
-          "queryReplacement": "={{ [$('Parse Action').item.json.telegram_user_id, $('Parse Action').item.json.audit_domain, String($('Parse Action').item.json.chat_id)] }}"
+          "queryReplacement": "={{ [$('Parse Action').item.json.user_id, $('Parse Action').item.json.audit_domain, String($('Parse Action').item.json.chat_id)] }}"
         }
       },
       "id": "wf09_audit_guard",
@@ -2388,8 +2388,8 @@
     },
     {
       "parameters": {
-        "chatId": "={{ $json.chat_id }}",
-        "text": "={{ $json.deny_message }}",
+        "chatId": "={{ $json.chat_id || $('Parse Action').item.json.chat_id }}",
+        "text": "={{ $json.deny_message || '⚠️ Audit request could not be processed. Please try again in a moment or contact an admin.' }}",
         "additionalFields": {
           "parse_mode": "HTML",
           "appendAttribution": false

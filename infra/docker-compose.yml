@@ -44,6 +44,8 @@
     image: n8nio/n8n:2.50.7
     container_name: seo_n8n
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
     depends_on:
       postgres:
         condition: service_healthy
@@ -57,7 +59,7 @@
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
       N8N_HOST: ${N8N_HOST}
       N8N_PROTOCOL: ${N8N_PROTOCOL}
-      WEBHOOK_URL: ${WEBHOOK_URL}
+      N8N_WEBHOOK_URL: ${WEBHOOK_URL}
       N8N_PROXY_HOPS: "1"
       GENERIC_TIMEZONE: ${GENERIC_TIMEZONE}
       EXECUTIONS_DATA_PRUNE: ${EXECUTIONS_DATA_PRUNE}
