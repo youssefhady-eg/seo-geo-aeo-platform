@@ -19,6 +19,10 @@ function runFormat({ built, ctx, json }) {
   return out[0].json;
 }
 
+const plain = (s) => String(s ?? '')
+  .replace(/<[^>]+>/g, '')
+  .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '');
+
 const pricing = {
   sentence: 'ثلاث باقات بالجنيه المصري: البداية بـ 799 جنيه شهريًا، والنمو بـ 999 جنيه شهريًا، والتوسّع بـ 1,499 جنيه شهريًا',
   url: 'https://www.vondera.app/pricing',
@@ -55,10 +59,11 @@ test('no trailing pricing duplication when answer already shows tiers (1499 vs 1
     '**SEO Plan:** استمر في مراقبة الأداء.',
   ].join('\n');
   const out = runFormat({ built, ctx, json: { content: answer } });
-  assert.ok(!out.text.includes('ثلاث باقات بالجنيه المصري'), `pricing sentence must not be appended again:\n${out.text}`);
-  assert.ok(out.text.includes('ملاحظة:'), 'staleness note should still be present (old audit date not in answer)');
-  assert.ok(out.text.includes('/report vondera.app'), 'hint must point to /report <domain>');
-  assert.ok(!/إعادة تشغيل \/audit|re-run \/audit/.test(out.text), 'no dead-end /audit hint');
+  const p = plain(out.text);
+  assert.ok(!p.includes('ثلاث باقات بالجنيه المصري'), `pricing sentence must not be appended again:\n${out.text}`);
+  assert.ok(p.includes('ملاحظة:'), 'staleness note should still be present (old audit date not in answer)');
+  assert.ok(p.includes('/report vondera.app'), 'hint must point to /report <domain>');
+  assert.ok(!/إعادة تشغيل \/audit|re-run \/audit/.test(p), 'no dead-end /audit hint');
 });
 
 test('Arabic-Indic digits match tier numbers (no false append)', () => {
@@ -97,12 +102,23 @@ test('prompt builder staleness guidance points to /report, not /audit', () => {
   assert.ok(!/re-run \/audit/.test(promptCode), 'no stale /audit recommendation left in prompt builder');
 });
 
-test('HTML is escaped and message capped at 3850 chars', () => {
+test('HTML is escaped and chunked output stays within Telegram limits with balanced tags', () => {
   const long = '<b>x</b> & '.repeat(600);
-  const out = runFormat({ built, ctx, json: { content: long } });
-  assert.ok(!out.text.includes('<b>'));
-  assert.ok(out.text.includes('&lt;b&gt;'));
-  assert.ok(out.text.length <= 3850);
+  const fn = new Function('$', '$json', fmtCode);
+  const $ = (name) => ({ first: () => ({ json: name === 'Build Site Brain Q&A Prompt' ? built : ctx }) });
+  const items = fn($, { content: long });
+  assert.ok(items.length >= 2, 'long reply is chunked');
+  let joined = '';
+  for (const it of items) {
+    const t = it.json.text;
+    assert.ok(t.length <= 4096, `chunk too long: ${t.length}`);
+    assert.equal((t.match(/<code>/g) || []).length, (t.match(/<\/code>/g) || []).length, 'balanced <code>');
+    assert.equal((t.match(/<b>/g) || []).length, (t.match(/<\/b>/g) || []).length, 'balanced <b>');
+    assert.equal((t.match(/\u2066/g) || []).length, (t.match(/\u2069/g) || []).length, 'balanced isolates');
+    joined += t;
+  }
+  assert.ok(joined.includes('&lt;b&gt;'), 'user <b> escaped');
+  assert.ok(!joined.includes('<b>x</b>'), 'raw user HTML never present');
 });
 
 console.log(`\n${passed} batch-4 JS harness tests passed`);

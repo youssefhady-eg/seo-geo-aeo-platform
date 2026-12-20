@@ -101,7 +101,9 @@ test('system prompt enforces exact measured numbers, single SEO plan section, an
   assert.ok(sys.includes('never replace it with a threshold phrase'));
   assert.ok(sys.includes('Output the SEO action plan ONCE under a single "SEO plan" section at the end'));
   assert.ok(sys.includes('no fixes inside the issues list'));
-  assert.ok(sys.includes('MUST start with its priority label exactly: "P0:", "P1:" or "P2:"'));
+  assert.ok(sys.includes('• 🔴 حرج (P0) — '));
+  assert.ok(sys.includes('NEVER start a bullet with "- P0:", "- P1:" or "- P2:"'));
+  assert.ok(sys.includes('CWV HEALTHY metrics'));
   // batch 4 rules preserved
   assert.ok(sys.includes('Only recommend running /report <domain> when the outdated-audit note is present'));
 });
