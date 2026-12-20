@@ -28,6 +28,7 @@
       - ../db/migrations/012_llm_orchestrator.sql:/docker-entrypoint-initdb.d/15_mig_012.sql:ro
       - ../db/migrations/013_audit_integrity_and_canonical.sql:/docker-entrypoint-initdb.d/16_mig_013.sql:ro
       - ../db/migrations/014_telemetry_grain_and_geo_type.sql:/docker-entrypoint-initdb.d/17_mig_014.sql:ro
+      - ../db/migrations/015_platform_admin_geo_runs_search_norm.sql:/docker-entrypoint-initdb.d/18_mig_015.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:

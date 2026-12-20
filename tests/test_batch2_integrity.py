@@ -307,11 +307,12 @@ class WorkflowSQLTests(unittest.TestCase):
         ])
         with self._conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("PREPARE wf03_save(uuid,int,int,numeric,int,jsonb,text,text,jsonb,int,int,int,jsonb,jsonb) AS " + q)
+                cur.execute("PREPARE wf03_save(uuid,int,int,numeric,int,jsonb,text,text,jsonb,int,int,int,jsonb,jsonb,text) AS " + q)
                 cur.execute(
-                    "EXECUTE wf03_save(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    "EXECUTE wf03_save(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     (SITE_VONDERA, None, None, None, None, json.dumps({"test": True}), "on_demand",
-                     "<b>t</b>", json.dumps({"p0_critical": []}), 0, 0, 0, json.dumps({"bots": {}}), probes),
+                     "<b>t</b>", json.dumps({"p0_critical": []}), 0, 0, 0, json.dumps({"bots": {}}), probes,
+                     "wf03-batch2-test"),
                 )
                 out = cur.fetchone()
                 self.assertEqual(int(out[2]), 1)  # only the ok probe inserted

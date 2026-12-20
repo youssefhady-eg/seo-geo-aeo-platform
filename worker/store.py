@@ -22,13 +22,22 @@ NORM_DOMAIN_SQL = ("TRIM(TRAILING '/' FROM LOWER(REGEXP_REPLACE(REGEXP_REPLACE(T
                    "'^https?://', '', 'i'), '^www\\.', '', 'i')))")
 
 
+_AR_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي"})
+
+
+def _norm_ar(text: str) -> str:
+    """Arabic search normalization mirrored by SQL translate(lower(x), 'أإآةى', 'اااهي')."""
+    return str(text or "").translate(_AR_FOLD)
+
+
 def _prepare_row(row: dict[str, Any]) -> dict[str, Any]:
-    """Serializes JSONB columns and derives search_text for fast AR/EN retrieval."""
+    """Serializes JSONB columns and derives search_text/search_text_norm for fast AR/EN retrieval."""
     json_ld = row.get("json_ld")
     if isinstance(json_ld, (dict, list)):
         row["json_ld"] = json.dumps(json_ld, ensure_ascii=False)
     parts = [str(row.get(k) or "") for k in ("title", "meta_description", "body_text")]
     row["search_text"] = " ".join(p for p in parts if p).strip().lower()
+    row["search_text_norm"] = _norm_ar(row["search_text"])
     return row
 
 
@@ -113,9 +122,11 @@ def save_items(
         row["content_hash"] = hashlib.sha256(
             json.dumps(base_row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         rows.append(row)
-    names = ", ".join(("site_id", *COLUMNS, "content_hash", "search_text"))
-    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash", "search_text"))
-    updates = ", ".join(f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash", "search_text") if n != "url")
+    names = ", ".join(("site_id", *COLUMNS, "content_hash", "search_text", "search_text_norm"))
+    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash", "search_text", "search_text_norm"))
+    updates = ", ".join(
+        f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash", "search_text", "search_text_norm") if n != "url"
+    )
     removed = 0
     with transaction() as cur:
         # An empty result is treated as suspicious: nothing is deleted.
@@ -140,9 +151,11 @@ def save_llms_txt(site_id: str, item: ContentItem) -> int:
         json.dumps(row, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
     row = _prepare_row(row)
-    names = ", ".join(("site_id", *COLUMNS, "content_hash", "search_text"))
-    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash", "search_text"))
-    updates = ", ".join(f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash", "search_text") if n != "url")
+    names = ", ".join(("site_id", *COLUMNS, "content_hash", "search_text", "search_text_norm"))
+    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash", "search_text", "search_text_norm"))
+    updates = ", ".join(
+        f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash", "search_text", "search_text_norm") if n != "url"
+    )
     with transaction() as cur:
         cur.execute(
             f"INSERT INTO site_brain_items ({names}) VALUES ({values}) "

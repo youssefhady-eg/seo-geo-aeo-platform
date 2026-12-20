@@ -165,8 +165,11 @@ await test('Post-check drops contradicted items (llms present, pages exist, comp
   const out = formatWithPlan(m, plan);
   const finalPlan = JSON.parse(out.plan_json);
   const dropped = JSON.parse(out.dropped_items);
-  assert.equal(finalPlan.p0_critical.length, 0);
-  assert.equal(finalPlan.p1_high.length, 0);
+  // LLM items contradicted by evidence are dropped; deterministic CWV evidence items remain.
+  assert.equal(finalPlan.p0_critical.length, 1);
+  assert.ok(finalPlan.p0_critical[0].title.includes('4200'), 'deterministic lab LCP 4200 preserved');
+  assert.equal(finalPlan.p1_high.length, 1);
+  assert.ok(finalPlan.p1_high[0].title.includes('0.12'), 'deterministic lab CLS 0.12 preserved');
   assert.equal(finalPlan.p2_medium.length, 2);
   const reasons = dropped.map((d) => d.reason).sort();
   assert.deepEqual(reasons, ['comparison_pages_exist', 'inp_unmeasured', 'llms_txt_present', 'pages_exist']);
@@ -248,7 +251,10 @@ await test('Evidence rules: unverified probes and empty Site Brain', async () =>
   const out = formatWithPlan(m, plan);
   const finalPlan = JSON.parse(out.plan_json);
   const dropped = JSON.parse(out.dropped_items);
-  assert.equal(finalPlan.p1_high.length, 0);
+  assert.equal(finalPlan.p0_critical.length, 1);
+  assert.ok(finalPlan.p0_critical[0].title.includes('4200'));
+  assert.equal(finalPlan.p1_high.length, 1);
+  assert.ok(finalPlan.p1_high[0].title.includes('CLS'));
   assert.equal(finalPlan.p2_medium.length, 0, 'unverified llms probe is not reported missing');
   assert.deepEqual(dropped.map((d) => d.reason).sort(), ['llms_probe_unverified', 'site_brain_empty', 'sitemap_probe_unverified']);
 });

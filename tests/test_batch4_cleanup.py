@@ -196,7 +196,7 @@ class ErrorHandlerTests(unittest.TestCase):
             node = _node(fname, node_name)
             q = node["parameters"]["query"]
             self.assertIn("u.telegram_chat_id", q)
-            self.assertIn("u.role IN ('owner', 'admin')", q)
+            self.assertIn("u.is_platform_admin", q)
             self.assertIn("u.is_active", q)
             wf = _wf(fname)
             ifnode = next(n for n in wf["nodes"] if n["name"] == "Has Admin Chat?")

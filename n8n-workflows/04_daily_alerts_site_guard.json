@@ -112,10 +112,6 @@
         "headerParameters": {
           "parameters": [
             {
-              "name": "Authorization",
-              "value": "=Bearer {{ $env.WORKER_TOKEN }}"
-            },
-            {
               "name": "Content-Type",
               "value": "application/json"
             }
@@ -126,6 +122,14 @@
         "jsonBody": "={{ JSON.stringify({ site_id: $json.site_id }) }}",
         "options": {
           "timeout": 30000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
         }
       }
     },
