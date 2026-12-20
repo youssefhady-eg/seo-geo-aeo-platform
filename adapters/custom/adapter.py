@@ -265,6 +265,7 @@ class CustomAdapter(Adapter):
         self.base_url = f"https://{clean}"
         self.credentials = credentials or {}
         self.canonical_host = clean
+        self._canonical_detected = False
         self._apex = apex_domain(clean)
 
     # -- canonical origin -------------------------------------------------
@@ -277,10 +278,16 @@ class CustomAdapter(Adapter):
         if home is None:
             return None
         final_host = normalize_domain(home.url, strip_www=False)
+        if final_host:
+            self._canonical_detected = True
         if final_host and final_host != self.canonical_host:
             log.info("custom adapter: canonical host for %s is %s", self.domain, final_host)
             self.canonical_host = final_host
         return home
+
+    def resolved_canonical_host(self) -> str | None:
+        """Canonical host discovered from the homepage redirect chain (None when not detected)."""
+        return self.canonical_host if self._canonical_detected else None
 
     def _collect_sitemap_urls(self, client: SafeSession, failures: list[str]) -> list[str]:
         """Robots.txt `Sitemap:` entries first (same-site only), else /sitemap.xml variants."""

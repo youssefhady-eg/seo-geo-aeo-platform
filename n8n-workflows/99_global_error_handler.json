@@ -14,8 +14,8 @@
     },
     {
       "parameters": {
-        "chatId": "<TELEGRAM_ADMIN_CHAT_ID>",
-        "text": "=🚨 <b>n8n Workflow Error</b>\n<b>Workflow:</b> <code>{{ String($json.workflow?.name || 'unknown').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\n<b>Node:</b> <code>{{ String($json.execution?.lastNodeExecuted || 'unknown').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\n<b>Error:</b> <code>{{ String($json.execution?.error?.message || 'unknown').slice(0, 600).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>",
+        "chatId": "={{ $('Resolve Admin Chat').first().json.admin_chat_id }}",
+        "text": "=🚨 <b>n8n Workflow Error</b>\n<b>Workflow:</b> <code>{{ String($('Error Trigger').first().json.workflow?.name || 'unknown').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\n<b>Node:</b> <code>{{ String($('Error Trigger').first().json.execution?.lastNodeExecuted || 'unknown').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>\n<b>Error:</b> <code>{{ String($('Error Trigger').first().json.execution?.error?.message || 'unknown').slice(0, 600).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}</code>",
         "additionalFields": {
           "parse_mode": "HTML",
           "appendAttribution": false
@@ -34,7 +34,63 @@
           "id": "<TELEGRAM_CREDENTIAL_ID>",
           "name": "Telegram Bot"
         }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COALESCE((\n  SELECT u.telegram_chat_id::text\n  FROM users u\n  WHERE u.is_active AND u.role IN ('owner', 'admin') AND u.telegram_chat_id IS NOT NULL\n  ORDER BY CASE u.role WHEN 'owner' THEN 0 ELSE 1 END, u.created_at\n  LIMIT 1\n), '') AS admin_chat_id;",
+        "options": {}
+      },
+      "id": "w99_admin_chat",
+      "name": "Resolve Admin Chat",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "postgres": {
+          "id": "<POSTGRES_CREDENTIAL_ID>",
+          "name": "PostgreSQL Site Brain"
+        }
       }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "admin_chat_present",
+              "leftValue": "={{ $json.admin_chat_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w99_has_admin_chat",
+      "name": "Has Admin Chat?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
     }
   ],
   "connections": {
@@ -42,11 +98,34 @@
       "main": [
         [
           {
-            "node": "Alert Admin in Telegram",
+            "node": "Resolve Admin Chat",
             "type": "main",
             "index": 0
           }
         ]
+      ]
+    },
+    "Resolve Admin Chat": {
+      "main": [
+        [
+          {
+            "node": "Has Admin Chat?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Admin Chat?": {
+      "main": [
+        [
+          {
+            "node": "Alert Admin in Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
       ]
     }
   },

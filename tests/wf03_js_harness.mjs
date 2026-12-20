@@ -9,18 +9,28 @@ const codeOf = (name) => {
   assert.ok(node && node.parameters && node.parameters.jsCode, `missing code node ${name}`);
   return node.parameters.jsCode;
 };
-const dollar = (ctx) => (name) => ({ item: { json: ctx[name] } });
+const dollar = (ctx) => (name) => {
+  const val = ctx[name];
+  const items = (Array.isArray(val) ? val : [val]).map((j) => ({ json: j }));
+  return {
+    item: items[0],
+    first: () => items[0],
+    all: () => items,
+  };
+};
+const fakeInput = (items) => ({ all: () => items, first: () => items[0], item: items[0], last: () => items[items.length - 1] });
 const env = { SEARXNG_URL: 'http://searxng:8080' };
 
-function runSync(name, ctx, jsonInput = {}) {
-  const fn = new Function('$', '$json', '$env', codeOf(name));
-  return fn(dollar(ctx), jsonInput, env);
+function runSync(name, ctx, jsonInput = {}, inputItems = null) {
+  const fn = new Function('$', '$json', '$input', '$env', codeOf(name));
+  return fn(dollar(ctx), jsonInput, fakeInput(inputItems || [{ json: {} }]), env);
 }
 
 async function runGeo(ctx, httpStub) {
   const body = codeOf('GEO Citation Probes');
-  const fn = new Function('$', '$json', '$env', 'return (async function () {\n' + body + '\n}).call(this);');
-  return fn.call({ helpers: { httpRequest: httpStub } }, dollar(ctx), {}, env);
+  const fn = new Function('$', '$json', '$input', '$env', 'return (async function () {\n' + body + '\n}).call(this);');
+  const site = ctx['Load Active Sites'];
+  return fn.call({ helpers: { httpRequest: httpStub } }, dollar(ctx), {}, fakeInput([{ json: site }]), env);
 }
 
 const baseSite = {
@@ -89,7 +99,12 @@ function merge(site, aeo, psi, geo = { geo_probes: [] }, sync = { gsc: { rows: 1
 }
 
 function formatWithPlan(merged, plan) {
-  const out = runSync('Format & Chunk Technical Plan', { 'Merge CWV & AEO Findings': merged }, { content: JSON.stringify(plan) });
+  const out = runSync(
+    'Format & Chunk Technical Plan',
+    { 'Merge CWV & AEO Findings': merged },
+    {},
+    [{ json: { content: JSON.stringify(plan) } }],
+  );
   return out[0].json;
 }
 

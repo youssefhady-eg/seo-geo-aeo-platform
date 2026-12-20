@@ -169,6 +169,7 @@
     "saveDataSuccessExecution": "none",
     "saveDataErrorExecution": "none",
     "saveManualExecutions": false,
-    "saveExecutionProgress": false
+    "saveExecutionProgress": false,
+    "errorWorkflow": "wX0cKTsouWMEVztS"
   }
 }

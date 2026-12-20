@@ -9,17 +9,27 @@ const codeOf = (name) => {
   assert.ok(node && node.parameters && node.parameters.jsCode, `missing code node ${name}`);
   return node.parameters.jsCode;
 };
-const dollar = (ctx) => (name) => ({ item: { json: ctx[name] } });
+const dollar = (ctx) => (name) => {
+  const val = ctx[name];
+  const items = (Array.isArray(val) ? val : [val]).map((j) => ({ json: j }));
+  return {
+    item: items[0],
+    first: () => items[0],
+    all: () => items,
+  };
+};
+const fakeInput = (items) => ({ all: () => items, first: () => items[0], item: items[0], last: () => items[items.length - 1] });
 const env = { SEARXNG_URL: 'http://searxng:8080' };
 
-function runSync(name, ctx, jsonInput = {}) {
-  const fn = new Function('$', '$json', '$env', codeOf(name));
-  return fn(dollar(ctx), jsonInput, env);
+function runSync(name, ctx, jsonInput = {}, inputItems = null) {
+  const fn = new Function('$', '$json', '$input', '$env', codeOf(name));
+  return fn(dollar(ctx), jsonInput, fakeInput(inputItems || [{ json: {} }]), env);
 }
 async function runGeo(ctx, httpStub) {
   const body = codeOf('GEO Citation Probes');
-  const fn = new Function('$', '$json', '$env', 'return (async function () {\n' + body + '\n}).call(this);');
-  return fn.call({ helpers: { httpRequest: httpStub } }, dollar(ctx), {}, env);
+  const fn = new Function('$', '$json', '$input', '$env', 'return (async function () {\n' + body + '\n}).call(this);');
+  const site = ctx['Load Active Sites'];
+  return fn.call({ helpers: { httpRequest: httpStub } }, dollar(ctx), {}, fakeInput([{ json: site }]), env);
 }
 
 // ---- live-site fixtures (top titles / language counts from site_brain_items) ----
@@ -100,7 +110,12 @@ function merge(site, aeo, psi, geo = { geo_probes: [] }) {
   return out[0].json;
 }
 function formatWithPlan(merged, plan) {
-  const out = runSync('Format & Chunk Technical Plan', { 'Merge CWV & AEO Findings': merged }, { content: JSON.stringify(plan) });
+  const out = runSync(
+    'Format & Chunk Technical Plan',
+    { 'Merge CWV & AEO Findings': merged },
+    {},
+    [{ json: { content: JSON.stringify(plan) } }],
+  );
   return out[0].json;
 }
 
@@ -205,6 +220,38 @@ await test('hub flags come from URL-path counts, keyword mentions reported separ
   assert.equal(sb.hubs.pricing, true);
   assert.equal(sb.hubs.comparison, true);
   assert.equal(sb.hubs.faq, false, '0 FAQ URL-paths -> hub false even with 21 body keyword mentions');
+});
+
+await test('multi-site run: 2 sites in one pass survive Merge -> Format -> Expand (no collapse to 1 item)', async () => {
+  const geoA = { site_id: 'v1', domain: 'vondera.app', geo_language: 'ar', geo_queries: ['أفضل منصة'], geo_branded_query: 'فونديرا', geo_probes: [{ query_text: 'أفضل منصة', query_type: 'category', probe_status: 'ok', brand_mentioned: false, cited_urls: [], total_results: 3 }] };
+  const geoB = { site_id: 'b1', domain: 'boostrank.net', geo_language: 'en', geo_queries: ['best seo'], geo_branded_query: 'boostrank', geo_probes: [{ query_text: 'best seo', query_type: 'category', probe_status: 'ok', brand_mentioned: false, cited_urls: [], total_results: 3 }] };
+  const ctx = {
+    'Load Active Sites': [vonderaSite, boostrankSite],
+    'Run Worker AEO/GEO Audit': [baseAeo, baseAeo],
+    'PageSpeed Insights v5 Check': [okPsi, okPsi],
+    'GEO Citation Probes': [geoA, geoB],
+    'Sync GSC & Bing Metrics': [{ gsc: { status: 'ok' } }, { gsc: { status: 'ok' } }],
+  };
+  const merged = runSync('Merge CWV & AEO Findings', ctx, {}, [{ json: geoA }, { json: geoB }]);
+  assert.equal(merged.length, 2, `Merge must emit 2 items, got ${merged.length}`);
+  assert.deepEqual(merged.map((m) => m.json.domain), ['vondera.app', 'boostrank.net']);
+
+  const plan = { executive_summary: 'x', p0_critical: [], p1_high: [], p2_medium: [{ title: 'Add FAQ schema', fix: 'Add FAQPage JSON-LD', urls: [] }] };
+  const formatted = runSync(
+    'Format & Chunk Technical Plan',
+    { 'Merge CWV & AEO Findings': merged.map((m) => m.json) },
+    {},
+    merged.map(() => ({ json: { content: JSON.stringify(plan) } })),
+  );
+  assert.equal(formatted.length, 2, `Format must emit 2 items, got ${formatted.length}`);
+  assert.ok(formatted[0].json.summary_html.includes('vondera.app'));
+  assert.ok(formatted[1].json.summary_html.includes('boostrank.net'));
+  assert.equal(formatted[0].json.chat_id, vonderaSite.chat_id);
+
+  const chunks = runSync('Expand Telegram Chunks', {}, {}, formatted.map((f) => ({ json: f.json })));
+  assert.ok(chunks.length >= 2, `Expand must emit chunks for both sites, got ${chunks.length}`);
+  const texts = chunks.map((c) => c.json.text).join('\n');
+  assert.ok(texts.includes('vondera.app') && texts.includes('boostrank.net'), 'both sites must be messaged');
 });
 
 console.log(`\n${passed} batch-3 JS harness tests passed`);

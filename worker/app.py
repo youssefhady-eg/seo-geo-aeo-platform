@@ -121,9 +121,19 @@ def sync(req: SyncRequest) -> dict:
     saved = store.save_items(
         site_id, adapter.external_id_prefix, items, allow_delete=getattr(adapter, "allow_delete_on_sync", True)
     )
-    llms_item = build_llms_txt_item(site["domain"], site.get("niche"), items, canonical_host=site.get("canonical_host"))
+    resolved_host = None
+    getter = getattr(adapter, "resolved_canonical_host", None)
+    if callable(getter):
+        resolved_host = getter()
+    resolved_host = resolved_host or site.get("canonical_host")
+    if resolved_host and resolved_host != (site.get("canonical_host") or ""):
+        try:
+            store.set_canonical_host(site_id, resolved_host)
+        except Exception:
+            log.exception("could not persist canonical_host during /sync for site %s", site_id)
+    llms_item = build_llms_txt_item(site["domain"], site.get("niche"), items, canonical_host=resolved_host)
     llms_chars = store.save_llms_txt(site_id, llms_item)
-    return {"site_id": site_id, **saved, "llms_txt_chars": llms_chars}
+    return {"site_id": site_id, **saved, "llms_txt_chars": llms_chars, "canonical_host": resolved_host}
 
 class PublishRequest(BaseModel):
     calendar_id: UUID
@@ -570,7 +580,16 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
             raise HTTPException(504, "OpenAEO site_check timed out after 60 seconds; try again with crawl=0") from exc
         if proc.returncode != 0 or not out_file.exists():
             raise HTTPException(502, f"OpenAEO site_check failed: {(proc.stderr or proc.stdout).strip()[:300]}")
-        return _json.loads(out_file.read_text(encoding="utf-8"))
+        report = _json.loads(out_file.read_text(encoding="utf-8"))
+    canonical_host = str((report.get("canonical_origin") or {}).get("canonical_host") or "").strip().lower()
+    if canonical_host:
+        try:
+            site = store.load_site_by_domain(domain)
+            if site is not None and canonical_host != (site.get("canonical_host") or ""):
+                store.set_canonical_host(str(site["site_id"]), canonical_host)
+        except Exception:
+            log.exception("could not persist canonical_host from /audit/openaeo for %s", domain)
+    return report
 
 
 class KeywordResearchRequest(BaseModel):

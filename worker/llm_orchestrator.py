@@ -148,12 +148,6 @@ def _log_usage(
                     status,
                 ),
             )
-            if site_id and (prompt_tokens + completion_tokens) > 0:
-                cur.execute(
-                    "UPDATE sites SET tokens_used_current_month = tokens_used_current_month + %s "
-                    "WHERE site_id = %s::uuid",
-                    (prompt_tokens + completion_tokens, site_id),
-                )
     except Exception as exc:
         log.warning("Failed to persist llm_usage_logs row: %s", exc)
 
