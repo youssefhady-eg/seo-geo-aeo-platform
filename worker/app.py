@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from adapters.base import NotSupported, PlatformError, UncertainOutcome
 from adapters.registry import ADAPTERS, get_adapter
-from worker import store
+from worker import correlate, store
 from worker.bot_check import check_bot_access
 from worker.cro_audit import audit_cro_ux
 from worker.indexnow import ping_indexnow
@@ -366,13 +366,18 @@ def audit_aeo(req: AuditRequest) -> dict:
     unverified = list(report.get("unverified_probes") or [])
     for name in ai_bot_checks.get("unverified_bots") or []:
         unverified.append({"probe": f"ai_bot:{name}", "url": ai_bot_checks.get("url"), "error": "transient"})
-    return {
+    result = {
         "site_id": site_id,
         "domain": site["domain"],
         **report,
         "ai_bot_checks": ai_bot_checks,
         "unverified_probes": unverified,
     }
+    try:
+        correlate.save_audit_snapshot(site_id, "live_aeo", result, correlate.compact_aeo_summary(result))
+    except Exception:
+        log.exception("could not persist live_aeo snapshot for site %s", site_id)
+    return result
 
 
 class BotCheckRequest(BaseModel):
@@ -582,6 +587,7 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
             raise HTTPException(502, f"OpenAEO site_check failed: {(proc.stderr or proc.stdout).strip()[:300]}")
         report = _json.loads(out_file.read_text(encoding="utf-8"))
     canonical_host = str((report.get("canonical_origin") or {}).get("canonical_host") or "").strip().lower()
+    summary = correlate.compact_openaeo_summary(report)
     if canonical_host:
         try:
             site = store.load_site_by_domain(domain)
@@ -589,6 +595,25 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
                 store.set_canonical_host(str(site["site_id"]), canonical_host)
         except Exception:
             log.exception("could not persist canonical_host from /audit/openaeo for %s", domain)
+    try:
+        # Attach the snapshot only to the DB-verified site whose normalized domain matches the audited domain.
+        real_site = correlate.resolve_site_ref(domain=domain)
+        if real_site is not None:
+            snapshot_site_id = str(real_site["site_id"])
+            # Append-only snapshot; never overwrites technical_seo_plans / weekly_audit_reports.
+            correlate.save_audit_snapshot(snapshot_site_id, "live_openaeo", report, summary)
+            health = correlate.compute_site_health(site_id=snapshot_site_id) or {}
+            h = health.get("health") or {}
+            report["aeo_surface_score"] = summary.get("aeo_surface_score")
+            report["unified_score"] = h.get("unified_score")
+            report["unified_grade"] = h.get("unified_grade")
+            report["subscores"] = h.get("subscores")
+            report["coverage_pct"] = h.get("coverage_pct")
+            report["blockers"] = h.get("blockers")
+    except Exception:
+        log.exception("could not persist snapshot/health from /audit/openaeo for %s", domain)
+    if "aeo_surface_score" not in report:
+        report["aeo_surface_score"] = summary.get("aeo_surface_score")
     return report
 
 
@@ -615,3 +640,52 @@ def research_keywords_route(req: KeywordResearchRequest) -> dict:
         topic_hint=req.topic_hint,
         max_keywords=req.max_keywords,
     )
+
+
+class SiteHealthRequest(BaseModel):
+    site_id: UUID | None = None
+    domain: str | None = None
+
+
+@app.post("/site/health", dependencies=[Depends(require_token)])
+def site_health(req: SiteHealthRequest) -> dict:
+    if not req.site_id and not (req.domain or "").strip():
+        raise HTTPException(422, "site_id or domain is required")
+    result = correlate.compute_site_health(
+        site_id=str(req.site_id) if req.site_id else None, domain=req.domain
+    )
+    if result is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    return result
+
+
+@app.get("/site/audit/latest", dependencies=[Depends(require_token)])
+def site_audit_latest(site_id: str | None = None, domain: str | None = None) -> dict:
+    if not site_id and not (domain or "").strip():
+        raise HTTPException(422, "site_id or domain query parameter is required")
+    result = correlate.latest_audit_snapshots(site_id=site_id, domain=domain)
+    if result is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    return result
+
+
+class KeywordMapRequest(BaseModel):
+    site_id: UUID | None = None
+    domain: str | None = None
+    keywords: list[str] = Field(default_factory=list)
+
+
+@app.post("/keywords/map-existing", dependencies=[Depends(require_token)])
+def keywords_map_existing(req: KeywordMapRequest) -> dict:
+    if not req.site_id and not (req.domain or "").strip():
+        raise HTTPException(422, "site_id or domain is required")
+    if not req.keywords:
+        raise HTTPException(422, "keywords must contain at least one keyword")
+    result = correlate.map_keywords(
+        site_id=str(req.site_id) if req.site_id else None,
+        domain=req.domain,
+        keywords=req.keywords,
+    )
+    if result is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    return result

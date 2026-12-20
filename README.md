@@ -12,34 +12,144 @@ Zero paid SEO SaaS dependencies (no Ahrefs, SEMrush, DataForSEO, or Majestic API
 
 ## System Architecture
 
-```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           Caddy Reverse Proxy (TLS)                         │
-└───────────────────────────────┬─────────────────────────────────────────────┘
-                                │
-        ┌───────────────────────┼───────────────────────┐
-        ▼                       ▼                       ▼
-┌───────────────┐       ┌───────────────┐       ┌───────────────┐
-│      n8n      │◄─────►│  PostgreSQL   │◄─────►│    Skills     │
-│ (WF 01 – 99)  │       │ (Tenant Vault │       │  Sync Engine  │
-└───────┬───────┘       │  & State DB)  │       └───────────────┘
-        │               └───────────────┘
-        ├──────────────────┬──────────────────┬──────────────────┐
-        ▼                  ▼                  ▼                  ▼
-┌───────────────┐  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐
-│    SearXNG    │  │    Crawler    │  │   Extractor   │  │   PSI v5 /    │
-│ (SERP / GEO)  │  │ extractor)    │  │ & WebP Media  │  │ GSC / GA4     │
-└───────────────┘  └───────────────┘  └───────────────┘  └───────────────┘
-        │
-        ├─────────────────────────────────────┐
-        ▼                                     ▼
-┌───────────────────────┐           ┌───────────────────────┐
-│   Human-in-the-Loop   │           │   Target Storefronts  │
-│ • Google Docs Drafts  │           │ • Shopify / Vondera   │
-│ • Telegram Approvals  │           │ • WordPress / Salla   │
-│ • RBAC Site Brain Chat│           │ • Zid / Custom (Fallback)
-└───────────────────────┘           └───────────────────────┘
+```mermaid
+flowchart TB
+  subgraph INBOUND["Inbound triggers"]
+    TGUSER["Telegram users"]:::ext
+    CRON["n8n Cron + Webhooks<br/>provision-site · sync-site-brain · run-audit-report · research-calendar · onpage-optimize"]:::ext
+  end
 
+  subgraph N8N["n8n :5678 — workflows 01–10, 99"]
+    WF01["01 Provision Site"]:::wf
+    WF02["02 Sync Site Brain"]:::wf
+    WF03["03 Weekly CWV / GEO / AEO Audit"]:::wf
+    WF04["04 Daily Alerts / Site Guard"]:::wf
+    WF05["05 Monthly Client Report"]:::wf
+    WF06["06 Blog Pipeline"]:::wf
+    WF07["07 Research / Calendar / Decay"]:::wf
+    WF08["08 On-Page / PDP Refresh"]:::wf
+    WF09["09 Telegram Chat / Approvals / Site Brain Q&A"]:::wf
+    WF10["10 Reconcile Stuck Items"]:::wf
+    WF99["99 Global Error Handler"]:::wf
+  end
+
+  subgraph WORKER["seo_worker :8000 (worker/)"]
+    APP["app.py FastAPI routes"]:::live
+    CORR["correlate.py<br/>unified score · GEO readiness · keyword→page · rules 3/4 stubs"]:::live
+    AUD["audit.py run_aeo_audit"]:::live
+    BOT["bot_check.py"]:::live
+    LLMS["llms_txt.py"]:::live
+    SAFE["safe_http.py"]:::live
+    URLS["urls.py"]:::live
+    SUBDOM["subdomains.py (LIVE)"]:::live
+    CRO["cro_audit.py (Pillow vision)"]:::live
+    KR["keyword_research.py"]:::live
+    SC["search_connectors.py"]:::live
+    ORCH["llm_orchestrator.py"]:::live
+    STORE["store.py vault · snapshots · site_brain"]:::live
+    IDX["indexnow.py"]:::live
+  end
+
+  subgraph ADAPTERS["adapters/"]
+    REG["registry.py — 6 adapters wired"]:::live
+    BASE["base.py Adapter ABC"]:::live
+    ADPS["custom · shopify · vondera · wordpress · salla · zid<br/>adapter.py + sync*/publish* modules"]:::live
+    EXTC["shared/extractor_client.py<br/>:8000 /extract /crawl /suggest"]:::live
+    OAEO["shared/openaeo_site_check.py<br/>stdlib script, own SSRF guard"]:::live
+    DEAD1["shared/gsc_url_inspection.py — DEAD (not imported)"]:::dead
+    DEAD2["shared/snapshot_rollback.py — DEAD (use worker/store.py)"]:::dead
+    DEAD3["shared/webp_media.py — DEAD (not imported)"]:::dead
+  end
+
+  subgraph SUBSYS["subprocess / CLI"]
+    OAEPROC["python3 openaeo_site_check.py"]:::sub
+  end
+
+  subgraph DATA["PostgreSQL"]
+    BRAIN[("seo_brain")]:::db
+    N8NDB[("n8n DB (internal state)")]:::db
+    SNAP[("site_audit_snapshots<br/>append-only live audit evidence")]:::db
+    VIEWS["views: v_site_health_signals<br/>v_site_geo_readiness · v_site_search_readiness"]:::db
+  end
+
+  subgraph SVC["External services"]
+    SEARX["SearXNG :8080"]:::ext
+    PSI["PageSpeed Insights v5"]:::ext
+    GOOG["GSC / GA4 / Bing APIs"]:::ext
+    LLMAPI["OpenRouter"]:::ext
+    CMS["Storefronts / CMS"]:::ext
+    TGA["Telegram Bot API"]:::ext
+  end
+
+  TGUSER --> WF09
+  CRON --> WF01 & WF02 & WF03 & WF04 & WF05 & WF06 & WF07 & WF10
+
+  WF01 & WF02 & WF03 & WF04 & WF05 & WF06 & WF07 & WF08 & WF09 & WF10 & WF99 --> N8NDB
+
+  WF01 -->|"worker /credentials"| APP
+  WF02 -->|"worker /sync"| APP
+  WF03 -->|"worker /audit/aeo · /llm/complete · /sync/search-metrics"| APP
+  WF03 -->|"PSI runPagespeed"| PSI
+  WF03 -->|"helpers.httpRequest /search"| SEARX
+  WF04 -->|"worker /audit/bot-access · /sync/search-metrics"| APP
+  WF06 -->|"worker /llm/complete · /validate-schema"| APP
+  WF07 -->|"worker /llm/complete · /research/keywords"| APP
+  WF07 -->|"extractor /extract"| EXTC
+  WF07 --> SEARX
+  WF08 -->|"worker /llm/complete · /validate-schema"| APP
+  WF09 -->|"worker /publish · /undo · /audit/openaeo · /audit/cro-ux · /discover-subdomains · /llm/complete"| APP
+  WF09 -.->|"webhooks provision-site / sync-site-brain"| WF01
+  WF09 -.-> WF02
+  WF10 -->|"worker /reconcile"| APP
+  WF99 --> TGA
+
+  WF01 & WF02 & WF03 & WF04 & WF05 & WF06 & WF07 & WF08 & WF09 & WF10 & WF99 --> BRAIN
+  WF03 & WF04 & WF05 & WF06 & WF07 & WF08 & WF09 & WF10 & WF99 --> TGA
+
+  APP --> STORE
+  APP --> CORR
+  APP --> AUD
+  APP --> BOT
+  APP --> LLMS
+  APP --> SUBDOM
+  APP --> CRO
+  APP --> KR
+  APP --> SC
+  APP --> ORCH
+  APP --> IDX
+  APP --> REG
+  APP -->|"imports valid_domain"| OAEO
+  APP -->|"subprocess"| OAEPROC
+  OAEPROC --> OAEO
+  APP -->|"imports _resolve_public"| EXTC
+  APP -->|"/site/health · /site/audit/latest · /keywords/map-existing"| CORR
+  CORR -->|"INSERT snapshot (try/except, non-destructive)"| SNAP
+  CORR -->|"SELECT"| VIEWS
+  SNAP --> BRAIN
+  VIEWS -.->|"reads base tables"| BRAIN
+  REG --> BASE
+  REG --> ADPS
+  ADPS -->|"custom adapter imports safe_http"| SAFE
+  ADPS --> CMS
+  AUD --> SAFE
+  BOT --> SAFE
+  SUBDOM --> SAFE
+  CRO --> SAFE
+  KR --> SAFE
+  KR --> SEARX
+  SAFE -->|"imports _resolve_public"| EXTC
+  SAFE --> URLS
+  SC --> GOOG
+  ORCH --> LLMAPI
+  ORCH -->|"store.transaction"| STORE
+  STORE --> BRAIN
+
+  classDef live fill:#1f6f43,color:#fff,stroke:#0d3b22
+  classDef wf fill:#1f3a6f,color:#fff,stroke:#102040
+  classDef db fill:#5a3b1f,color:#fff,stroke:#2e1d0e
+  classDef ext fill:#4a4a4a,color:#fff,stroke:#222
+  classDef sub fill:#3d5a5a,color:#fff,stroke:#1c2b2b
+  classDef dead fill:#7a1f1f,color:#fff,stroke:#3b0d0d,stroke-dasharray: 5 5
 ```
 
 ### Core Components
@@ -49,8 +159,8 @@ Zero paid SEO SaaS dependencies (no Ahrefs, SEMrush, DataForSEO, or Majestic API
 | **Orchestration** | `n8n` | Executes workflows `01` through `10` plus `99_global_error_handler.json` |
 | **Database & State** | `PostgreSQL` | Multi-tenant site registry, encrypted `site_credentials`, snapshots, audit logs, and `agent_skills` |
 | **SERP & AI Citation Discovery** | `SearXNG` | Self-hosted meta-search for keyword clustering, SERP checks, and GEO citation probing |
-| **Crawling & Extraction** | Python Extractor (`/extract`, `/crawl`, `/suggest`) | Guarded page extraction, small robots-aware crawls (max 30 pages), keyword autocomplete, and WebP media optimization |
-| **Performance & Indexing** | `PageSpeed Insights v5` + `GSC` | Core Web Vitals (CWV) telemetry and Google Search Console URL inspection |
+| **Crawling & Extraction** | Python Extractor (`/extract`, `/crawl`, `/suggest`) | Guarded page extraction, small robots-aware crawls (max 30 pages) and keyword autocomplete. WebP media conversion is **not wired** (`adapters/shared/webp_media.py` is DEAD). |
+| **Performance & Indexing** | `PageSpeed Insights v5` + `worker/search_connectors.py` | Core Web Vitals (PSI lab + CrUX field) and GSC/GA4/Bing daily metrics via `worker/search_connectors.py`. The GSC URL Inspection helper (`adapters/shared/gsc_url_inspection.py`) is DEAD (not wired). |
 | **Human-in-the-Loop & Ops** | `Telegram` + `Google Docs` | Draft review, inline publish/reject approvals, daily alerts, and RBAC-scoped Site Brain chat |
 | **Edge & Backups** | `Caddy` + `backup-offserver.sh` | Automatic HTTPS reverse proxy and scheduled off-server PostgreSQL backups |
 
@@ -93,16 +203,21 @@ seo-geo-aeo-platform/
 │   └── 99_global_error_handler.json           # Centralized workflow failure capture & Telegram alerting
 ├── adapters/
 │   ├── shared/
-│   │   ├── extractor_client.py                # Content extraction client
-│   │   ├── gsc_url_inspection.py              # Google Search Console URL Inspection API helper
-│   │   ├── snapshot_rollback.py               # Pre-publish state snapshots & one-click rollback
-│   │   └── webp_media.py                      # Image conversion & compression pipeline
+│   │   ├── extractor_client.py                # Extractor service (FastAPI /extract, /crawl, /suggest); exposes _resolve_public used by worker/safe_http.py
+│   │   ├── openaeo_site_check.py              # OpenAEO readiness audit script (stdlib-only, run as subprocess by /audit/openaeo)
+│   │   ├── gsc_url_inspection.py              # DEAD — not imported anywhere (IndexNow lives in worker/indexnow.py)
+│   │   ├── snapshot_rollback.py               # DEAD — real snapshot/rollback is worker/store.py + pre_edit_snapshot
+│   │   └── webp_media.py                      # DEAD — not imported anywhere (Pillow is used by worker/cro_audit.py vision)
 │   ├── shopify/                               # sync.py, publish.py
 │   ├── vondera/                               # sync.py, publish_mcp.py
 │   ├── wordpress/                             # adapter.py (sync, snapshot, publish, undo)
 │   ├── salla/                                 # sync.py, publish.py
 │   ├── zid/                                   # sync.py, publish.py
 │   └── custom/                                # sync_freecrawl.py (needs your own FreeCrawl-compatible service), package_fallback.py
+├── worker/
+│   ├── correlate.py                           # Batch 7: unified site health score, GEO readiness join, keyword→page mapping, GSC/GA4 readiness stubs
+│   ├── subdomains.py                          # LIVE — POST /discover-subdomains (WF 09)
+│   └── ...                                    # app.py, audit.py, safe_http.py, store.py, search_connectors.py, llm_orchestrator.py, cro_audit.py
 └── scripts/
     ├── sync_skills_to_pg.py                   # Syncs Markdown skills to PostgreSQL with paid-tool guardrails
     └── offboard_site.py                       # Clean tenant offboarding & credential/data purge
@@ -113,15 +228,15 @@ seo-geo-aeo-platform/
 
 ## Platform Adapter Matrix
 
-> Only **WordPress** is wired into the worker today (`adapters/registry.py`). The other rows are standalone stubs that are not called by any workflow and have no rollback yet.
+> **All six adapters are wired into the worker** via `adapters/registry.py` (`ADAPTERS`: wordpress, custom, shopify, vondera, salla, zid); each adapter instantiates its live `sync*`/`publish*` modules. Rollback is implemented in `worker/store.py` (`pre_edit_snapshot`, `/rollback`/`/undo`) — `adapters/shared/snapshot_rollback.py` is DEAD code.
 
 | Platform | Sync Source (`sync*.py`) | Publish Target (`publish*.py`) | Rollback Support |
 | --- | --- | --- | --- |
-| **Shopify** | Storefront / Admin API (`shopify/sync.py`) | Admin API (`shopify/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
-| **Vondera** | Store sync (`vondera/sync.py`) | MCP / API (`vondera/publish_mcp.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
-| **WordPress / WooCommerce** | REST API (`wordpress/adapter.py`) | REST API (`wordpress/adapter.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
-| **Salla** | Merchant API (`salla/sync.py`) | Merchant API (`salla/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
-| **Zid** | Merchant API (`zid/sync.py`) | Merchant API (`zid/publish.py`) | Pre-publish snapshot (`snapshot_rollback.py`) |
+| **Shopify** | Storefront / Admin API (`shopify/sync.py`) | Admin API (`shopify/publish.py`) | `pre_edit_snapshot` via `worker/store.py` |
+| **Vondera** | Store sync (`vondera/sync.py`) | MCP / API (`vondera/publish_mcp.py`) | `pre_edit_snapshot` via `worker/store.py` |
+| **WordPress / WooCommerce** | REST API (`wordpress/adapter.py`) | REST API (`wordpress/adapter.py`) | `pre_edit_snapshot` via `worker/store.py` |
+| **Salla** | Merchant API (`salla/sync.py`) | Merchant API (`salla/publish.py`) | `pre_edit_snapshot` via `worker/store.py` |
+| **Zid** | Merchant API (`zid/sync.py`) | Merchant API (`zid/publish.py`) | `pre_edit_snapshot` via `worker/store.py` |
 | **Custom / Read-Only** | External FreeCrawl-compatible service (`custom/sync_freecrawl.py`; not in docker-compose) | Copy-ready package (`custom/package_fallback.py`) | N/A (manual operator apply) |
 
 ---
@@ -153,7 +268,7 @@ On first boot, Compose loads the schema and alert profiles and creates the non-s
 
 Compose builds an internal `worker` service. Set `WORKER_TOKEN` in `infra/.env`. In n8n, create a Header Auth credential named `Worker Auth` (name `Authorization`, value `Bearer <WORKER_TOKEN>`) for workflow 02.
 
-Sync currently works for WordPress posts and pages only. Store credentials at onboarding as `{"app_user": "...", "app_password": "..."}`. Snapshot, publish and undo are not built yet. Run tests with `pip install -r requirements-dev.txt && pytest`.
+All six adapters (wordpress, custom, shopify, vondera, salla, zid) are wired via `adapters/registry.py` with live sync, snapshot, publish and undo (`worker/store.py` + `pre_edit_snapshot`). Run tests with `pip install -r requirements-dev.txt && pytest`.
 
 ### 4. Sync Agent Skills to PostgreSQL
 
@@ -187,6 +302,7 @@ These exist and are tested, but no n8n workflow calls them yet. Wire them up del
 
 | Endpoint | Service | Notes |
 |---|---|---|
-| `POST /audit/openaeo` | worker | Runs the OpenAEO site check in a sandboxed subprocess (no secrets in its environment, 60 s limit). Accepts **any** public domain, not only registered sites: restrict it before exposing it to untrusted input. |
+| `POST /audit/openaeo` | worker | Runs the OpenAEO site check in a sandboxed subprocess (no secrets in its environment, 60 s limit). Called by WF 09 `/audit`; persists an append-only `site_audit_snapshots` row for registered sites (Batch 7). Accepts **any** public domain, not only registered sites: restrict it before exposing it to untrusted input. |
+| `POST /site/health` · `GET /site/audit/latest` · `POST /keywords/map-existing` | worker | Batch 7 correlation layer (`worker/correlate.py`): unified score, latest snapshots, keyword→page mapping. Not wired into workflows yet. |
 | `POST /crawl` | extractor | Breadth-first crawl, max 30 pages / depth 2, honours each host's robots.txt, stops after 90 s and sets `timed_out`. |
 | `POST /suggest` | extractor | Google/Bing autocomplete. Unofficial endpoints: they can rate-limit or change without notice. |

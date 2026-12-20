@@ -617,6 +617,29 @@ def discover_keywords(
 
     competitor_urls = list(harvested_by_host.values())[:4]
 
+    # Rule 5: map each selected keyword to an existing Site Brain page (refresh vs new_page).
+    if site_id and selected:
+        try:
+            from worker import correlate
+
+            mapping = correlate.map_keywords(
+                site_id=site_id, keywords=[str(item.get("keyword") or "") for item in selected]
+            )
+            by_kw = {str(m.get("keyword") or ""): m for m in (mapping or {}).get("results", [])}
+            for item in selected:
+                m = by_kw.get(str(item.get("keyword") or ""))
+                if m:
+                    item["page_match"] = {
+                        "action": m.get("action"),
+                        "target_url": m.get("target_url"),
+                        "score": m.get("score"),
+                        "reason": m.get("reason"),
+                        "suggested_hub": m.get("suggested_hub"),
+                        "top_matches": (m.get("matches") or [])[:3],
+                    }
+        except Exception as exc:
+            log.warning("Keyword->page mapping skipped for %s: %s", domain, exc)
+
     return {
         "domain": domain,
         "language": lang,
