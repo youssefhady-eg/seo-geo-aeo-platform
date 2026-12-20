@@ -108,7 +108,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ site_id: $('Load Active Sites').item.json.site_id }) }}",
         "options": {
-          "timeout": 30000
+          "timeout": 90000
         }
       },
       "id": "w03_aeo",
@@ -125,7 +125,10 @@
           "id": "<WORKER_AUTH_CREDENTIAL_ID>",
           "name": "Worker Auth"
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000
     },
     {
       "parameters": {
@@ -254,7 +257,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ site_id: $('Load Active Sites').item.json.site_id }) }}",
         "options": {
-          "timeout": 30000
+          "timeout": 60000
         }
       },
       "id": "wf03-sync-search-metrics",

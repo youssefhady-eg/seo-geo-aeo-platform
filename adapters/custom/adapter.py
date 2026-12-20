@@ -128,6 +128,54 @@ def _extract_json_ld(html: str) -> list[Any]:
     return blocks
 
 
+_ARCHIVE_PATH_RE = re.compile(r"/(category|tag|author)(/|$)|/page/\d+(/|$)", re.IGNORECASE)
+_POST_TYPE_LD = {"blogposting", "article", "newsarticle", "liveblogposting"}
+
+
+def _is_archive_url(url: str) -> bool:
+    """True for taxonomy/archive URLs that must not be ingested as content pages."""
+    path = urlparse(url).path or ""
+    return bool(_ARCHIVE_PATH_RE.search(path))
+
+
+def _collect_ld_types(blocks: list[Any]) -> set[str]:
+    """Flattens @type values from JSON-LD blocks (handles @graph, lists and nested objects)."""
+    types: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            t = node.get("@type")
+            if isinstance(t, str):
+                types.add(t.strip().lower())
+            elif isinstance(t, list):
+                for x in t:
+                    if isinstance(x, str):
+                        types.add(x.strip().lower())
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    walk(v)
+        elif isinstance(node, list):
+            for x in node:
+                walk(x)
+
+    walk(blocks or [])
+    return types
+
+
+def _classify_asset_type(url: str, json_ld_blocks: list[Any] | None = None) -> str:
+    """Grounded post-type classification: URL editorial segments OR JSON-LD post types.
+
+    Flat permalinks (e.g. WordPress /%postname%/) carry BlogPosting/Article JSON-LD; using it
+    prevents a resync from silently downgrading blog_post rows to page.
+    """
+    path = (urlparse(url).path or "").lower()
+    if any(seg in path for seg in ("/blog", "/post", "/article", "/guide")):
+        return "blog_post"
+    if _collect_ld_types(json_ld_blocks or []) & _POST_TYPE_LD:
+        return "blog_post"
+    return "page"
+
+
 def _infer_language(html_lang: str, url: str, title: str, body_text: str) -> str:
     """<html lang> -> URL locale prefix -> body script ratio -> title script fallback."""
     if html_lang in ("ar", "en"):
@@ -334,6 +382,8 @@ class CustomAdapter(Adapter):
             path = parsed.path.rstrip("/")
             if any(path.lower().endswith(ext) for ext in _SKIP_EXT):
                 return
+            if _is_archive_url(u):
+                return
             if path in seen_paths:
                 return
             seen_paths.add(path)
@@ -437,6 +487,8 @@ class CustomAdapter(Adapter):
                 urls = self._discover_urls(client, max_pages=max_pages, failures=failures, homepage=homepage)
                 total = len(urls)
                 for idx, u in enumerate(urls):
+                    if _is_archive_url(u):
+                        continue
                     resp, err = _fetch_with_retry(client, u)
                     if resp is None:
                         failures.append(err or "FetchError")
@@ -455,7 +507,6 @@ class CustomAdapter(Adapter):
                     meta_desc = ((desc_m.group(1) or desc_m.group(2) or "").strip() if desc_m else None)
                     body_text = _clean_text(html)[:12000]
                     slug = _slug_from_url(u, f"page-{idx}")
-                    is_blog = any(seg in urlparse(u).path.lower() for seg in ("/blog", "/post", "/article", "/guide"))
                     html_lang = _extract_html_lang(html)
                     language = _infer_language(html_lang, u, title, body_text)
                     hreflangs = _extract_hreflangs(html, u)
@@ -464,7 +515,7 @@ class CustomAdapter(Adapter):
                     items.append(
                         ContentItem(
                             external_id=_make_ext_id(u),
-                            asset_type="blog_post" if is_blog else "page",
+                            asset_type=_classify_asset_type(u, json_ld_blocks),
                             language=language,
                             url=u,
                             slug=slug,

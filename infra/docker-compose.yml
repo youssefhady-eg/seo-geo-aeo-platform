@@ -30,6 +30,7 @@
       - ../db/migrations/014_telemetry_grain_and_geo_type.sql:/docker-entrypoint-initdb.d/17_mig_014.sql:ro
       - ../db/migrations/015_platform_admin_geo_runs_search_norm.sql:/docker-entrypoint-initdb.d/18_mig_015.sql:ro
       - ../db/migrations/016_correlation_and_health.sql:/docker-entrypoint-initdb.d/19_mig_016.sql:ro
+      - ../db/migrations/017_filter_archives_and_post_types.sql:/docker-entrypoint-initdb.d/20_mig_017.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:

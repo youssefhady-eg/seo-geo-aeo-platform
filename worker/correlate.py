@@ -662,6 +662,8 @@ def _match_one_keyword(cur: Any, site_id: str, keyword: str, max_matches: int = 
         WHERE i.site_id = %s::uuid
           AND COALESCE(i.slug, '') NOT IN ('llms.txt', 'llms-full.txt')
           AND i.url !~* '/llms(-full)?\\.txt$'
+          AND i.url !~* '/(category|tag|author)(/|$)'
+          AND i.url !~* '/page/[0-9]+(/|$)'
           AND (i.search_text_norm LIKE '%%' || %s || '%%'
                OR %s <%% i.search_text_norm)
         ORDER BY contains DESC, title_contains DESC, word_sim DESC, i.url
