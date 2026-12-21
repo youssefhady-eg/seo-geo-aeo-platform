@@ -415,15 +415,14 @@ def build_rules_status(readiness: dict[str, Any]) -> dict[str, Any]:
 # OpenAEO surface scoring + compact summaries (snapshot payloads)
 # ---------------------------------------------------------------------------
 
-def openaeo_surface_score(report: dict[str, Any] | None) -> float | None:
-    """0-100 surface score from an openaeo report; None when homepage was unreachable/unverified."""
+def _openaeo_surface_probe_ok(report: dict[str, Any] | None) -> bool:
     r = report if isinstance(report, dict) else {}
     if r.get("error") or r.get("detail") or r.get("timed_out") or r.get("timeout"):
-        return None
+        return False
     home = r.get("homepage") or {}
     status = home.get("status")
     if not isinstance(status, int) or isinstance(status, bool) or status <= 0 or not (200 <= status < 300):
-        return None
+        return False
     raw_chars = home.get("raw_html_text_chars")
     if raw_chars is None:
         raw_chars = home.get("raw_chars")
@@ -434,16 +433,80 @@ def openaeo_surface_score(report: dict[str, Any] | None) -> float | None:
     except (TypeError, ValueError):
         raw_chars_n = 0
     if raw_chars_n == 0 and crawlers_total == 0:
+        return False
+    return True
+
+
+def _openaeo_component(items: list[Any], per_item: int, cap: int) -> dict[str, Any]:
+    raw_deduction = per_item * len(items)
+    return {
+        "count": len(items),
+        "per_item": per_item,
+        "cap": cap,
+        "raw_deduction": raw_deduction,
+        "deduction": min(cap, raw_deduction),
+        "items": [
+            {"index": idx, "item": _jsonable(item), "deduction": per_item}
+            for idx, item in enumerate(items)
+        ],
+    }
+
+
+def _openaeo_llms_signal(report: dict[str, Any], key: str) -> dict[str, Any]:
+    data = report.get(key) if isinstance(report, dict) else None
+    d = data if isinstance(data, dict) else {}
+    if "present" in d:
+        present = bool(d.get("present"))
+    else:
+        status = d.get("status")
+        present = isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
+    return {
+        "present": present,
+        "status": d.get("status"),
+        "unverified": bool(d.get("unverified")),
+        "penalty_applied": 0,
+    }
+
+
+def openaeo_surface_breakdown(report: dict[str, Any] | None) -> dict[str, Any]:
+    """Canonical, machine-readable AEO surface score breakdown (v1).
+
+    Mirrors openaeo_surface_score() exactly: 8 per problem (cap 60), 3 per
+    unverified probe (cap 15), 4 per could-not-fetch (cap 12). Failed probes
+    return score None and grade "unverified" while preserving component counts.
+    Missing /llms.txt and /llms-full.txt are explicit signals with zero penalty.
+    """
+    r = report if isinstance(report, dict) else {}
+    problems = list(r.get("problems") or [])
+    unverified_probes = list(r.get("unverified_probes") or [])
+    could_not_fetch = list(r.get("could_not_fetch") or [])
+    components = {
+        "problems": _openaeo_component(problems, 8, 60),
+        "unverified_probes": _openaeo_component(unverified_probes, 3, 15),
+        "could_not_fetch": _openaeo_component(could_not_fetch, 4, 12),
+    }
+    probe_ok = _openaeo_surface_probe_ok(r)
+    total_deduction = float(sum(c["deduction"] for c in components.values()))
+    score = round(max(0.0, 100.0 - total_deduction), 1) if probe_ok else None
+    return {
+        "formula_version": "openaeo_surface_v1",
+        "score": score,
+        "grade": _grade(score),
+        "unverified": not probe_ok,
+        "total_deduction": total_deduction,
+        "components": components,
+        "signals": {
+            "llms_txt": _openaeo_llms_signal(r, "llms_txt"),
+            "llms_full_txt": _openaeo_llms_signal(r, "llms_full_txt"),
+        },
+    }
+
+
+def openaeo_surface_score(report: dict[str, Any] | None) -> float | None:
+    """0-100 surface score from an openaeo report; None when homepage was unreachable/unverified."""
+    if not _openaeo_surface_probe_ok(report):
         return None
-    problems = r.get("problems") or []
-    unverified = r.get("unverified_probes") or []
-    could_not_fetch = r.get("could_not_fetch") or []
-    deduction = (
-        min(60, 8 * len(problems))
-        + min(15, 3 * len(unverified))
-        + min(12, 4 * len(could_not_fetch))
-    )
-    return round(max(0.0, 100.0 - deduction), 1)
+    return openaeo_surface_breakdown(report)["score"]
 
 
 def compact_openaeo_summary(report: dict[str, Any] | None) -> dict[str, Any]:
@@ -457,6 +520,9 @@ def compact_openaeo_summary(report: dict[str, Any] | None) -> dict[str, Any]:
         "homepage_status": (r.get("homepage") or {}).get("status"),
         "final_url": (r.get("homepage") or {}).get("final_url"),
         "aeo_surface_score": openaeo_surface_score(r),
+        "aeo_surface_breakdown": openaeo_surface_breakdown(r),
+        "js_shell_suspected": bool(r.get("js_shell_suspected")),
+        "js_shell_reasons": list(r.get("js_shell_reasons") or []),
         "problems_count": len(problems),
         "problems": problems[:15],
         "unverified_count": len(unverified),
@@ -626,7 +692,7 @@ def _tokens(text: str) -> set[str]:
         tok = tok.strip()
         if len(tok) < 2:
             continue
-        # light Arabic prefix folding so "وفونديرا" / "الاسعار" match "فونديرا" / "اسعار"
+        # light Arabic prefix folding so leading conjunction/article forms match their stems
         if re.search(r"[\u0600-\u06FF]", tok):
             if tok.startswith("و") and len(tok) > 3:
                 tok = tok[1:]

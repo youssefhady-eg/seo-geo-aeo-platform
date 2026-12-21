@@ -77,6 +77,39 @@ DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a
 def strip_invisible(value):
     """Removes Unicode format/BiDi/zero-width characters before domain validation."""
     return INVISIBLE_RE.sub("", str(value or ""))
+
+
+JS_SHELL_MOUNT_RE = re.compile(r"""\bid\s*=\s*["'](?:root|app|__next|__nuxt)["']|\bdata-reactroot\b""", re.I)
+JS_SHELL_MODULE_SCRIPT_RE = re.compile(r"""<script\b[^>]*\btype\s*=\s*["']module["']""", re.I)
+JS_SHELL_EXTERNAL_SCRIPT_RE = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*["'][^"']+["']""", re.I)
+
+
+def detect_js_shell(raw_html, raw_html_text_chars):
+    """Pure detection of JavaScript-rendered shell pages.
+
+    Suspicious when the visible raw HTML text is under 200 characters AND the page
+    carries an SPA mount node or an external/module script bundle. No network or
+    subprocess imports; safe to call from adapters/worker.
+    """
+    try:
+        chars = int(raw_html_text_chars or 0)
+    except (TypeError, ValueError):
+        chars = 0
+    raw = str(raw_html or "")
+    reasons = []
+    if chars < 200:
+        reasons.append(f"raw_html_text_chars={chars} < 200")
+    has_mount = bool(JS_SHELL_MOUNT_RE.search(raw))
+    if has_mount:
+        reasons.append("spa_mount_node")
+    has_module = bool(JS_SHELL_MODULE_SCRIPT_RE.search(raw))
+    if has_module:
+        reasons.append("module_script")
+    has_external = bool(JS_SHELL_EXTERNAL_SCRIPT_RE.search(raw))
+    if has_external:
+        reasons.append("external_script_bundle")
+    js_shell = chars < 200 and (has_mount or has_module or has_external)
+    return {"js_shell_suspected": js_shell, "reasons": reasons if js_shell else []}
 PRICING_RE = re.compile(r"^/(?!/)[A-Za-z0-9._~%/-]*$")   # a path only: no '@', ':', '?', '#' or '\\'
 
 
@@ -741,6 +774,9 @@ def check_site(domain, pricing=None, crawl=0, market=None):
     report["homepage"] = {"status": status, "final_url": final_url,
                           "raw_html_text_chars": len(text), "schema_types": schema_types,
                           "canonical": canonical, **{k: v for k, v in home_seo.items() if k not in ("canonical",)}}
+    js_shell = detect_js_shell(html if status == 200 else "", len(text))
+    report["js_shell_suspected"] = js_shell["js_shell_suspected"]
+    report["js_shell_reasons"] = js_shell["reasons"]
     if status != 200:
         problems.append(f"Homepage returned {status} to a normal browser request.")
     else:
