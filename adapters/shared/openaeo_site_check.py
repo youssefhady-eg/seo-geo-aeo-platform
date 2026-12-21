@@ -784,7 +784,7 @@ def check_site(domain, pricing=None, crawl=0, market=None):
             problems.append(f"Homepage raw HTML has only {len(text)} characters of text. "
                             "AI crawlers that don't run JavaScript see an almost empty page.")
         if not schema_types:
-            problems.append("No JSON-LD schema on the homepage (Organization / SoftwareApplication).")
+            problems.append("No JSON-LD structured data on the homepage (Organization or another appropriate schema for the site type).")
         if not canonical:
             problems.append("No canonical tag on the homepage.")
 

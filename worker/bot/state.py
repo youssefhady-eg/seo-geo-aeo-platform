@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import time
+from datetime import datetime, timezone
 
 from psycopg2.extras import Json, RealDictCursor
 
@@ -92,7 +93,12 @@ def set_session_mode(
             ON CONFLICT (chat_id, telegram_user_id) DO UPDATE
                SET mode = EXCLUDED.mode,
                    step = EXCLUDED.step,
-                   payload = EXCLUDED.payload,
+                   payload = CASE
+                       WHEN EXCLUDED.payload ? 'last_context_meta' THEN EXCLUDED.payload
+                       WHEN bot_sessions.payload ? 'last_context_meta'
+                           THEN EXCLUDED.payload || jsonb_build_object('last_context_meta', bot_sessions.payload->'last_context_meta')
+                       ELSE EXCLUDED.payload
+                   END,
                    updated_at = NOW()
              WHERE (%s::text IS NULL OR bot_sessions.mode = %s)
             RETURNING chat_id
@@ -110,7 +116,13 @@ def clear_session_mode(conn, chat_id: int, telegram_user_id: int) -> bool:
         cur.execute(
             """
             UPDATE bot_sessions
-               SET mode = 'idle', step = NULL, payload = '{}'::jsonb, updated_at = NOW()
+               SET mode = 'idle', step = NULL,
+                   payload = CASE
+                       WHEN payload ? 'last_context_meta'
+                           THEN jsonb_build_object('last_context_meta', payload->'last_context_meta')
+                       ELSE '{}'::jsonb
+                   END,
+                   updated_at = NOW()
              WHERE chat_id = %s AND telegram_user_id = %s
             """,
             (int(chat_id), int(telegram_user_id)),
@@ -135,6 +147,61 @@ def touch_last_site(conn, chat_id: int, telegram_user_id: int, site_id) -> bool:
             (int(chat_id), int(telegram_user_id), str(site_id)),
         )
         return cur.fetchone() is not None
+
+
+def record_site_context(
+    conn,
+    chat_id: int,
+    telegram_user_id: int,
+    site_id,
+    domain: str,
+    reason: str,
+) -> bool:
+    """Touch last_site and persist lightweight last_context_meta in payload, preserving other keys."""
+    if not site_id:
+        return False
+    meta = {
+        "site_id": str(site_id),
+        "domain": str(domain or ""),
+        "reason": str(reason or "command"),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    with _cursor(conn) as cur:
+        cur.execute(
+            """
+            INSERT INTO bot_sessions (chat_id, telegram_user_id, last_site_id, last_site_at, payload, updated_at)
+            VALUES (%s, %s, %s::uuid, NOW(), %s, NOW())
+            ON CONFLICT (chat_id, telegram_user_id) DO UPDATE
+               SET last_site_id = EXCLUDED.last_site_id,
+                   last_site_at = EXCLUDED.last_site_at,
+                   payload = jsonb_set(
+                       CASE WHEN jsonb_typeof(bot_sessions.payload) = 'object'
+                            THEN bot_sessions.payload ELSE '{}'::jsonb END,
+                       '{last_context_meta}',
+                       EXCLUDED.payload->'last_context_meta',
+                       true
+                   ),
+                   updated_at = NOW()
+            RETURNING chat_id
+            """,
+            (int(chat_id), int(telegram_user_id), str(site_id), Json({"last_context_meta": meta})),
+        )
+        return cur.fetchone() is not None
+
+
+def get_last_context_meta(conn, chat_id: int, telegram_user_id: int) -> dict | None:
+    with _cursor(conn) as cur:
+        cur.execute(
+            """
+            SELECT payload->'last_context_meta' AS meta
+              FROM bot_sessions
+             WHERE chat_id = %s AND telegram_user_id = %s
+            """,
+            (int(chat_id), int(telegram_user_id)),
+        )
+        row = cur.fetchone()
+    meta = row.get("meta") if row else None
+    return meta if isinstance(meta, dict) else None
 
 
 def get_active_last_site(
@@ -233,9 +300,11 @@ __all__ = [
     "claim_dedupe",
     "clear_session_mode",
     "get_active_last_site",
+    "get_last_context_meta",
     "get_session",
     "has_active_onboarding",
     "mark_dedupe_done",
+    "record_site_context",
     "release_dedupe",
     "set_session_mode",
     "sign_continuation",

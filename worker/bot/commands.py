@@ -109,7 +109,10 @@ def _set_await(ctx: CommandContext, cmd: str) -> None:
 
 
 def _touch(ctx: CommandContext, site: dict[str, Any]) -> None:
-    state.touch_last_site(ctx.conn, ctx.chat_id, ctx.telegram_user_id, site["site_id"])
+    state.record_site_context(
+        ctx.conn, ctx.chat_id, ctx.telegram_user_id,
+        site["site_id"], str(site.get("domain") or ""), "command",
+    )
 
 
 def _resolve_domain(ctx: CommandContext, cmd: str, args: str, raw_domain: str) -> tuple[dict[str, Any] | None, BotResponse | None]:

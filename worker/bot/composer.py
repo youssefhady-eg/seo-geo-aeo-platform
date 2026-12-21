@@ -13,6 +13,17 @@ from worker.bot.sanitize import strip_invisible
 from worker.bot.telegram_fmt import LRI, PDI, chunk_html, code_chip, escape_html, normalize_url_lines
 
 _PLAN_LEAK_RE = re.compile(r"(?:الدليل|السبب\s+المحتمل|Evidence|Likely\s+cause)\s*[:：]?", re.I)
+_PRICE_RE = re.compile(
+    r"(?:[$€£¥₹]|"
+    r"\b(?:USD|EUR|GBP|EGP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD)\b|"
+    r"جنيه|ج\.م|ريال|درهم|دينار|دولار|يورو|ليرة|شيكل)"
+    r"\s*\d[\d,.\s]*|"
+    r"\d[\d,.\s]*\s*(?:جنيه|ج\.م|ريال|درهم|دينار|دولار|يورو|ليرة|شيكل|"
+    r"USD|EUR|GBP|EGP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD|[$€£¥₹])|"
+    r"\b(?:price|pricing|cost|costs?|fee|fees?|plan|package|سعر|أسعار|اسعار|باقة|باقات)\b"
+    r"[^\n]{0,40}\d[\d,.]*",
+    re.I,
+)
 
 
 def render_chunks(html_text: str | None, max_len: int = 3900) -> list[str]:
@@ -100,7 +111,7 @@ def format_audit_report(report: dict[str, Any] | None, domain: str | None = None
                 raw = item.get("item") if isinstance(item, dict) else item
                 if isinstance(raw, dict):
                     raw = raw.get("message") or raw.get("title") or json.dumps(raw, ensure_ascii=False)
-                lines.append(f"{idx}. {escape_html(str(raw)[:240])}")
+                lines.append(f"{idx}. {escape_html(_neutralize_schema_text(str(raw))[:240])}")
     signals = breakdown.get("signals") or {}
     llms = signals.get("llms_txt") or {}
     llms_full = signals.get("llms_full_txt") or {}
@@ -222,6 +233,65 @@ def format_discover_report(payload: dict[str, Any] | None, domain: str | None = 
     return "\n".join(lines), buttons
 
 
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+
+
+def detect_language(text: str | None) -> str:
+    return "ar" if _ARABIC_RE.search(str(text or "")) else "en"
+
+
+def _neutralize_schema_text(text: str | None) -> str:
+    value = str(text or "")
+    value = re.sub(
+        r"\(?\s*Organization\s*/\s*SoftwareApplication\s*\)?",
+        "Organization or another appropriate schema for the site type",
+        value,
+        flags=re.I,
+    )
+    value = re.sub(r"\bSoftwareApplication\b", "another appropriate schema", value, flags=re.I)
+    return value
+
+
+def _localize_issue_title(text: str | None, reply_language: str) -> str:
+    raw = _neutralize_schema_text(text)
+    if reply_language != "ar":
+        return raw
+    low = raw.lower()
+    m = re.search(r"raw html has only\s+(\d+)\s+characters?", low)
+    if m:
+        return f"HTML الخام للصفحة الرئيسية يحتوي على {m.group(1)} حرفاً فقط من النص. الزوار الذين لا يشغلون JavaScript يرون صفحة شبه فارغة."
+    if "javascript shell" in low or "js shell" in low or "raw_html_text_chars" in low:
+        m = re.search(r"(\d+)", raw)
+        if m:
+            return f"الموقع يعتمد على هيكل JavaScript: HTML الخام يحتوي على {m.group(1)} حرفاً فقط من النص."
+        return "الموقع يعتمد على هيكل JavaScript: محتوى HTML الخام غير كافٍ للقراءة."
+    if "json-ld" in low or "schema" in low:
+        return "لا توجد بيانات JSON-LD منظمة على الصفحة الرئيسية (Organization أو مخطط مناسب لنوع الموقع)."
+    if "canonical tag" in low:
+        return "لا توجد علامة canonical على الصفحة الرئيسية."
+    if "sitemap" in low:
+        return "لم يتم العثور على sitemap (تم فحص robots.txt و /sitemap.xml)."
+    m = re.search(r"\blcp\s+([\d.]+)\s*ms", low)
+    if m:
+        return f"زمن LCP {m.group(1)} ms يتجاوز الحد الجيد."
+    m = re.search(r"\binp\s+([\d.]+)\s*ms", low)
+    if m:
+        return f"زمن INP {m.group(1)} ms يتجاوز الحد الجيد."
+    m = re.search(r"\bcls\s+([\d.]+)", low)
+    if m:
+        return f"قيمة CLS {m.group(1)} تتجاوز الحد الجيد."
+    return raw
+
+
+def _is_js_shell_finding(finding: dict[str, Any]) -> bool:
+    low = f"{finding.get('title', '')} {finding.get('evidence', '')}".lower()
+    if finding.get("source") == "js_shell":
+        return True
+    if "raw_html_text_chars" in low or "javascript shell" in low or "js shell" in low:
+        return True
+    return "raw html" in low and any(k in low for k in ("only", "almost empty", "characters"))
+
+
 def _snapshot_problems(context: dict[str, Any]) -> list[dict[str, Any]]:
     summary = context.get("latest_summary") or {}
     breakdown = context.get("aeo_surface_breakdown") or summary.get("aeo_surface_breakdown") or {}
@@ -238,7 +308,7 @@ def _snapshot_problems(context: dict[str, Any]) -> list[dict[str, Any]]:
             text = str(raw.get("message") or raw.get("title") or raw.get("error") or raw)
         else:
             text = str(raw or "")
-        text = text.strip()
+        text = _neutralize_schema_text(text.strip())
         if not text:
             continue
         low = text.lower()
@@ -286,20 +356,22 @@ def _plan_findings(plan: dict[str, Any] | None) -> list[dict[str, Any]]:
             title = str(item.get("title") or item.get("message") or item.get("issue") or item.get("finding") or "").strip()
             sev_raw = str(item.get("severity") or item.get("priority") or "P2").upper()
             sev = "P0" if "P0" in sev_raw else ("P1" if "P1" in sev_raw else "P2")
-            evidence = str(item.get("evidence") or "").strip()
+            evidence = _neutralize_schema_text(str(item.get("evidence") or "").strip())
             cause = str(item.get("cause") or item.get("likely_cause") or "").strip()
         else:
             continue
+        title = _neutralize_schema_text(title)
         if not title:
             continue
         out.append({"severity": sev, "title": title, "evidence": evidence, "cause": cause, "source": "plan"})
     return out
 
 
-def _cwv_findings(context: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+def _cwv_findings(context: dict[str, Any], reply_language: str = "en") -> tuple[list[dict[str, Any]], str]:
     rows = context.get("cwv_rows") or []
     findings: list[dict[str, Any]] = []
     verified = False
+    ar = reply_language == "ar"
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -310,64 +382,62 @@ def _cwv_findings(context: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
         verified = True
         if lcp is not None:
             v = float(lcp)
-            if v > 4000:
-                sev = "P0"
-            elif v >= 2500:
-                sev = "P1"
-            else:
-                sev = ""
+            sev = "P0" if v > 4000 else ("P1" if v >= 2500 else "")
             if sev:
+                val = int(v) if v.is_integer() else v
                 findings.append({
-                    "severity": sev, "title": f"LCP {int(v) if v.is_integer() else v} ms exceeds the good threshold.",
-                    "evidence": f"CrUX field LCP {int(v) if v.is_integer() else v} ms.", "cause": "", "source": "cwv",
+                    "severity": sev,
+                    "title": f"LCP {val} ms exceeds the good threshold.",
+                    "evidence": (f"قياس المختبر (Lighthouse) LCP {val} ms." if ar else f"Lighthouse lab LCP {val} ms."),
+                    "cause": "", "source": "cwv",
                 })
         if inp is not None:
             v = float(inp)
-            if v > 500:
-                sev = "P0"
-            elif v >= 200:
-                sev = "P1"
-            else:
-                sev = ""
+            sev = "P0" if v > 500 else ("P1" if v >= 200 else "")
             if sev:
+                val = int(v) if v.is_integer() else v
                 findings.append({
-                    "severity": sev, "title": f"INP {int(v) if v.is_integer() else v} ms exceeds the good threshold.",
-                    "evidence": f"CrUX field INP {int(v) if v.is_integer() else v} ms.", "cause": "", "source": "cwv",
+                    "severity": sev,
+                    "title": f"INP {val} ms exceeds the good threshold.",
+                    "evidence": (f"قياس الحقل (CrUX) INP {val} ms." if ar else f"CrUX field INP {val} ms."),
+                    "cause": "", "source": "cwv",
                 })
         if cls is not None:
             v = float(cls)
-            if v > 0.25:
-                sev = "P0"
-            elif v >= 0.1:
-                sev = "P1"
-            else:
-                sev = ""
+            sev = "P0" if v > 0.25 else ("P1" if v >= 0.1 else "")
             if sev:
                 findings.append({
-                    "severity": sev, "title": f"CLS {v} exceeds the good threshold.",
-                    "evidence": f"CrUX field CLS {v}.", "cause": "", "source": "cwv",
+                    "severity": sev,
+                    "title": f"CLS {v} exceeds the good threshold.",
+                    "evidence": (f"قياس الحقل (CrUX) CLS {v}." if ar else f"CrUX field CLS {v}."),
+                    "cause": "", "source": "cwv",
                 })
     return findings, verified
 
 
-def _collect_findings(context: dict[str, Any]) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
-    findings = _snapshot_problems(context) + _plan_findings(context.get("latest_plan"))
-    cwv, cwv_verified = _cwv_findings(context)
-    findings += cwv
-    if context.get("js_shell_suspected") and not any("javascript shell" in f["title"].lower() or "js shell" in f["title"].lower() for f in findings):
+def _collect_findings(context: dict[str, Any], reply_language: str = "en") -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    raw_findings = _snapshot_problems(context) + _plan_findings(context.get("latest_plan"))
+    cwv, cwv_verified = _cwv_findings(context, reply_language)
+    raw_findings += cwv
+    js_shell_findings = [f for f in raw_findings if _is_js_shell_finding(f)]
+    findings = [f for f in raw_findings if not _is_js_shell_finding(f)]
+    if js_shell_findings:
+        kept = dict(js_shell_findings[0])
+        kept["severity"] = "P1"
+        findings.append(kept)
+    elif context.get("js_shell_suspected"):
         chars = context.get("raw_html_text_chars")
         findings.append({
             "severity": "P1",
             "title": f"JavaScript shell: raw HTML contains only {chars if chars is not None else 'very few'} characters.",
             "evidence": f"raw_html_text_chars={chars}" if chars is not None else "",
-            "cause": "",
-            "source": "js_shell",
+            "cause": "", "source": "js_shell",
         })
     order = {"P0": 0, "P1": 1, "P2": 2}
     seen: set[tuple[str, str]] = set()
     clean: list[dict[str, Any]] = []
     for f in findings:
-        key = (f["severity"], re.sub(r"\s+", " ", f["title"]).strip().lower())
+        key = (f["severity"], re.sub(r"\s+", " ", _neutralize_schema_text(f["title"])).strip().lower())
         if key in seen:
             continue
         seen.add(key)
@@ -386,43 +456,52 @@ def _collect_findings(context: dict[str, Any]) -> tuple[list[dict[str, Any]], li
     return clean[:12], telemetry
 
 
-def _sanitize_action_text(text: str, pricing_available: bool) -> str:
+def _sanitize_action_text(text: str, pricing_available: bool, reply_language: str = "en") -> str:
     value = strip_invisible(text or "")
     value = re.sub(r"<[^>]+>", "", value)
     value = _PLAN_LEAK_RE.sub("", value)
     value = re.sub(r"(?<![A-Za-z0-9])P[012](?![A-Za-z0-9])", "", value)
     value = re.sub(r"[🔴🟠🟡🔵*_`#]", "", value)
     value = re.sub(r"https?://\S+|www\.\S+", "", value, flags=re.I)
-    if not pricing_available:
-        value = re.sub(r"[$€£¥₹]|\b(?:USD|EUR|GBP|EGP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD)\b|جنيه|ج\.م|ريال|درهم|دينار|دولار|يورو|ليرة|شيكل", "", value)
-        value = re.sub(r"\d[\d,.]*\s*(?:جنيه|ريال|درهم|دينار|دولار|يورو)", "", value)
+    value = _PRICE_RE.sub("", value)
+    value = re.sub(r"[$€£¥₹]|\b(?:USD|EUR|GBP|EGP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD)\b|جنيه|ج\.م|ريال|درهم|دينار|دولار|يورو|ليرة|شيكل", "", value)
     value = re.sub(r"\s+", " ", value).strip(" -–—:؛،.")
-    return value[:280] or "Review and fix the measured issue."
+    if value:
+        return value[:280]
+    return "راجع وأصلح المشكلة المقاسة." if reply_language == "ar" else "Review and fix the measured issue."
 
 
-def _deterministic_plan(findings: list[dict[str, Any]], pricing_available: bool) -> ActionPlanDraft:
+def _deterministic_plan(findings: list[dict[str, Any]], pricing_available: bool, reply_language: str = "en") -> ActionPlanDraft:
+    ar = reply_language == "ar"
     bullets: list[ActionBullet] = []
     if not findings:
-        bullets.append(ActionBullet(finding_id="general", action="Maintain current technical SEO checks and re-run after changes.", pricing_available=pricing_available))
+        action = "حافظ على فحوصات SEO التقنية الحالية وأعد التشغيل بعد التغييرات." if ar else "Maintain current technical SEO checks and re-run after changes."
+        bullets.append(ActionBullet(finding_id="general", action=action, pricing_available=pricing_available))
     else:
         for f in findings[:8]:
-            action = _sanitize_action_text(f"Resolve the measured issue: {f['title']}", pricing_available)
+            title = _localize_issue_title(f["title"], reply_language)
+            prefix = "عالج المشكلة المقاسة: " if ar else "Resolve the measured issue: "
+            action = _sanitize_action_text(f"{prefix}{title}", pricing_available, reply_language)
             try:
                 bullets.append(ActionBullet(finding_id=f["finding_id"], action=action, pricing_available=pricing_available))
             except ValidationError:
-                bullets.append(ActionBullet(finding_id=f["finding_id"], action="Review and fix the measured issue.", pricing_available=pricing_available))
-    return ActionPlanDraft(intro="Action plan generated from measured site data.", bullets=bullets, pricing_available=pricing_available)
+                fallback = "راجع وأصلح المشكلة المقاسة." if ar else "Review and fix the measured issue."
+                bullets.append(ActionBullet(finding_id=f["finding_id"], action=fallback, pricing_available=pricing_available))
+    intro = "تم إنشاء خطة العمل من بيانات الموقع المقاسة." if ar else "Action plan generated from measured site data."
+    return ActionPlanDraft(intro=intro, bullets=bullets, pricing_available=pricing_available)
 
 
-def _llm_plan(site: dict[str, Any], findings: list[dict[str, Any]], pricing_available: bool) -> ActionPlanDraft | None:
+def _llm_plan(site: dict[str, Any], findings: list[dict[str, Any]], pricing_available: bool, reply_language: str = "en") -> ActionPlanDraft | None:
     if not findings:
         return None
     try:
         from worker import llm_orchestrator
-        lines = [f"{f['finding_id']}: [{f['severity']}] {f['title']}" for f in findings[:8]]
+        language_name = "Arabic" if reply_language == "ar" else "English"
+        lines = [f"{f['finding_id']}: [{f['severity']}] {_localize_issue_title(f['title'], reply_language)}" for f in findings[:8]]
         messages = [
             {"role": "system", "content": (
                 "Return strict JSON only: {\"intro\": string|null, \"bullets\": [{\"finding_id\": string, \"action\": string}]}. "
+                f"Reply language: {reply_language}. Write the intro and every action ONLY in {language_name}. "
                 "Use only the provided finding_id values. Do not include evidence labels, cause labels, severity markers, "
                 "prices, HTML, markdown or URLs."
             )},
@@ -454,9 +533,176 @@ def _llm_plan(site: dict[str, Any], findings: list[dict[str, Any]], pricing_avai
             return None
         if not draft.bullets:
             return None
+        texts = [draft.intro or ""] + [b.action for b in draft.bullets]
+        if reply_language == "ar":
+            if not any(_ARABIC_RE.search(t or "") for t in texts):
+                return None
+        elif any(_ARABIC_RE.search(t or "") for t in texts):
+            return None
         return draft
     except Exception:
         return None
+
+
+def _render_prices(ctx: dict[str, Any], site: dict[str, Any], reply_language: str) -> list[str]:
+    ar = reply_language == "ar"
+    pricing_items = ctx.get("pricing_items") or []
+    js_shell = bool(ctx.get("js_shell_suspected"))
+    adapter = str(site.get("platform_adapter") or "custom")
+    has_creds = bool(site.get("has_site_credentials"))
+    lines = [f"<b>{'الأسعار' if ar else 'Prices'}</b>"]
+    if pricing_items:
+        for item in pricing_items[:6]:
+            prices = item.get("prices") or []
+            title = str(item.get("title") or "").strip()
+            url = str(item.get("url") or "").strip()
+            label = escape_html(title[:100]) if title else ("صفحة الأسعار" if ar else "Pricing page")
+            lines.append(f"• {label}: <b>{escape_html(' · '.join(str(p) for p in prices[:8]))}</b>")
+            if url:
+                lines.append(f"{'الرابط:' if ar else 'Link:'} {escape_html(url)}")
+    elif js_shell:
+        if ar:
+            lines.append(
+                "الأسعار غير مقروءة في HTML الخام (يُرجّح أن الموقع تطبيق JavaScript) — "
+                "غير متحقق منها، وعدم ظهورها لا يعني أن الموقع بلا أسعار."
+            )
+        else:
+            lines.append(
+                "Prices are not readable in raw HTML (JavaScript shell suspected) — not verified; "
+                "this does not mean the site has no prices."
+            )
+    elif adapter == "custom" and not has_creds:
+        if ar:
+            lines.append(
+                "الأسعار غير مقروءة في HTML الخام (مهايئ مخصص بدون بيانات اعتماد محفوظة) — "
+                "غير متحقق منها، وعدم ظهورها لا يعني أن الموقع بلا أسعار."
+            )
+        else:
+            lines.append(
+                "Prices are not readable in raw HTML (custom adapter without stored credentials) — not verified; "
+                "this does not mean the site has no prices."
+            )
+    else:
+        lines.append("الأسعار غير متاحة في البيانات المجمّعة حالياً." if ar else "Pricing is not available in crawled data.")
+    return lines
+
+
+def _render_issues(findings: list[dict[str, Any]], reply_language: str) -> list[str]:
+    ar = reply_language == "ar"
+    lines = [f"<b>{'المشاكل المقاسة (P0/P1/P2)' if ar else 'Measured Issues (P0/P1/P2)'}</b>"]
+    if findings:
+        for f in findings:
+            title = _localize_issue_title(f["title"], reply_language)
+            line = f"• <b>{f['severity']}</b> — {escape_html(title)}"
+            if f.get("evidence"):
+                label = "الدليل:" if ar else "Evidence:"
+                line += f"\n  <i>{label} {escape_html(f['evidence'])}</i>"
+            if f.get("cause"):
+                label = "السبب المحتمل:" if ar else "Likely cause:"
+                line += f"\n  <i>{label} {escape_html(f['cause'])}</i>"
+            lines.append(line)
+    else:
+        lines.append("لا توجد مشاكل P0/P1/P2 مقاسة في البيانات الحالية." if ar else "No measured P0/P1/P2 issues in the current data.")
+    return lines
+
+
+def _render_cwv(ctx: dict[str, Any], reply_language: str) -> list[str]:
+    ar = reply_language == "ar"
+    lines = [f"<b>{'مؤشرات الويب الأساسية (CWV)' if ar else 'Core Web Vitals (CWV)'}</b>"]
+    rows = [r for r in (ctx.get("cwv_rows") or []) if isinstance(r, dict)]
+    if not rows:
+        lines.append("CWV غير متحقق: لا توجد قياسات متاحة." if ar else "CWV unverified: no measurements available.")
+        return lines
+    row = rows[0]
+    lab_lcp = row.get("cwv_lab_lcp_ms")
+    lab_inp = row.get("cwv_lab_inp_ms")
+    lab_cls = row.get("cwv_lab_cls")
+    lab_tbt = row.get("cwv_lab_tbt_ms")
+    lab_ttfb = row.get("cwv_lab_ttfb_ms")
+    lab_perf = row.get("cwv_lab_perf")
+    crux_lcp = row.get("cwv_crux_lcp_ms")
+    crux_inp = row.get("cwv_crux_inp_ms")
+    crux_cls = row.get("cwv_crux_cls")
+    has_lab_fields = any(v is not None for v in (lab_lcp, lab_inp, lab_cls, lab_tbt, lab_ttfb, lab_perf))
+    has_crux_fields = any(v is not None for v in (crux_lcp, crux_inp, crux_cls))
+    if not has_lab_fields and not has_crux_fields:
+        # Rows from search_cwv_metrics have no lab/CrUX split; still label the source honestly.
+        lcp, inp, cls = row.get("cwv_lcp_ms"), row.get("cwv_inp_ms"), row.get("cwv_cls")
+        if lcp is None and inp is None and cls is None:
+            lines.append("CWV غير متحقق: لا توجد قياسات متاحة." if ar else "CWV unverified: no measurements available.")
+        else:
+            parts = []
+            if lcp is not None:
+                parts.append(f"LCP {escape_html(lcp)} ms")
+            if inp is not None:
+                parts.append(f"INP {escape_html(inp)} ms")
+            if cls is not None:
+                parts.append(f"CLS {escape_html(cls)}")
+            lines.append(("قياسات CWV: " if ar else "CWV measurements: ") + " · ".join(parts))
+        return lines
+    lab_parts = []
+    if lab_perf is not None:
+        lab_parts.append((f"الأداء {escape_html(lab_perf)}" if ar else f"Perf {escape_html(lab_perf)}"))
+    if lab_lcp is not None:
+        lab_parts.append(f"LCP {escape_html(lab_lcp)} ms")
+    if lab_inp is not None:
+        lab_parts.append(f"INP {escape_html(lab_inp)} ms")
+    if lab_cls is not None:
+        lab_parts.append(f"CLS {escape_html(lab_cls)}")
+    if lab_tbt is not None:
+        lab_parts.append(f"TBT {escape_html(lab_tbt)} ms")
+    if lab_ttfb is not None:
+        lab_parts.append(f"TTFB {escape_html(lab_ttfb)} ms")
+    crux_parts = []
+    if crux_lcp is not None:
+        crux_parts.append(f"LCP {escape_html(crux_lcp)} ms")
+    if crux_inp is not None:
+        crux_parts.append(f"INP {escape_html(crux_inp)} ms")
+    if crux_cls is not None:
+        crux_parts.append(f"CLS {escape_html(crux_cls)}")
+    lab_label = "المختبر (Lighthouse)" if ar else "Lab (Lighthouse)"
+    field_label = "الحقل (CrUX)" if ar else "Field (CrUX)"
+    lines.append(f"• {lab_label}: " + (" · ".join(lab_parts) if lab_parts else ("لا توجد بيانات مختبرية" if ar else "no lab data")))
+    lines.append(f"• {field_label}: " + (" · ".join(crux_parts) if crux_parts else ("لا توجد بيانات CrUX حقلية" if ar else "no CrUX field data")))
+    return lines
+
+
+def _render_telemetry(telemetry: list[tuple[str, str]], reply_language: str) -> list[str]:
+    ar = reply_language == "ar"
+    lines = [f"<b>{'القياس غير المتحقق' if ar else 'Unverified Telemetry'}</b>"]
+    for label, state in telemetry:
+        state_text = ("متحقق" if state == "verified" else "غير متحقق") if ar else state
+        lines.append(f"• {label}: <b>{state_text}</b>")
+    return lines
+
+
+def _render_plan(site: dict[str, Any], findings: list[dict[str, Any]], pricing_available: bool, allow_llm: bool, reply_language: str) -> list[str]:
+    ar = reply_language == "ar"
+    lines = [f"<b>{'خطة العمل' if ar else 'Action Plan'}</b>"]
+    draft = _llm_plan(site, findings, pricing_available, reply_language=reply_language) if allow_llm else None
+    if draft is None:
+        draft = _deterministic_plan(findings, pricing_available, reply_language=reply_language)
+    if draft.intro:
+        lines.append(escape_html(draft.intro))
+    for bullet in draft.bullets:
+        lines.append(f"• {escape_html(bullet.action)}")
+    return lines
+
+
+def _render_js_shell_line(ctx: dict[str, Any], reply_language: str) -> str:
+    ar = reply_language == "ar"
+    reasons = ctx.get("js_shell_reasons") or []
+    reason_text = "; ".join(str(x) for x in reasons[:3]) if isinstance(reasons, list) else str(reasons)
+    raw_chars = ctx.get("raw_html_text_chars")
+    if ar:
+        return (
+            f"يُشتبه أن الصفحة تعتمد على JavaScript: <b>نعم</b> — عدد أحرف HTML الخام={escape_html(raw_chars)}"
+            + (f" ({escape_html(reason_text)})" if reason_text else "")
+        )
+    return (
+        f"JS shell suspected: <b>true</b> — raw HTML text chars={escape_html(raw_chars)}"
+        + (f" ({escape_html(reason_text)})" if reason_text else "")
+    )
 
 
 def compose_qa_reply(
@@ -465,6 +711,9 @@ def compose_qa_reply(
     context: dict[str, Any] | None = None,
     *,
     allow_llm: bool = True,
+    reply_language: str | None = None,
+    topics: list[str] | None = None,
+    last_site_notice_domain: str | None = None,
 ) -> str:
     site = site or {}
     site_id = str(site.get("site_id") or "")
@@ -474,80 +723,56 @@ def compose_qa_reply(
         merged.update(ctx.get("site") or {})
         site = merged
     dom = str(site.get("domain") or "site")
+    lang = reply_language if reply_language in ("ar", "en") else detect_language(question)
+    ar = lang == "ar"
+    requested = [str(t) for t in (topics or ["full"]) if str(t) in ("prices", "issues", "plan", "telemetry", "cwv", "full")]
+    if not requested:
+        requested = ["full"]
+    full = "full" in requested
+    want_prices = full or "prices" in requested
+    want_issues = full or "issues" in requested or "plan" in requested
+    want_cwv = full or "cwv" in requested
+    want_telemetry = full or "telemetry" in requested
+    want_plan = full or "plan" in requested
+
     pricing_items = ctx.get("pricing_items") or []
     pricing_available = bool(pricing_items)
     js_shell = bool(ctx.get("js_shell_suspected"))
-    adapter = str(site.get("platform_adapter") or "custom")
-    has_creds = bool(site.get("has_site_credentials"))
-    raw_chars = ctx.get("raw_html_text_chars")
+    findings, telemetry = _collect_findings(ctx, reply_language=lang)
 
-    lines = [f"<b>Site Brain Q&amp;A — {code_chip(dom)}</b>"]
-    if js_shell:
-        reasons = ctx.get("js_shell_reasons") or []
-        lines.append(
-            f"JS shell suspected: <b>true</b> — raw HTML text chars={escape_html(raw_chars)}"
-            + (f" ({escape_html('; '.join(str(x) for x in reasons[:3]))})" if reasons else "")
-        )
-    lines.append("")
-    lines.append("<b>Prices</b>")
-    if pricing_items:
-        for item in pricing_items[:6]:
-            prices = item.get("prices") or []
-            title = str(item.get("title") or "").strip()
-            url = str(item.get("url") or "").strip()
-            label = escape_html(title[:100]) if title else "Pricing page"
-            lines.append(f"• {label}: <b>{escape_html(' · '.join(str(p) for p in prices[:8]))}</b>")
-            if url:
-                lines.append(f"الرابط: {escape_html(url)}")
-    elif js_shell:
-        lines.append(
-            "الأسعار: لم يتم العثور على أسعار قابلة للقراءة في HTML الخام (الموقع يبدو تطبيق JavaScript / JS shell) — "
-            "غير متحقق منها، وعدم ظهورها لا يعني أن الموقع بلا أسعار."
-        )
-        lines.append(
-            "Prices: not readable in raw HTML (JavaScript shell suspected) — not verified; "
-            "this does not mean the site has no prices."
-        )
-    elif adapter == "custom" and not has_creds:
-        lines.append(
-            "Prices: not readable in raw HTML (custom adapter without stored credentials) — not verified; "
-            "this does not mean the site has no prices."
-        )
-    else:
-        lines.append("Pricing is not available in crawled data.")
-        lines.append("الأسعار غير متاحة في البيانات المجمّعة حالياً.")
-
-    findings, telemetry = _collect_findings(ctx)
-    lines.append("")
-    lines.append("<b>Measured Issues (P0/P1/P2)</b>")
-    if findings:
-        for f in findings:
-            line = f"• <b>{f['severity']}</b> — {escape_html(f['title'])}"
-            if f.get("evidence"):
-                line += f"\n  <i>الدليل: {escape_html(f['evidence'])}</i>"
-            if f.get("cause"):
-                line += f"\n  <i>السبب المحتمل: {escape_html(f['cause'])}</i>"
-            lines.append(line)
-    else:
-        lines.append("No measured P0/P1/P2 issues in the current data.")
-    lines.append("")
-    lines.append("<b>Unverified Telemetry</b>")
-    for label, state in telemetry:
-        lines.append(f"• {label}: <b>{state}</b>")
-    lines.append("")
-    lines.append("<b>Action Plan</b>")
-    draft = _llm_plan(site, findings, pricing_available) if allow_llm else None
-    if draft is None:
-        draft = _deterministic_plan(findings, pricing_available)
-    if draft.intro:
-        lines.append(escape_html(draft.intro))
-    for bullet in draft.bullets:
-        lines.append(f"• {escape_html(bullet.action)}")
+    lines: list[str] = []
+    if last_site_notice_domain:
+        chip = code_chip(last_site_notice_domain)
+        if ar:
+            lines.append(f"ℹ️ تم استخدام آخر موقع نشط: {chip} — اذكر موقعاً آخر أو استخدم <code>/sites</code> للتبديل.")
+        else:
+            lines.append(f"ℹ️ Using the last active site: {chip} — mention another site or use <code>/sites</code> to switch.")
+        lines.append("")
+    title = "استعلام الموقع" if ar else "Site Brain Q&amp;A"
+    lines.append(f"<b>{title} — {code_chip(dom)}</b>")
+    if full and js_shell:
+        lines.append(_render_js_shell_line(ctx, lang))
+    if want_prices:
+        lines.append("")
+        lines.extend(_render_prices(ctx, site, lang))
+    if want_issues:
+        lines.append("")
+        lines.extend(_render_issues(findings, lang))
+    if want_cwv:
+        lines.append("")
+        lines.extend(_render_cwv(ctx, lang))
+    if want_telemetry:
+        lines.append("")
+        lines.extend(_render_telemetry(telemetry, lang))
+    if want_plan:
+        lines.append("")
+        lines.extend(_render_plan(site, findings, pricing_available, allow_llm, lang))
     return "\n".join(lines)
 
 
 __all__ = [
     "compose_qa_reply",
+    "detect_language",
     "format_audit_report",
     "format_cro_report",
     "format_discover_report",

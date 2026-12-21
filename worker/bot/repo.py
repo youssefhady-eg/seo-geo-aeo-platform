@@ -155,6 +155,17 @@ def _weekly_cwv_rows(cur, site_id: str, domain: str = "") -> list[dict[str, Any]
         "cwv_source": "weekly_audit_reports",
         "audit_id": row.get("audit_id"),
         "cwv_performance_score": row.get("cwv_performance_score"),
+        "cwv_lab_lcp_ms": _num(lab.get("lcp_ms")) if lab.get("lcp_ms") is not None else _num(row.get("cwv_lcp_ms")),
+        "cwv_lab_inp_ms": _num(lab.get("inp_ms")),
+        "cwv_lab_cls": _num(lab.get("cls")) if lab.get("cls") is not None else _num(row.get("cwv_cls")),
+        "cwv_lab_tbt_ms": _num(lab.get("tbt_ms")),
+        "cwv_lab_ttfb_ms": _num(lab.get("ttfb_ms")),
+        "cwv_lab_perf": _num(lab.get("perf")) if lab.get("perf") is not None else _num(row.get("cwv_performance_score")),
+        "cwv_crux_lcp_ms": _num(crux.get("lcp_ms")),
+        "cwv_crux_inp_ms": _num(crux.get("inp_ms")),
+        "cwv_crux_cls": _num(crux.get("cls")),
+        "cwv_crux_inp_status": crux.get("inp_status"),
+        "cwv_crux_overall_category": crux.get("overall_category"),
     }]
 
 

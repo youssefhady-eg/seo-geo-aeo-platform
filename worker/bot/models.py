@@ -160,6 +160,48 @@ class LlmStep(BaseModel):
     json_mode: bool = True
 
 
+class IntentClassification(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    intent: Literal[
+        "chitchat_identity",
+        "meta_about_last_reply",
+        "site_qa",
+        "site_qa_followup",
+        "clarify_site",
+        "command_help",
+        "out_of_scope",
+    ] = "site_qa"
+    reply_language: Literal["ar", "en"] = "en"
+    topics: list[Literal["prices", "issues", "plan", "telemetry", "cwv", "full"]] = Field(default_factory=list)
+    explicit_entity: str | None = None
+    uses_last_site: bool = False
+    asks_multi_site: bool = False
+
+    @field_validator("topics", mode="before")
+    @classmethod
+    def _clean_topics(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, (list, tuple, set)):
+            return []
+        allowed = {"prices", "issues", "plan", "telemetry", "cwv", "full"}
+        out: list[str] = []
+        for item in value:
+            key = str(item or "").strip().lower()
+            if key in allowed and key not in out:
+                out.append(key)
+        return out
+
+    @field_validator("reply_language", mode="before")
+    @classmethod
+    def _clean_language(cls, value):
+        raw = str(value or "").strip().lower()
+        return "ar" if raw.startswith("ar") else "en"
+
+
 class BotResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -240,8 +282,8 @@ def _check_plan_text(text: str | None, *, pricing_available: bool) -> None:
         raise ValueError("action plan text must not contain markdown")
     if _URL_RE.search(value):
         raise ValueError("action plan text must not contain URLs")
-    if not pricing_available and (_PRICE_RE.search(value) or _CURRENCY_TOKEN_RE.search(value)):
-        raise ValueError("action plan text must not contain prices when pricing is unavailable")
+    if _PRICE_RE.search(value) or _CURRENCY_TOKEN_RE.search(value):
+        raise ValueError("action plan text must not contain prices")
 
 
 class ActionBullet(BaseModel):
@@ -285,6 +327,7 @@ __all__ = [
     "BotResponse",
     "InlineKeyboardButton",
     "InlineKeyboardMarkup",
+    "IntentClassification",
     "LlmStep",
     "ReplyChunk",
     "TelegramCallbackQuery",

@@ -326,25 +326,25 @@ class BotBatch102Tests(unittest.TestCase):
         for code in codes:
             self.assertFalse(any(ch in code for ch in INVISIBLE), repr(code))
 
-    # 6. fixture Q&A: JS shell price wording + unverified telemetry separation
+    # 6. fixture Q&A: prices-only Arabic JS-shell note, no unsolicited sections
     def test_06_qa_js_shell_prices_and_telemetry(self):
         with mock.patch.object(llm_orchestrator, "complete", side_effect=TimeoutError("timeout")):
             resp = self._post_handle(self._msg("ازاي اسعار رحرحة؟"))
         text = self._text(resp)
+        tel = resp.get("telemetry", {})
+        self.assertEqual(tel.get("intent"), "site_qa")
+        self.assertEqual(tel.get("topics"), ["prices"])
+        self.assertEqual(tel.get("reply_language"), "ar")
         self.assertIn(self.sparse_domain, text)
         self.assertNotIn(self.other_domain, text)
-        self.assertIn("JS shell suspected: <b>true</b>", text)
-        low = text.lower()
-        self.assertTrue("not readable in raw html" in low or "javascript shell" in low)
-        self.assertIn("does not mean the site has no prices", text)
-        self.assertIn("Unverified Telemetry", text)
-        for label in ("GSC", "GEO", "CRO", "CWV"):
-            self.assertRegex(text, rf"{label}: <b>(unverified|verified)</b>")
-        self.assertRegex(text, r"GSC: <b>unverified</b>")
-        self.assertRegex(text, r"GEO: <b>unverified</b>")
-        self.assertRegex(text, r"CRO: <b>unverified</b>")
-        self.assertRegex(text, r"CWV: <b>unverified</b>")
-        self.assertNotRegex(low, r"p2[^\n]{0,80}pricing")
+        self.assertIn("الأسعار غير مقروءة في HTML الخام", text)
+        self.assertIn("لا يعني أن الموقع بلا أسعار", text)
+        self.assertNotIn("Unverified Telemetry", text)
+        self.assertNotIn("Measured Issues", text)
+        self.assertNotIn("Action Plan", text)
+        self.assertNotIn("Prices are not readable", text)
+        self.assertNotIn("الأسعار غير متاحة", text)
+        self.assertNotRegex(text.lower(), r"p2[^\n]{0,80}pricing")
 
     # 7. follow-up with last_site_id stays locked
     def test_07_followup_with_last_site(self):

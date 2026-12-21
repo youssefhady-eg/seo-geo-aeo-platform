@@ -509,7 +509,7 @@ class CustomAdapter(Adapter):
             except Exception as exc:
                 raise PlatformError(f"FreeCrawl sync failed for {self.domain}: {exc}") from exc
 
-        headers = {"User-Agent": "BoostRankBot/1.0 (+https://boostrank.net)"}
+        headers = {"User-Agent": "SEO-Audit-Bot/1.0"}
         items: list[ContentItem] = []
         failures: list[str] = []
         total = 0
