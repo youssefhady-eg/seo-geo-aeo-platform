@@ -175,11 +175,14 @@ class Wf09BidiAndCodeChipTests(unittest.TestCase):
         conn = psycopg2.connect("")
         try:
             with conn.cursor() as cur:
-                cur.execute(pg_sql, (ADMIN_USER, "69r7r7a.shop", "69r7r7a.shop"))
+                def _params(domain):
+                    # n8n $1/$2 placeholders may repeat; psycopg2 needs one value per %s occurrence
+                    return (ADMIN_USER,) + (domain,) * max(0, pg_sql.count("%s") - 1)
+                cur.execute(pg_sql, _params("69r7r7a.shop"))
                 rows = cur.fetchall()
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0][0]["domain"], "69r7r7a.shop")
-                cur.execute(pg_sql, (ADMIN_USER, "does-not-exist.example", "does-not-exist.example"))
+                cur.execute(pg_sql, _params("does-not-exist.example"))
                 rows = cur.fetchall()
                 self.assertEqual(len(rows), 1)
                 self.assertIsNotNone(rows[0][0])
