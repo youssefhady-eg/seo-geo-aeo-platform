@@ -106,6 +106,42 @@ def save_credentials(
     return True
 
 
+BROKEN_SITEMAP_STATUSES = frozenset({"parse_error", "soft_200_html", "fetch_error"})
+
+
+def count_synced_items(site_id: str, prefix: str) -> int:
+    """Counts existing non-llms synced rows for this adapter prefix (used by the prune guard)."""
+    with transaction() as cur:
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM site_brain_items "
+            "WHERE site_id = %s AND starts_with(external_id, %s) "
+            "AND COALESCE(slug, '') <> 'llms.txt'",
+            (site_id, prefix),
+        )
+        return int(cur.fetchone()["n"])
+
+
+def prune_guard(
+    existing_count: int,
+    new_count: int,
+    sitemap_status: str | None = None,
+    force_prune: bool = False,
+) -> tuple[bool, str | None]:
+    """Returns (allow_delete, prune_reason) for /sync stale-row pruning.
+
+    Blocks pruning when force_prune is False AND either the sitemap is broken
+    (parse_error / soft_200_html / fetch_error) or a site with >= 10 existing rows would lose
+    more than half of its Site Brain items in one crawl (sharp collapse guard).
+    """
+    if force_prune:
+        return True, None
+    if sitemap_status in BROKEN_SITEMAP_STATUSES:
+        return False, f"sitemap_{sitemap_status}"
+    if existing_count >= 10 and new_count < existing_count * 0.5:
+        return False, f"sharp_drop:{new_count}/{existing_count}"
+    return True, None
+
+
 def save_items(
     site_id: str, prefix: str, items: list[ContentItem], allow_delete: bool = True
 ) -> dict[str, int]:

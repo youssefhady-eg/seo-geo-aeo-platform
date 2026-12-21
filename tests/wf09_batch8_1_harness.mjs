@@ -46,10 +46,13 @@ test('empty credentials input is treated as skip and falls back to custom', () =
   assert.ok(out.reply_text.includes('public crawl'), out.reply_text);
 });
 
-test('empty JSON object is not usable credentials and falls back to custom', () => {
+test('empty JSON object re-prompts with invalid-credentials error (no silent fallback)', () => {
   const out = run({ ...base, cmd_args: '{}', onboarding_state: credState });
-  assert.equal(out.provision_body.platform_adapter, 'custom');
-  assert.equal('credentials' in out.provision_body, false);
+  assert.equal(out.completed, false);
+  assert.deepEqual(out.provision_body, {});
+  assert.deepEqual(out.sync_body, {});
+  assert.ok(out.reply_text.includes('Invalid credentials format'), out.reply_text);
+  assert.ok(out.reply_text.includes('skip'), out.reply_text);
 });
 
 test('valid vondera credentials keep the vondera adapter and store encrypted credentials', () => {

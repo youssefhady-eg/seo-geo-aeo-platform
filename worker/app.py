@@ -42,6 +42,7 @@ def require_token(authorization: str = Header(default="")) -> None:
 
 class SyncRequest(BaseModel):
     site_id: UUID
+    force_prune: bool = False
 
 
 @app.get("/health")
@@ -118,8 +119,16 @@ def sync(req: SyncRequest) -> dict:
     except PlatformError as exc:
         log.warning("sync failed for site %s: %s", site_id, exc)
         raise HTTPException(502, str(exc)) from exc
+    prefix = adapter.external_id_prefix
+    adapter_allow_delete = bool(getattr(adapter, "allow_delete_on_sync", True))
+    sitemap_status = getattr(adapter, "sitemap_status", None)
+    existing_count = store.count_synced_items(site_id, prefix)
+    allow_prune, prune_reason = store.prune_guard(
+        existing_count, len(items), sitemap_status, bool(req.force_prune)
+    )
+    prune_skipped = not allow_prune
     saved = store.save_items(
-        site_id, adapter.external_id_prefix, items, allow_delete=getattr(adapter, "allow_delete_on_sync", True)
+        site_id, prefix, items, allow_delete=(adapter_allow_delete and allow_prune)
     )
     resolved_host = None
     getter = getattr(adapter, "resolved_canonical_host", None)
@@ -133,7 +142,14 @@ def sync(req: SyncRequest) -> dict:
             log.exception("could not persist canonical_host during /sync for site %s", site_id)
     llms_item = build_llms_txt_item(site["domain"], site.get("niche"), items, canonical_host=resolved_host)
     llms_chars = store.save_llms_txt(site_id, llms_item)
-    return {"site_id": site_id, **saved, "llms_txt_chars": llms_chars, "canonical_host": resolved_host}
+    return {
+        "site_id": site_id,
+        **saved,
+        "prune_skipped": prune_skipped,
+        "prune_reason": (prune_reason if prune_skipped else None),
+        "llms_txt_chars": llms_chars,
+        "canonical_host": resolved_host,
+    }
 
 class PublishRequest(BaseModel):
     calendar_id: UUID

@@ -56,9 +56,6 @@ flowchart TB
     ADPS["custom · shopify · vondera · wordpress · salla · zid<br/>adapter.py + sync*/publish* modules"]:::live
     EXTC["shared/extractor_client.py<br/>:8000 /extract /crawl /suggest"]:::live
     OAEO["shared/openaeo_site_check.py<br/>stdlib script, own SSRF guard"]:::live
-    DEAD1["shared/gsc_url_inspection.py — DEAD (not imported)"]:::dead
-    DEAD2["shared/snapshot_rollback.py — DEAD (use worker/store.py)"]:::dead
-    DEAD3["shared/webp_media.py — DEAD (not imported)"]:::dead
   end
 
   subgraph SUBSYS["subprocess / CLI"]
@@ -149,7 +146,6 @@ flowchart TB
   classDef db fill:#5a3b1f,color:#fff,stroke:#2e1d0e
   classDef ext fill:#4a4a4a,color:#fff,stroke:#222
   classDef sub fill:#3d5a5a,color:#fff,stroke:#1c2b2b
-  classDef dead fill:#7a1f1f,color:#fff,stroke:#3b0d0d,stroke-dasharray: 5 5
 ```
 
 ### Core Components
@@ -159,8 +155,8 @@ flowchart TB
 | **Orchestration** | `n8n` | Executes workflows `01` through `10` plus `99_global_error_handler.json` |
 | **Database & State** | `PostgreSQL` | Multi-tenant site registry, encrypted `site_credentials`, snapshots, audit logs, and `agent_skills` |
 | **SERP & AI Citation Discovery** | `SearXNG` | Self-hosted meta-search for keyword clustering, SERP checks, and GEO citation probing |
-| **Crawling & Extraction** | Python Extractor (`/extract`, `/crawl`, `/suggest`) | Guarded page extraction, small robots-aware crawls (max 30 pages) and keyword autocomplete. WebP media conversion is **not wired** (`adapters/shared/webp_media.py` is DEAD). |
-| **Performance & Indexing** | `PageSpeed Insights v5` + `worker/search_connectors.py` | Core Web Vitals (PSI lab + CrUX field) and GSC/GA4/Bing daily metrics via `worker/search_connectors.py`. The GSC URL Inspection helper (`adapters/shared/gsc_url_inspection.py`) is DEAD (not wired). |
+| **Crawling & Extraction** | Python Extractor (`/extract`, `/crawl`, `/suggest`) | Guarded page extraction, small robots-aware crawls (max 30 pages) and keyword autocomplete. |
+| **Performance & Indexing** | `PageSpeed Insights v5` + `worker/search_connectors.py` | Core Web Vitals (PSI lab + CrUX field) and GSC/GA4/Bing daily metrics via `worker/search_connectors.py`. |
 | **Human-in-the-Loop & Ops** | `Telegram` + `Google Docs` | Draft review, inline publish/reject approvals, daily alerts, and RBAC-scoped Site Brain chat |
 | **Edge & Backups** | `Caddy` + `backup-offserver.sh` | Automatic HTTPS reverse proxy and scheduled off-server PostgreSQL backups |
 
@@ -205,9 +201,6 @@ seo-geo-aeo-platform/
 │   ├── shared/
 │   │   ├── extractor_client.py                # Extractor service (FastAPI /extract, /crawl, /suggest); exposes _resolve_public used by worker/safe_http.py
 │   │   ├── openaeo_site_check.py              # OpenAEO readiness audit script (stdlib-only, run as subprocess by /audit/openaeo)
-│   │   ├── gsc_url_inspection.py              # DEAD — not imported anywhere (IndexNow lives in worker/indexnow.py)
-│   │   ├── snapshot_rollback.py               # DEAD — real snapshot/rollback is worker/store.py + pre_edit_snapshot
-│   │   └── webp_media.py                      # DEAD — not imported anywhere (Pillow is used by worker/cro_audit.py vision)
 │   ├── shopify/                               # sync.py, publish.py
 │   ├── vondera/                               # sync.py, publish_mcp.py
 │   ├── wordpress/                             # adapter.py (sync, snapshot, publish, undo)
@@ -228,7 +221,7 @@ seo-geo-aeo-platform/
 
 ## Platform Adapter Matrix
 
-> **All six adapters are wired into the worker** via `adapters/registry.py` (`ADAPTERS`: wordpress, custom, shopify, vondera, salla, zid); each adapter instantiates its live `sync*`/`publish*` modules. Rollback is implemented in `worker/store.py` (`pre_edit_snapshot`, `/rollback`/`/undo`) — `adapters/shared/snapshot_rollback.py` is DEAD code.
+> **All six adapters are wired into the worker** via `adapters/registry.py` (`ADAPTERS`: wordpress, custom, shopify, vondera, salla, zid); each adapter instantiates its live `sync*`/`publish*` modules. Rollback is implemented in `worker/store.py` (`pre_edit_snapshot`, `/rollback`/`/undo`).
 
 | Platform | Sync Source (`sync*.py`) | Publish Target (`publish*.py`) | Rollback Support |
 | --- | --- | --- | --- |

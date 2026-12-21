@@ -301,6 +301,17 @@ def _url_priority_tier(
     return tier + offset
 
 
+_SITEMAP_STATUS_PRIORITY = ("ok", "soft_200_html", "parse_error", "fetch_error", "missing")
+
+
+def _summarize_sitemap_status(statuses: list[str]) -> str:
+    """Collapses per-sitemap attempt statuses into one health status for pruning safety."""
+    for status in _SITEMAP_STATUS_PRIORITY:
+        if status in statuses:
+            return status
+    return "missing"
+
+
 class CustomAdapter(Adapter):
     platform = "custom"
     capabilities = Capabilities(sync=True, publish=True)
@@ -315,6 +326,7 @@ class CustomAdapter(Adapter):
         self.canonical_host = clean
         self._canonical_detected = False
         self._apex = apex_domain(clean)
+        self.sitemap_status: str | None = None
 
     # -- canonical origin -------------------------------------------------
     def _canonical_origin(self) -> str:
@@ -392,32 +404,51 @@ class CustomAdapter(Adapter):
         add(self.base_url)
         add(f"https://{origin_host}/")
 
+        leaf_statuses: list[str] = []
+
         def consume_sitemap(sm_url: str, depth: int) -> None:
             if len(urls) >= _MAX_DISCOVERED_URLS:
                 return
             if not same_site_host(sm_url, origin_host):
                 failures.append(f"sitemap rejected (cross-host): {urlparse(sm_url).hostname}")
+                leaf_statuses.append("fetch_error")
                 return
             resp, err = _fetch_with_retry(client, sm_url)
             if resp is None:
                 failures.append(f"sitemap {err}")
+                leaf_statuses.append("fetch_error")
                 return
             if resp.status_code >= 400:
                 failures.append(f"sitemap HTTP {resp.status_code}")
+                leaf_statuses.append("missing" if resp.status_code in (404, 410) else "fetch_error")
                 return
-            kind, locs = _parse_sitemap(resp.text)
+            ctype = (resp.headers.get("content-type") or "").lower()
+            body = resp.text or ""
+            head = body[:200].lstrip().lower()
+            if "text/html" in ctype or head.startswith("<!doctype html") or head.startswith("<html"):
+                failures.append("sitemap soft-200 HTML")
+                leaf_statuses.append("soft_200_html")
+                return
+            kind, locs = _parse_sitemap(body)
             if kind is None:
                 failures.append("sitemap parse error")
+                leaf_statuses.append("parse_error")
                 return
             if kind == "sitemapindex":
                 if depth >= _SITEMAP_DEPTH_LIMIT:
+                    leaf_statuses.append("parse_error")
                     return
+                before = len(leaf_statuses)
                 for child in locs[:_MAX_CHILD_SITEMAPS]:
                     if not same_site_host(child, origin_host):
                         failures.append(f"child sitemap rejected (cross-host): {urlparse(child).hostname}")
+                        leaf_statuses.append("fetch_error")
                         continue
                     consume_sitemap(child, depth + 1)
+                if len(leaf_statuses) == before:
+                    leaf_statuses.append("parse_error")
                 return
+            leaf_statuses.append("ok")
             for loc in locs:
                 add(loc)
                 if len(urls) >= _MAX_DISCOVERED_URLS:
@@ -427,6 +458,7 @@ class CustomAdapter(Adapter):
             consume_sitemap(sm_url, 0)
             if len(urls) >= _MAX_DISCOVERED_URLS:
                 break
+        self.sitemap_status = _summarize_sitemap_status(leaf_statuses)
 
         # Fallback: extract internal links from the (already fetched) homepage.
         if len(urls) < max_pages:

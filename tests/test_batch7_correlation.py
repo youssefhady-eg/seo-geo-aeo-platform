@@ -385,9 +385,9 @@ class MigrationAndApiTests(unittest.TestCase):
         self.assertIn("v_site_health_signals", readme)
         self.assertIn("v_site_geo_readiness", readme)
         self.assertIn("v_site_search_readiness", readme)
-        self.assertIn("gsc_url_inspection.py — DEAD", readme)
-        self.assertIn("snapshot_rollback.py — DEAD", readme)
-        self.assertIn("webp_media.py — DEAD", readme)
+        for dead in ("gsc_url_inspection.py", "snapshot_rollback.py", "webp_media.py"):
+            self.assertNotIn(dead, readme)
+            self.assertFalse((ROOT / "adapters" / "shared" / dead).exists(), dead)
         self.assertIn("subdomains.py (LIVE)", readme)
         self.assertIn("All six adapters are wired into the worker", readme)
         self.assertNotIn("standalone stubs that are not called", readme)
