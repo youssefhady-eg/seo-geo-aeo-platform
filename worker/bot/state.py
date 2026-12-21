@@ -105,6 +105,11 @@ def set_session_mode(
                            WHEN NOT (EXCLUDED.payload ? 'recent_turns') AND bot_sessions.payload ? 'recent_turns'
                                THEN jsonb_build_object('recent_turns', bot_sessions.payload->'recent_turns')
                            ELSE '{}'::jsonb
+                       END
+                       || CASE
+                           WHEN NOT (EXCLUDED.payload ? 'last_reply_meta') AND bot_sessions.payload ? 'last_reply_meta'
+                               THEN jsonb_build_object('last_reply_meta', bot_sessions.payload->'last_reply_meta')
+                           ELSE '{}'::jsonb
                        END,
                    updated_at = NOW()
              WHERE (%s::text IS NULL OR bot_sessions.mode = %s)
@@ -131,6 +136,9 @@ def clear_session_mode(conn, chat_id: int, telegram_user_id: int) -> bool:
                                   ELSE '{}'::jsonb END)
                             || (CASE WHEN payload ? 'recent_turns'
                                      THEN jsonb_build_object('recent_turns', payload->'recent_turns')
+                                     ELSE '{}'::jsonb END)
+                            || (CASE WHEN payload ? 'last_reply_meta'
+                                     THEN jsonb_build_object('last_reply_meta', payload->'last_reply_meta')
                                      ELSE '{}'::jsonb END)
                    END,
                    updated_at = NOW()
@@ -356,6 +364,67 @@ def append_recent_turn(
     return True
 
 
+def get_last_reply_meta(conn, chat_id: int, user_id: int) -> dict | None:
+    with _cursor(conn) as cur:
+        cur.execute(
+            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s",
+            (int(chat_id), int(user_id)),
+        )
+        row = cur.fetchone()
+    payload = row.get("payload") if row else None
+    meta = payload.get("last_reply_meta") if isinstance(payload, dict) else None
+    return dict(meta) if isinstance(meta, dict) else None
+
+
+def record_reply_meta(
+    conn,
+    chat_id: int,
+    user_id: int,
+    intent: str,
+    reason: str | None = None,
+    domain: str | None = None,
+    site_id: str | None = None,
+    updated_at: str | None = None,
+) -> bool:
+    """Store metadata for the latest handled reply without touching site context or pending modes."""
+    meta = {
+        "intent": str(intent or "out_of_scope"),
+        "reason": str(reason) if reason else None,
+        "domain": str(domain) if domain else None,
+        "site_id": str(site_id) if site_id else None,
+        "updated_at": str(updated_at or datetime.now(timezone.utc).isoformat()),
+    }
+    with _cursor(conn) as cur:
+        cur.execute(
+            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s FOR UPDATE",
+            (int(chat_id), int(user_id)),
+        )
+        row = cur.fetchone()
+        if row:
+            cur.execute(
+                """
+                UPDATE bot_sessions
+                   SET payload = CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END
+                                 || jsonb_build_object('last_reply_meta', %s::jsonb)
+                 WHERE chat_id = %s AND telegram_user_id = %s
+                """,
+                (json.dumps(meta, ensure_ascii=False), int(chat_id), int(user_id)),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO bot_sessions (chat_id, telegram_user_id, payload)
+                VALUES (%s, %s, jsonb_build_object('last_reply_meta', %s::jsonb))
+                ON CONFLICT (chat_id, telegram_user_id) DO UPDATE
+                   SET payload = CASE WHEN jsonb_typeof(bot_sessions.payload) = 'object'
+                                      THEN bot_sessions.payload ELSE '{}'::jsonb END
+                                 || jsonb_build_object('last_reply_meta', EXCLUDED.payload->'last_reply_meta')
+                """,
+                (int(chat_id), int(user_id), json.dumps(meta, ensure_ascii=False)),
+            )
+    return True
+
+
 def get_active_last_site(
     conn,
     chat_id: int,
@@ -454,10 +523,12 @@ __all__ = [
     "clear_session_mode",
     "get_active_last_site",
     "get_last_context_meta",
+    "get_last_reply_meta",
     "get_recent_turns",
     "get_session",
     "has_active_onboarding",
     "mark_dedupe_done",
+    "record_reply_meta",
     "record_site_context",
     "release_dedupe",
     "set_session_mode",

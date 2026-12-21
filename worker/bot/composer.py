@@ -839,17 +839,131 @@ def _capabilities_followup_fallback(reply_language: str) -> str:
     )
 
 
+def _meta_prev_state(
+    last_reply_meta: dict[str, Any] | None,
+    last_context_meta: dict[str, Any] | None,
+) -> dict[str, str]:
+    prev = last_reply_meta if isinstance(last_reply_meta, dict) else {}
+    intent = str(prev.get("intent") or "")
+    domain = str(prev.get("domain") or "")
+    reason = str(prev.get("reason") or "")
+    if not intent and isinstance(last_context_meta, dict) and last_context_meta.get("domain"):
+        intent = "site_qa"
+        domain = str(last_context_meta.get("domain") or "")
+        reason = str(last_context_meta.get("reason") or "command")
+    elif intent == "meta_about_last_reply" and not domain and isinstance(last_context_meta, dict) and last_context_meta.get("domain"):
+        # Backward-compatible handling for consecutive meta-complaints: explain the
+        # previously shown site context rather than losing the anchor entirely.
+        intent = "site_qa"
+        domain = str(last_context_meta.get("domain") or "")
+        reason = str(last_context_meta.get("reason") or "command")
+    return {"intent": intent, "domain": domain, "reason": reason}
+
+
+def _previous_assistant_snippet(recent_turns: list[dict[str, Any]] | None) -> str:
+    for item in reversed(recent_turns or []):
+        if isinstance(item, dict) and str(item.get("role") or "") == "assistant":
+            text = str(item.get("text") or "")
+            text = re.sub(r"<[^>]+>", "", text)
+            text = _strip_conversational_markdown(text)
+            text = " ".join(strip_invisible(text).split()).strip()
+            if text:
+                return text[:220]
+    return ""
+
+
+def _capability_lead_from_llm(raw_reply: str, reply_language: str, allowed_commands: tuple[str, ...]) -> str:
+    clean = re.sub(r"</?code>", "", str(raw_reply or ""), flags=re.I)
+    clean = _strip_conversational_markdown(clean)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?؟])\s+|\n+", clean) if s.strip()]
+    markers = (
+        "أقدر", "أستطيع", "يمكنني", "أساعدك في", "أوامر", "قدرات", "أعمل",
+        "i can", "i'm able", "i help", "capabilities", "commands",
+    )
+    for sentence in sentences:
+        low = sentence.lower()
+        if any(f"/{name}" in low for name in allowed_commands):
+            continue
+        if "قدرات المساعد" in sentence or "assistant capabilities" in low or "sites & onboarding" in low:
+            continue
+        if any(marker in low for marker in markers):
+            if len(sentence) > 220:
+                sentence = sentence[:220].rsplit(" ", 1)[0].rstrip() + "…"
+            return sentence
+    return ""
+
+
+def _meta_fallback_reply(
+    reply_language: str,
+    last_reply_meta: dict[str, Any] | None,
+    last_context_meta: dict[str, Any] | None,
+    recent_turns: list[dict[str, Any]] | None = None,
+) -> str:
+    ar = reply_language == "ar"
+    prev = _meta_prev_state(last_reply_meta, last_context_meta)
+    intent = prev["intent"]
+    domain = prev["domain"]
+    reason = prev["reason"]
+    if intent == "clarify_site":
+        return (
+            "الرد السابق سألك تختار موقع لأن سؤالك بدا كأنه عن موقع معين، لكن مفيش موقع محدد اتحدد. "
+            "آسف على اللبس — تحب نبدأ بتدقيق موقع، مراجعة مشاكل SEO، قراءة CWV، أو أسئلة SEO/GEO/AEO عامة؟"
+            if ar else
+            "The previous reply asked you to choose a site because your question looked site-specific, "
+            "but no specific site was identified. Sorry for the confusion — would you like to start with a site audit, "
+            "an SEO issues review, CWV, or general SEO/GEO/AEO questions?"
+        )
+    if intent in ("site_qa", "site_qa_followup", "command") and domain:
+        return _meta_context_line(reply_language, {"domain": domain, "reason": reason or "command"})
+    conversational_mapping_ar = {
+        "chitchat_identity": "الرد السابق كان تعريفاً بمساعد SEO/GEO/AEO، مش رد عن موقع محدد.",
+        "capabilities_help": "الرد السابق كان شرحاً لقدرات البوت والخطوات اللي ممكن تبدأ بها، مش رد عن موقع محدد.",
+        "general_seo_qa": "الرد السابق كان إجابة عامة عن SEO/GEO/AEO، مش عن موقع محدد.",
+        "command_help": "الرد السابق كان عن الأوامر المتاحة، مش عن موقع محدد.",
+        "out_of_scope": "الرد السابق كان توضيحاً لحدود المساعدة، مش عن موقع محدد.",
+    }
+    conversational_mapping_en = {
+        "chitchat_identity": "The previous reply introduced the SEO/GEO/AEO assistant; it was not about a specific site.",
+        "capabilities_help": "The previous reply explained the bot's capabilities and useful starting points; it was not about a specific site.",
+        "general_seo_qa": "The previous reply was a general SEO/GEO/AEO answer, not a specific-site answer.",
+        "command_help": "The previous reply was about the available commands, not a specific site.",
+        "out_of_scope": "The previous reply clarified what the bot can help with; it was not about a specific site.",
+    }
+    mapping = conversational_mapping_ar if ar else conversational_mapping_en
+    if intent in mapping:
+        base = mapping[intent]
+        return (
+            f"{base} تحب نبدأ بإيه: تدقيق موقع، مشاكل SEO، CWV، أو أسئلة عامة؟"
+            if ar else
+            f"{base} What would you like to start with: a site audit, SEO issues, CWV, or a general question?"
+        )
+    snippet = _previous_assistant_snippet(recent_turns)
+    if snippet:
+        return (
+            f"الرد السابق كان عن: «{escape_html(snippet)}». لو عايز توضيح أكتر أو نكمل من هنا، قول لي تحب نبدأ بإيه."
+            if ar else
+            f"The previous reply was: “{escape_html(snippet)}”. If you want more detail or want to continue from there, tell me what to start with."
+        )
+    return (
+        "الرد السابق كان جزءاً من المحادثة، مش رد عن موقع محدد. تحب نبدأ بإيه: تدقيق موقع، مشاكل SEO، CWV، أو أسئلة عامة؟"
+        if ar else
+        "The previous reply was conversational, not about a specific site. What would you like to start with: a site audit, SEO issues, CWV, or a general question?"
+    )
+
+
 def _fallback_conversational_reply(
     intent: str,
     reply_language: str,
     last_context_meta: dict[str, Any] | None = None,
     is_capabilities_followup: bool = False,
+    last_reply_meta: dict[str, Any] | None = None,
+    recent_turns: list[dict[str, Any]] | None = None,
 ) -> str:
     from worker.bot import registry
     ar = reply_language == "ar"
     help_chip = code_chip("/help")
     if intent == "meta_about_last_reply":
-        return _meta_context_line(reply_language, last_context_meta)
+        return _meta_fallback_reply(reply_language, last_reply_meta, last_context_meta, recent_turns)
     if intent == "capabilities_followup":
         return _capabilities_followup_fallback("ar" if ar else "en")
     if intent == "capabilities_help":
@@ -950,6 +1064,7 @@ def compose_conversational_reply(
     permitted_domains: list[str] | None = None,
     llm_complete=None,
     is_capabilities_followup: bool | None = None,
+    last_reply_meta: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """LLM conversational reply with strict validation and deterministic fallback; no site data inputs."""
     from worker.bot import registry
@@ -985,12 +1100,10 @@ def compose_conversational_reply(
     if intent != "capabilities_help":
         cap_followup = False
 
+    meta_prev = _meta_prev_state(last_reply_meta, last_context_meta) if intent == "meta_about_last_reply" else {"intent": "", "domain": "", "reason": ""}
     meta_ctx = None
-    if intent == "meta_about_last_reply" and isinstance(last_context_meta, dict):
-        domain = str(last_context_meta.get("domain") or "").strip()[:200]
-        reason = str(last_context_meta.get("reason") or "command").strip()[:50]
-        if domain:
-            meta_ctx = {"domain": domain, "reason": reason}
+    if intent == "meta_about_last_reply" and meta_prev.get("domain"):
+        meta_ctx = {"domain": str(meta_prev["domain"])[:200], "reason": str(meta_prev.get("reason") or "command")[:50]}
 
     format_domains = list(domains)
     if meta_ctx and meta_ctx.get("domain"):
@@ -1019,6 +1132,34 @@ def compose_conversational_reply(
             )
     else:
         capabilities_rule = ""
+    if intent == "meta_about_last_reply":
+        prev_intent = str(meta_prev.get("intent") or "")
+        prev_domain = str(meta_prev.get("domain") or "")
+        if prev_intent == "clarify_site":
+            meta_rule = (
+                "meta_about_last_reply (previous turn was clarify_site): acknowledge plainly, in reply_language, that "
+                "the previous reply asked the user to choose a site because it looked like a site-specific question, "
+                "apologize/clarify briefly without repeating a bot intro, and address what the user was actually "
+                "asking or ask what they want to start with. Do NOT mention saved site context or site-picker buttons. "
+            )
+        elif prev_intent in ("site_qa", "site_qa_followup", "command") and prev_domain:
+            meta_rule = (
+                "meta_about_last_reply (previous turn was site-targeted): state the exact domain and reason plainly "
+                "in one coherent explanation and point to the site-pick buttons below. Do not invent metrics. "
+            )
+        elif prev_intent in ("chitchat_identity", "capabilities_help", "general_seo_qa", "command_help", "out_of_scope"):
+            meta_rule = (
+                "meta_about_last_reply (previous turn was conversational): reference the previous exchange from "
+                "recent_turns directly. Never say no site context was saved, never repeat the bot intro, and do not "
+                "mention site-pick buttons. "
+            )
+        else:
+            meta_rule = (
+                "meta_about_last_reply: answer coherently from the previous exchange; if a domain is provided, "
+                "state it and the reason plainly; never invent metrics or repeat the bot intro. "
+            )
+    else:
+        meta_rule = ""
     system = (
         "You are the Telegram assistant for a multi-tenant SEO/GEO/AEO platform. "
         "Reply directly to the user's message. If reply_language is ar, write natural Egyptian Arabic. "
@@ -1035,7 +1176,7 @@ def compose_conversational_reply(
         "Answer the intent: "
         "chitchat_identity: introduce yourself naturally and mention what you help with and /help; do not dump all commands unless asked. "
         + capabilities_rule +
-        "meta_about_last_reply: explain the previous answer context using ONLY the provided domain and reason; never invent metrics. "
+        meta_rule +
         "general_seo_qa: answer the educational SEO/GEO/AEO question; do not claim site-specific facts; "
         + threshold_rule +
         "command_help: help with commands from the catalog and mention /help. "
@@ -1054,6 +1195,11 @@ def compose_conversational_reply(
         user_payload["is_capabilities_followup"] = cap_followup
     if intent == "meta_about_last_reply":
         user_payload["last_context_meta"] = meta_ctx
+        user_payload["last_reply_meta"] = {
+            "intent": str(meta_prev.get("intent") or ""),
+            "reason": str(meta_prev.get("reason") or "") or None,
+            "domain": str(meta_prev.get("domain") or "") or None,
+        }
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
@@ -1094,9 +1240,54 @@ def compose_conversational_reply(
             llm_error = type(exc).__name__
         raw_reply = ""
 
+    if raw_reply and intent == "meta_about_last_reply":
+        prev_intent = str(meta_prev.get("intent") or "")
+        prev_domain = str(meta_prev.get("domain") or "")
+        site_targeted_prev = prev_intent in ("site_qa", "site_qa_followup", "command") and bool(prev_domain)
+        low_raw = raw_reply.lower()
+        identity_markers = (
+            "أنا هنا لمساعدتك", "أنا مساعدك في منصة", "أنا مساعد seo/geo/aeo",
+            "i'm here to help", "i am here to help", "i'm the seo/geo/aeo", "i am the seo/geo/aeo",
+        )
+        context_markers = (
+            "الرد السابق", "رسالتي السابقة", "رسالتك السابقة", "سؤالك السابق", "كان عن",
+            "previous reply", "previous answer", "you asked", "what you asked",
+        )
+        if not site_targeted_prev and (
+            "لا يوجد سياق موقع محفوظ" in raw_reply
+            or "no saved site context" in low_raw
+            or "no site context saved" in low_raw
+        ):
+            raw_reply = ""
+            validation_error = "missing_context_reference"
+        elif prev_intent == "clarify_site":
+            clarify_markers = ("موقع", "site", "pick", "choose", "select")
+            ack_markers = ("اختر", "تختار", "اختيار", "سألت", "طلب", "asked", "pick", "choose", "select")
+            if (
+                any(marker in low_raw for marker in identity_markers)
+                or not any(marker in low_raw for marker in clarify_markers)
+                or not any(marker in low_raw for marker in ack_markers)
+            ):
+                raw_reply = ""
+                validation_error = "missing_clarify_context"
+        elif not site_targeted_prev:
+            if (
+                any(marker in low_raw for marker in identity_markers)
+                or not any(marker in low_raw for marker in context_markers)
+            ):
+                raw_reply = ""
+                validation_error = "missing_context_reference"
+        elif site_targeted_prev:
+            reason = str(meta_prev.get("reason") or "command")
+            anchor = re.sub(r"<[^>]+>", "", _meta_context_line(lang, {"domain": prev_domain, "reason": reason}))
+            if prev_domain.lower() not in low_raw or anchor not in raw_reply:
+                raw_reply = ""
+                validation_error = "missing_meta_anchor"
+
     if not raw_reply:
         fallback = _fallback_conversational_reply(
             intent, lang, last_context_meta, is_capabilities_followup=cap_followup,
+            last_reply_meta=last_reply_meta, recent_turns=turns,
         )
         return fallback, {
             "intent": intent,
@@ -1130,6 +1321,11 @@ def compose_conversational_reply(
                 or "Sites &amp; Onboarding" in raw_reply
                 or mentioned_commands >= 4
             )
+            workflow_markers = (
+                "openaeo", "cro", "cwv", "site brain", "keyword", "draft", "approval", "rollback",
+                "تدقيق", "بحث", "كلمات مفتاحية", "مسودة", "موافقة", "تراجع",
+            )
+            has_workflow = any(marker in raw_reply.lower() for marker in workflow_markers)
             duplicate_prev = bool(
                 raw_norm and last_assistant_norm and (
                     raw_norm == last_assistant_norm
@@ -1153,6 +1349,33 @@ def compose_conversational_reply(
                     "validation_error": "repeated_capability_summary",
                     "llm_error": None,
                 }
+            if not has_workflow:
+                identity_markers = (
+                    "أنا هنا لمساعدتك", "أنا مساعدك في منصة", "أنا مساعد seo/geo/aeo",
+                    "i'm here to help", "i am here to help", "i'm the seo/geo/aeo", "i am the seo/geo/aeo",
+                )
+                if any(marker in raw_reply.lower() for marker in identity_markers):
+                    fallback = _capabilities_followup_fallback(lang)
+                    return fallback, {
+                        "intent": intent,
+                        "reply_language": lang,
+                        "source": "fallback",
+                        "reply_source": "fallback",
+                        "conv_source": "fallback",
+                        "model_used": model_used,
+                        "llm_used": False,
+                        "fallback": True,
+                        "conversational_fallback": True,
+                        "is_capabilities_followup": True,
+                        "followup_context_applied": True,
+                        "validation_error": "missing_capability_workflows",
+                        "llm_error": None,
+                    }
+                follow_extra = _capabilities_followup_fallback(lang)
+                if len(raw_reply) + len(follow_extra) + 1 <= 1200:
+                    raw_reply = raw_reply.rstrip() + "\n" + follow_extra
+                else:
+                    raw_reply = follow_extra
             candidate_raw = raw_reply
             if "/help" not in candidate_raw:
                 extra = "\nأرسل /help لعرض كل الأوامر." if ar else "\nSend /help to see all commands."
@@ -1160,38 +1383,13 @@ def compose_conversational_reply(
                     candidate_raw = candidate_raw + extra
             text_out = _format_llm_conversational_html(candidate_raw, allowed_commands, format_domains)
         else:
-            clean_lead = re.sub(r"</?code>", "", raw_reply, flags=re.I)
-            clean_lead = _strip_conversational_markdown(clean_lead)
-            lead_lines = [ln.strip() for ln in clean_lead.splitlines() if ln.strip()]
-            lead = " ".join(lead_lines[:2])[:240].strip()
-            low_lead = lead.lower()
-            if (
-                not lead
-                or any(f"/{name}" in low_lead for name in allowed_commands)
-                or "قدرات المساعد" in lead
-                or "Assistant Capabilities" in lead
-                or "Sites & Onboarding" in lead
-                or "Sites &amp; Onboarding" in lead
-            ):
+            lead = _capability_lead_from_llm(raw_reply, lang, allowed_commands)
+            if not lead:
                 lead = _capabilities_lead_in(lang)
             lead_html = _format_llm_conversational_html(lead, allowed_commands, format_domains)
             text_out = lead_html + "\n" + registry.capability_summary(lang)
     elif intent == "meta_about_last_reply":
-        deterministic = _meta_context_line(lang, last_context_meta)
-        candidate_raw = raw_reply
-        if deterministic and deterministic not in candidate_raw and deterministic.replace("<code>", "").replace("</code>", "") not in candidate_raw:
-            candidate_raw = deterministic + "\n" + candidate_raw
-        if len(candidate_raw) > 1200:
-            candidate_raw = raw_reply
-            deterministic_prefix = ""
-        else:
-            deterministic_prefix = candidate_raw[:len(candidate_raw) - len(raw_reply)]
-        formatted_llm = _format_llm_conversational_html(raw_reply, allowed_commands, format_domains)
-        if deterministic_prefix:
-            # Deterministic prefix is already trusted HTML; keep it unescaped.
-            text_out = deterministic_prefix + formatted_llm
-        else:
-            text_out = formatted_llm
+        text_out = _format_llm_conversational_html(raw_reply, allowed_commands, format_domains)
     else:
         candidate_raw = raw_reply
         if intent in ("chitchat_identity", "command_help", "out_of_scope") and "/help" not in candidate_raw:
