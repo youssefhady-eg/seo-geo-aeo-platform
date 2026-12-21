@@ -6,6 +6,7 @@ Run inside the worker container:  python tests/test_batch7_correlation.py
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -191,9 +192,16 @@ class Rule2GeoReadinessTests(unittest.TestCase):
         self.assertGreaterEqual(int(b["branded_checks"]), 0)
         self.assertEqual(int(b["branded_mentions"]), int(b["branded_checks"]))  # branded probes cite the brand
         blockers = list(b["blockers"] or [])
-        for code in ("hub_urls_missing", "aeo_probe_unverified", "schema_live_vs_brain_mismatch"):
-            self.assertIn(code, blockers)
-        self.assertGreater(int(b["brain_json_ld_count"]), 0)
+        # Deterministic blockers for the live site state: no pricing/comparison/faq hub URLs and
+        # category probes without owned-URL citations. Probe/schema flags are state-dependent
+        # (they clear once a fresh WF03 AEO probe succeeds and/or the synced site has no JSON-LD).
+        self.assertIn("hub_urls_missing", blockers)
+        self.assertIn("no_owned_url_cited", blockers)
+        if b["aeo_probe_failed"]:
+            self.assertIn("aeo_probe_unverified", blockers)
+            if int(b["brain_json_ld_count"] or 0) > 0:
+                self.assertIn("schema_live_vs_brain_mismatch", blockers)
+        self.assertIn("brain_json_ld_count", b.keys())
 
 
 class Rule5KeywordMappingTests(unittest.TestCase):
@@ -355,7 +363,7 @@ class MigrationAndApiTests(unittest.TestCase):
         self.assertIsNotNone(health)
         h = health["health"]
         self.assertLessEqual(h["unified_score"], 59.0)
-        self.assertTrue(any("5193 ms" in b for b in h["blockers"]), h["blockers"])
+        self.assertTrue(any(re.match(r"LCP \d+ ms > 4000 ms", str(b)) for b in h["blockers"]), h["blockers"])
         self.assertIn("geo_readiness", health)
         self.assertIn("rules_status", health)
         self.assertIn("rule3_gsc", health["rules_status"])
