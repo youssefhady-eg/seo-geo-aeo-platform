@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field
 from adapters.base import NotSupported, PlatformError, UncertainOutcome
 from adapters.registry import ADAPTERS, get_adapter
 from worker import correlate, store
+from worker.bot import service as bot_service
+from worker.bot.models import BotActionResultRequest, BotHandleRequest, BotResponse
 from worker.bot_check import check_bot_access
 from worker.cro_audit import audit_cro_ux
 from worker.indexnow import ping_indexnow
@@ -337,6 +339,16 @@ def rollback(req: RollbackRequest) -> Any:
     return {"status": "rolled_back", "snapshot_id": snapshot_id}
 
 
+@app.post("/bot/handle", response_model=BotResponse, dependencies=[Depends(require_token)])
+def bot_handle(req: BotHandleRequest) -> BotResponse:
+    return bot_service.handle_update(req)
+
+
+@app.post("/bot/action-result", response_model=BotResponse, dependencies=[Depends(require_token)])
+def bot_action_result(req: BotActionResultRequest) -> BotResponse:
+    return bot_service.handle_action_result(req)
+
+
 @app.post("/reconcile", dependencies=[Depends(require_token)])
 def reconcile() -> dict:
     """Run from a scheduled n8n workflow: flags stuck 'publishing' rows, requeues stuck 'drafting' rows."""
@@ -630,6 +642,12 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
         log.exception("could not persist snapshot/health from /audit/openaeo for %s", domain)
     if "aeo_surface_score" not in report:
         report["aeo_surface_score"] = summary.get("aeo_surface_score")
+    if "aeo_surface_breakdown" not in report:
+        report["aeo_surface_breakdown"] = summary.get("aeo_surface_breakdown")
+    if "js_shell_suspected" not in report:
+        report["js_shell_suspected"] = bool(summary.get("js_shell_suspected"))
+    if "js_shell_reasons" not in report:
+        report["js_shell_reasons"] = list(summary.get("js_shell_reasons") or [])
     return report
 
 
