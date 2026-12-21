@@ -417,10 +417,23 @@ def build_rules_status(readiness: dict[str, Any]) -> dict[str, Any]:
 
 def openaeo_surface_score(report: dict[str, Any] | None) -> float | None:
     """0-100 surface score from an openaeo report; None when homepage was unreachable/unverified."""
-    r = report or {}
+    r = report if isinstance(report, dict) else {}
+    if r.get("error") or r.get("detail") or r.get("timed_out") or r.get("timeout"):
+        return None
     home = r.get("homepage") or {}
     status = home.get("status")
-    if not isinstance(status, int) or not (200 <= status < 300):
+    if not isinstance(status, int) or isinstance(status, bool) or status <= 0 or not (200 <= status < 300):
+        return None
+    raw_chars = home.get("raw_html_text_chars")
+    if raw_chars is None:
+        raw_chars = home.get("raw_chars")
+    crawlers = r.get("crawler_fetch") or r.get("crawlerfetch") or {}
+    crawlers_total = len(crawlers) if hasattr(crawlers, "__len__") else 0
+    try:
+        raw_chars_n = int(raw_chars or 0)
+    except (TypeError, ValueError):
+        raw_chars_n = 0
+    if raw_chars_n == 0 and crawlers_total == 0:
         return None
     problems = r.get("problems") or []
     unverified = r.get("unverified_probes") or []

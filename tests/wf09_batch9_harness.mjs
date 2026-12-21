@@ -115,7 +115,7 @@ const twoSites = {
   ],
 };
 
-test('/sites formatter renders active sites with HTML escaping, BiDi isolates, credentials, pages, sync and plan', () => {
+test('/sites formatter renders active sites with HTML escaping, clean code chips, credentials, pages, sync and plan', () => {
   const items = renderSites(twoSites);
   assert.equal(items.length, 1);
   const raw = items[0].json.text;
@@ -125,8 +125,12 @@ test('/sites formatter renders active sites with HTML escaping, BiDi isolates, c
   assert.ok(plain.includes('Active Sites (2)'), plain);
   assert.ok(raw.includes('<code>a&amp;b.example</code>'), raw);
   assert.ok(!raw.includes('a&b.example'), 'raw ampersand must be escaped');
-  assert.ok(raw.includes(`<code>${LRI}a&amp;b.example${PDI}</code>`), raw);
-  assert.ok(raw.includes(`<code>${LRI}www.vondera.app${PDI}</code>`), raw);
+  assert.ok(raw.includes('<code>www.vondera.app</code>'), raw);
+  // pure-LTR /sites output has zero invisible characters anywhere, including inside <code> chips
+  assert.equal(/\u2066|\u2069|\u200F|\u200B/.test(raw), false, 'no invisible BiDi marks in /sites output');
+  for (const m of raw.matchAll(/<code>([\s\S]*?)<\/code>/g)) {
+    assert.equal(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(m[1]), false, 'clean code chip: ' + m[1]);
+  }
   assert.ok(plain.includes('host: unset'), plain);
   assert.ok(plain.includes('vondera · host: unset'), plain);
   assert.ok(plain.includes('Credentials: public crawl'), plain);

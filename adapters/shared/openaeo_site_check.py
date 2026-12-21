@@ -71,12 +71,18 @@ CTX = ssl.create_default_context()
 # request it makes (the site, redirects, sitemap entries, subdomains) must stay on public addresses.
 # The check is made on the address the socket actually connected to, before any request is sent,
 # so redirects and DNS rebinding cannot reach internal services.
+INVISIBLE_RE = re.compile(r"[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]")
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+def strip_invisible(value):
+    """Removes Unicode format/BiDi/zero-width characters before domain validation."""
+    return INVISIBLE_RE.sub("", str(value or ""))
 PRICING_RE = re.compile(r"^/(?!/)[A-Za-z0-9._~%/-]*$")   # a path only: no '@', ':', '?', '#' or '\\'
 
 
 def valid_domain(domain):
-    """A bare hostname: no scheme, port, credentials or path."""
+    """A bare hostname: no scheme, port, credentials or path (invisible format chars stripped)."""
+    domain = strip_invisible(domain)
     return bool(domain) and len(domain) <= 253 and bool(DOMAIN_RE.match(domain))
 
 
@@ -695,6 +701,7 @@ def check_site(domain, pricing=None, crawl=0, market=None):
     """Runs all AEO/GEO checks for one domain and returns the report dict."""
     market = market or {}
     problems, unverified_probes, unreachable = [], [], []
+    domain = strip_invisible(domain)
     domain = re.sub(r"^https?://", "", str(domain)).strip("/").lower()
     if not valid_domain(domain):
         raise ValueError("The domain must be a plain hostname such as example.com (no port, path or credentials).")

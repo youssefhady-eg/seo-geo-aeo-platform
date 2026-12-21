@@ -23,7 +23,7 @@ from worker.sanitize import sanitize_html
 from worker.schema_gate import validate_and_deduplicate_json_ld
 from worker.search_connectors import sync_bing_metrics, sync_ga4_metrics, sync_gsc_metrics
 from worker.subdomains import discover_subdomains
-from worker.urls import canonical_url, normalize_domain, same_site_host
+from worker.urls import canonical_url, normalize_domain, same_site_host, strip_invisible
 from worker.audit import run_aeo_audit
 from worker.keyword_research import discover_keywords
 from typing import Any
@@ -567,7 +567,7 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
     from adapters.shared.openaeo_site_check import valid_domain, valid_pricing_path
 
     # A bare hostname only: a port, credentials or path here would change which host gets fetched.
-    domain = req.domain.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
+    domain = strip_invisible(req.domain).strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
     if not valid_domain(domain):
         raise HTTPException(422, "domain must be a plain hostname such as example.com")
     if req.pricing is not None and not valid_pricing_path(req.pricing):

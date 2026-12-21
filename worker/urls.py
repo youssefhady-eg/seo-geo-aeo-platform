@@ -1,12 +1,21 @@
 """Shared URL canonicalization helpers (multi-tenant; no site/brand/country rules)."""
 from __future__ import annotations
 
+import re
 from urllib.parse import urljoin, urlparse, urlunparse
+
+# Bidirectional / zero-width / format characters stripped from inbound text/domains.
+INVISIBLE_CHARS_RE = re.compile(r"[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]")
+
+
+def strip_invisible(value: str | None) -> str:
+    """Removes Unicode format/BiDi/zero-width characters (copy-paste pollution)."""
+    return INVISIBLE_CHARS_RE.sub("", str(value or ""))
 
 
 def normalize_domain(value: str, strip_www: bool = True) -> str:
     """Returns the bare lowercase host (scheme, path, query, fragment and trailing dot stripped)."""
-    raw = (value or "").strip()
+    raw = strip_invisible(value).strip()
     if not raw:
         return ""
     if "://" not in raw:
@@ -56,7 +65,7 @@ def canonical_url(
     - Relative paths are resolved against ``canonical_host``.
     - ``trailing_slash``: "strip" (default; root keeps ``/``), "ensure", or "keep".
     """
-    raw = (url or "").strip()
+    raw = strip_invisible(url).strip()
     if not raw:
         return ""
     canon = normalize_domain(canonical_host, strip_www=False) if canonical_host else ""

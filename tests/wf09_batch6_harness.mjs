@@ -67,13 +67,13 @@ test('"- P0:" normalised to Arabic-first marker with RLM and isolated P0/LCP/519
   assert.ok(!text.includes('- P0:'), 'no raw "- P0:" left');
   const markerLine = text.split('\n').find((l) => l.includes('🔴'));
   assert.ok(markerLine.startsWith(RLM), 'Arabic line prefixed with RLM');
-  assert.ok(text.includes(`<code>${LRI}P0${PDI}</code>`), 'P0 isolated inside <code>');
+  assert.ok(text.includes(`${LRI}<code>P0</code>${PDI}`), 'P0 isolated outside <code>');
   assert.ok(text.includes(`${LRI}LCP${PDI}`), 'LCP isolated');
-  assert.ok(text.includes(`<code>${LRI}5193 ms${PDI}</code>`), '5193 ms isolated in code');
+  assert.ok(text.includes(`${LRI}<code>5193 ms</code>${PDI}`), '5193 ms isolated outside code');
   const priceItems = runFormat({ answer: 'باقة التوسّع بـ 1,499 جنيه شهريًا وباقة 799 جنيه.', built: baseBuilt, ctx: ctxAr });
   const priceText = joinChunks(priceItems);
-  assert.ok(priceText.includes(`<code>${LRI}1,499${PDI}</code>`), 'comma price 1,499 code-wrapped');
-  assert.ok(priceText.includes(`<code>${LRI}799${PDI}</code>`), 'price 799 code-wrapped');
+  assert.ok(priceText.includes(`${LRI}<code>1,499</code>${PDI}`), 'comma price 1,499 code-wrapped + isolated outside');
+  assert.ok(priceText.includes(`${LRI}<code>799</code>${PDI}`), 'price 799 code-wrapped + isolated outside');
   const headerLine = text.split('\n').find((l) => l.includes('مشاكل الـ'));
   assert.ok(headerLine.startsWith('<b>') || headerLine.startsWith(RLM + '<b>'), 'header bolded');
 });

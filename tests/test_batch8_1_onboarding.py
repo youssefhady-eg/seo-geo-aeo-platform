@@ -32,7 +32,7 @@ class OnboardingCredentialGuardTests(unittest.TestCase):
         self.js = _node(self.d, "Process Onboarding Step")["parameters"]["jsCode"]
 
     def test_parse_creds_handles_skip_and_empty_input(self):
-        self.assertIn("const raw = String(rawArgs || '').trim();", self.js)
+        self.assertIn("const raw = stripInvisible(rawArgs).trim();", self.js)
         self.assertIn("if (!raw || raw.toLowerCase() === 'skip') return null;", self.js)
         self.assertIn("const usableCreds = (creds) => !!creds && typeof creds === 'object'", self.js)
 

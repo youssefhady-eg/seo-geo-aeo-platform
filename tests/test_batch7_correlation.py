@@ -271,7 +271,8 @@ class SplitStateTests(unittest.TestCase):
             before = dict(cur.fetchone())
         sample_report = {
             "domain": "vondera.app",
-            "homepage": {"status": 200, "final_url": "https://www.vondera.app/"},
+            "homepage": {"status": 200, "final_url": "https://www.vondera.app/", "raw_html_text_chars": 12000},
+            "crawler_fetch": {"GPTBot": {"status": 200, "challenged": False}},
             "problems": [],
             "unverified_probes": [],
             "could_not_fetch": [],
@@ -301,11 +302,13 @@ class SplitStateTests(unittest.TestCase):
                 cur.execute("DELETE FROM site_audit_snapshots WHERE audit_snapshot_id = %s::uuid", (snap_id,))
 
     def test_openaeo_surface_score(self):
-        self.assertEqual(correlate.openaeo_surface_score({"homepage": {"status": 200}, "problems": []}), 100.0)
+        valid = {"homepage": {"status": 200, "raw_html_text_chars": 12000}, "crawler_fetch": {"GPTBot": {"status": 200}}, "problems": []}
+        self.assertEqual(correlate.openaeo_surface_score(valid), 100.0)
         self.assertIsNone(correlate.openaeo_surface_score({"homepage": {"status": "unverified"}, "problems": []}))
         self.assertLess(correlate.openaeo_surface_score({
-            "homepage": {"status": 200}, "problems": ["a", "b", "c"], "unverified_probes": [{"x": 1}], "could_not_fetch": ["u"]
+            **valid, "problems": ["a", "b", "c"], "unverified_probes": [{"x": 1}], "could_not_fetch": ["u"]
         }), 100.0)
+        self.assertIsNone(correlate.openaeo_surface_score({"homepage": {"status": 200, "raw_html_text_chars": 0}, "crawler_fetch": {}}))
 
     def test_app_and_keyword_research_wiring(self):
         app_src = (ROOT / "worker" / "app.py").read_text(encoding="utf-8")
