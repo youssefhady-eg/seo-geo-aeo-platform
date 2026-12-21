@@ -4,8 +4,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -93,12 +95,17 @@ def set_session_mode(
             ON CONFLICT (chat_id, telegram_user_id) DO UPDATE
                SET mode = EXCLUDED.mode,
                    step = EXCLUDED.step,
-                   payload = CASE
-                       WHEN EXCLUDED.payload ? 'last_context_meta' THEN EXCLUDED.payload
-                       WHEN bot_sessions.payload ? 'last_context_meta'
-                           THEN EXCLUDED.payload || jsonb_build_object('last_context_meta', bot_sessions.payload->'last_context_meta')
-                       ELSE EXCLUDED.payload
-                   END,
+                   payload = EXCLUDED.payload
+                       || CASE
+                           WHEN NOT (EXCLUDED.payload ? 'last_context_meta') AND bot_sessions.payload ? 'last_context_meta'
+                               THEN jsonb_build_object('last_context_meta', bot_sessions.payload->'last_context_meta')
+                           ELSE '{}'::jsonb
+                       END
+                       || CASE
+                           WHEN NOT (EXCLUDED.payload ? 'recent_turns') AND bot_sessions.payload ? 'recent_turns'
+                               THEN jsonb_build_object('recent_turns', bot_sessions.payload->'recent_turns')
+                           ELSE '{}'::jsonb
+                       END,
                    updated_at = NOW()
              WHERE (%s::text IS NULL OR bot_sessions.mode = %s)
             RETURNING chat_id
@@ -118,9 +125,13 @@ def clear_session_mode(conn, chat_id: int, telegram_user_id: int) -> bool:
             UPDATE bot_sessions
                SET mode = 'idle', step = NULL,
                    payload = CASE
-                       WHEN payload ? 'last_context_meta'
-                           THEN jsonb_build_object('last_context_meta', payload->'last_context_meta')
-                       ELSE '{}'::jsonb
+                       WHEN jsonb_typeof(payload) <> 'object' THEN '{}'::jsonb
+                       ELSE (CASE WHEN payload ? 'last_context_meta'
+                                  THEN jsonb_build_object('last_context_meta', payload->'last_context_meta')
+                                  ELSE '{}'::jsonb END)
+                            || (CASE WHEN payload ? 'recent_turns'
+                                     THEN jsonb_build_object('recent_turns', payload->'recent_turns')
+                                     ELSE '{}'::jsonb END)
                    END,
                    updated_at = NOW()
              WHERE chat_id = %s AND telegram_user_id = %s
@@ -202,6 +213,147 @@ def get_last_context_meta(conn, chat_id: int, telegram_user_id: int) -> dict | N
         row = cur.fetchone()
     meta = row.get("meta") if row else None
     return meta if isinstance(meta, dict) else None
+
+
+_RECENT_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _parse_recent_ts(value) -> datetime | None:
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except Exception:
+            return None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except Exception:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    return None
+
+
+def _clean_recent_text(text, max_chars: int) -> str:
+    from worker.bot.sanitize import strip_invisible
+    value = _RECENT_HTML_TAG_RE.sub("", "" if text is None else str(text))
+    value = html.unescape(value)
+    value = strip_invisible(value)
+    value = " ".join(value.split())
+    limit = max(0, int(max_chars or 0))
+    if limit and len(value) > limit:
+        value = value[:limit].rstrip()
+    return value
+
+
+def _filter_recent_turns(turns, ttl_minutes: int = 15, max_turns: int = 6) -> list[dict]:
+    if not isinstance(turns, list):
+        return []
+    now = datetime.now(timezone.utc)
+    ttl_seconds = max(0, int(ttl_minutes)) * 60
+    fresh: list[dict] = []
+    for item in turns:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "")
+        if role not in ("user", "assistant"):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        ts = item.get("ts")
+        dt = _parse_recent_ts(ts)
+        if dt is None:
+            continue
+        age = (now - dt).total_seconds()
+        if age > ttl_seconds or age < -300:
+            continue
+        intent = item.get("intent")
+        fresh.append({
+            "role": role,
+            "text": text,
+            "intent": str(intent) if isinstance(intent, str) and intent else None,
+            "ts": str(ts),
+        })
+    cap = max(0, int(max_turns or 0))
+    return fresh[-cap:] if cap else []
+
+
+def get_recent_turns(conn, chat_id: int, user_id: int, ttl_minutes: int = 15) -> list[dict]:
+    """Return fresh recent conversational turns stored in bot_sessions.payload."""
+    with _cursor(conn) as cur:
+        cur.execute(
+            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s",
+            (int(chat_id), int(user_id)),
+        )
+        row = cur.fetchone()
+    payload = row.get("payload") if row else None
+    if not isinstance(payload, dict):
+        return []
+    return _filter_recent_turns(payload.get("recent_turns"), ttl_minutes=ttl_minutes, max_turns=6)
+
+
+def append_recent_turn(
+    conn,
+    chat_id: int,
+    user_id: int,
+    role: str,
+    text: str,
+    intent: str | None = None,
+    max_turns: int = 6,
+    max_chars: int = 400,
+    ttl_minutes: int = 15,
+) -> bool:
+    """Append one sanitized conversational turn while preserving all other payload keys/state."""
+    role = str(role or "").strip().lower()
+    if role not in ("user", "assistant"):
+        raise ValueError(f"invalid recent turn role: {role!r}")
+    cleaned = _clean_recent_text(text, max_chars)
+    if not cleaned:
+        return False
+    now_iso = datetime.now(timezone.utc).isoformat()
+    turn = {"role": role, "text": cleaned, "intent": str(intent) if intent else None, "ts": now_iso}
+    with _cursor(conn) as cur:
+        cur.execute(
+            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s FOR UPDATE",
+            (int(chat_id), int(user_id)),
+        )
+        row = cur.fetchone()
+        existing_payload = row.get("payload") if row and isinstance(row.get("payload"), dict) else {}
+        turns = _filter_recent_turns(existing_payload.get("recent_turns"), ttl_minutes=ttl_minutes, max_turns=max_turns)
+        turns.append(turn)
+        cap = max(0, int(max_turns or 0))
+        if cap:
+            turns = turns[-cap:]
+        new_payload = dict(existing_payload)
+        new_payload["recent_turns"] = turns
+        if row:
+            cur.execute(
+                """
+                UPDATE bot_sessions
+                   SET payload = CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END
+                                 || jsonb_build_object('recent_turns', %s::jsonb)
+                 WHERE chat_id = %s AND telegram_user_id = %s
+                """,
+                (json.dumps(turns, ensure_ascii=False), int(chat_id), int(user_id)),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO bot_sessions (chat_id, telegram_user_id, payload)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (chat_id, telegram_user_id) DO UPDATE
+                   SET payload = CASE WHEN jsonb_typeof(bot_sessions.payload) = 'object'
+                                      THEN bot_sessions.payload ELSE '{}'::jsonb END
+                                 || jsonb_build_object('recent_turns', EXCLUDED.payload->'recent_turns')
+                """,
+                (int(chat_id), int(user_id), Json(new_payload)),
+            )
+    return True
 
 
 def get_active_last_site(
@@ -297,10 +449,12 @@ def verify_continuation(token: str) -> dict | None:
 
 __all__ = [
     "BOT_MODES",
+    "append_recent_turn",
     "claim_dedupe",
     "clear_session_mode",
     "get_active_last_site",
     "get_last_context_meta",
+    "get_recent_turns",
     "get_session",
     "has_active_onboarding",
     "mark_dedupe_done",

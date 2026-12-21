@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from worker.bot.telegram_fmt import code_chip, escape_html, format_usage
 
@@ -135,12 +136,94 @@ def help_html() -> str:
     return "\n".join(lines)
 
 
+_CAPABILITY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Sites & Onboarding", ("help", "sites", "addsite", "editsite", "cancel")),
+    ("Audits & Health", ("discover", "cro", "health", "report", "audit")),
+    ("Sync & Research", ("sync", "research")),
+    ("Drafting & Publishing", ("queue", "pending", "draft", "optimize", "approve", "reject")),
+    ("Undo & Status", ("undo", "status")),
+)
+_CONVERSATIONAL_CAPABILITIES: tuple[dict[str, str], ...] = (
+    {
+        "key": "site_qa",
+        "description_en": "Natural-language site Q&A from measured site data (prices, issues, action plan, CWV, telemetry).",
+        "description_ar": "أسئلة طبيعية عن مواقعك من البيانات المقاسة (الأسعار، المشاكل، خطة العمل، CWV، القياس).",
+    },
+    {
+        "key": "general_seo_qa",
+        "description_en": "General SEO/GEO/AEO Q&A and educational guidance (best practices, CWV thresholds, schema, llms.txt).",
+        "description_ar": "أسئلة عامة عن SEO/GEO/AEO وإرشادات تعليمية (أفضل الممارسات، عتبات CWV، schema، llms.txt).",
+    },
+)
+_AR_GROUP_TITLES = {
+    "Sites & Onboarding": "المواقع والإعداد",
+    "Audits & Health": "التدقيق والصحة",
+    "Sync & Research": "المزامنة والبحث",
+    "Drafting & Publishing": "الصياغة والنشر",
+    "Undo & Status": "التراجع والحالة",
+}
+
+
+def capability_catalog() -> list[dict]:
+    """Grouped capability catalog sourced only from the 20-command registry."""
+    groups: list[dict] = []
+    seen: set[str] = set()
+    for title, names in _CAPABILITY_GROUPS:
+        commands: list[dict[str, str]] = []
+        for name in names:
+            spec = COMMANDS.get(name)
+            if spec is None or name in seen:
+                continue
+            seen.add(name)
+            commands.append({
+                "name": spec.name,
+                "usage": spec.usage_line,
+                "description": spec.description,
+                "example": spec.example,
+            })
+        groups.append({"group": title, "commands": commands})
+    # Guard: never silently omit a registered command from the catalog.
+    remaining = [{"name": COMMANDS[n].name, "usage": COMMANDS[n].usage_line, "description": COMMANDS[n].description, "example": COMMANDS[n].example}
+                 for n in COMMAND_ORDER if n in COMMANDS and n not in seen]
+    if remaining:
+        groups.append({"group": "Other Commands", "commands": remaining})
+    groups.append({
+        "group": "Conversational Q&A",
+        "commands": [],
+        "capabilities": [dict(item) for item in _CONVERSATIONAL_CAPABILITIES],
+    })
+    return groups
+
+
+def capability_summary(lang: Literal["ar", "en"] = "en") -> str:
+    """Telegram-safe concise capability summary generated directly from capability_catalog()."""
+    ar = str(lang or "en").lower().startswith("ar")
+    lines = ["<b>قدرات المساعد</b>" if ar else "<b>Assistant Capabilities</b>"]
+    for group in capability_catalog():
+        commands = group.get("commands") or []
+        if commands:
+            title = _AR_GROUP_TITLES.get(group["group"], group["group"]) if ar else group["group"]
+            chips = " ".join(code_chip(item["usage"]) for item in commands)
+            lines.append(f"• <b>{escape_html(title)}</b>: {chips}")
+        for cap in group.get("capabilities") or []:
+            desc = cap.get("description_ar") if ar else cap.get("description_en")
+            if desc:
+                lines.append(f"• {escape_html(desc)}")
+    lines.append(
+        "أرسل <code>/help</code> للتفاصيل." if ar
+        else "Send <code>/help</code> for details."
+    )
+    return "\n".join(lines)
+
+
 __all__ = [
     "COMMANDS",
     "COMMAND_ORDER",
     "REGISTRY",
     "CommandSpec",
     "all_commands",
+    "capability_catalog",
+    "capability_summary",
     "command_names",
     "get_command",
     "help_html",

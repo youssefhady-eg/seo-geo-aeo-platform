@@ -165,6 +165,8 @@ class IntentClassification(BaseModel):
 
     intent: Literal[
         "chitchat_identity",
+        "capabilities_help",
+        "general_seo_qa",
         "meta_about_last_reply",
         "site_qa",
         "site_qa_followup",
@@ -200,6 +202,15 @@ class IntentClassification(BaseModel):
     def _clean_language(cls, value):
         raw = str(value or "").strip().lower()
         return "ar" if raw.startswith("ar") else "en"
+
+
+class RecentTurn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    role: Literal["user", "assistant"]
+    text: str
+    intent: str | None = None
+    ts: str = ""
 
 
 class BotResponse(BaseModel):
@@ -314,6 +325,168 @@ class ActionPlanDraft(BaseModel):
         return self
 
 
+_CONVERSATIONAL_MAX_CHARS = 1200
+_CONV_SLASH_RE = re.compile(r"(?:^|(?<=\s)|(?<=>)|<code>)/([A-Za-z][A-Za-z0-9_./-]*)")
+_CONV_CURRENCY_RE = re.compile(
+    r"[$€£¥₹]|\b(?:USD|EUR|GBP|EGP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD)\b|"
+    r"جنيه|ج\.م|ريال|درهم|دينار|دولار|يورو|ليرة|شيكل",
+    re.I,
+)
+_CONV_TERM_MISTRANSLATION_RE = re.compile(
+    r"الجغرافيا|\bGeography\b|\bAutomated\s+Experience(?:\s+Optimization)?\b|"
+    r"(?:AEO|GEO|SEO)[^.\n]{0,80}(?:الأتمتة|\bAutomation\b)",
+    re.I,
+)
+_CONV_METRIC_RE = [
+    re.compile(r"\b\d+(?:\.\d+)?\s*/\s*100\b"),
+    re.compile(r"(?<![A-Za-z0-9])P[012](?![A-Za-z0-9])", re.I),
+    re.compile(r"\b\d+(?:\.\d+)?\s*(?:%|ms|secs?|seconds?|s)\b", re.I),
+    re.compile(
+        r"\b\d+(?:\.\d+)?\s+(?:[A-Za-z-]+\s+){0,2}(?:issues?|problems?|errors?|findings?|pages?|posts?|"
+        r"backlinks?|keywords?|visits?|sessions?|clicks?|impressions?|checks?|probes?|"
+        r"sites?|domains?|results?|items?|warnings?)\b",
+        re.I,
+    ),
+    re.compile(r"[0-9٠-٩]+\s*(?:مشاكل|مشكلة|أخطاء|اخطاء|صفحات|صفحة|روابط|كلمات|زيارات|نتائج|بنود|عوائق|تحذيرات)"),
+    re.compile(r"(?:score|severity|priority|درجة|نتيجة)\s*[:=]?\s*[0-9٠-٩]+", re.I),
+]
+_PATH_EXTENSIONS = frozenset({
+    "txt", "xml", "html", "htm", "php", "js", "css", "json", "png", "jpg",
+    "jpeg", "svg", "webp", "pdf", "ico", "gz",
+})
+
+
+def _normalize_validator_domain(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+    return raw.split("/", 1)[0].strip()
+
+
+def _mentioned_slash_commands(text: str) -> list[str]:
+    """Return standalone slash-command tokens, excluding paths, URLs and ratios."""
+    found: list[str] = []
+    for match in _CONV_SLASH_RE.finditer(str(text or "")):
+        raw = match.group(1) or ""
+        token = raw.rstrip(".,;:!?؟،)]}")
+        if not token or "/" in token:
+            continue
+        if "." in token:
+            head, ext = token.split(".", 1)
+            if ext.lower() in _PATH_EXTENSIONS or not head:
+                continue
+            continue
+        found.append(token.lower())
+    return found
+
+
+class ConversationalValidator:
+    """Validation contract for conversational LLM replies (no site facts/prices/commands invented)."""
+
+    MAX_LENGTH = _CONVERSATIONAL_MAX_CHARS
+
+    def __init__(
+        self,
+        *,
+        permitted_domains: list[str] | tuple[str, ...] | None = None,
+        intent: str | None = None,
+        allowed_commands: list[str] | tuple[str, ...] | set[str] | None = None,
+    ) -> None:
+        self.permitted_domains = [
+            d for d in (_normalize_validator_domain(x) for x in (permitted_domains or [])) if d
+        ]
+        self.intent = str(intent or "")
+        if allowed_commands is None:
+            try:
+                from worker.bot import registry
+                self.allowed_commands = {str(n).lower() for n in registry.command_names()}
+            except Exception:
+                self.allowed_commands = set()
+        else:
+            self.allowed_commands = {str(n).strip().lstrip("/").lower() for n in allowed_commands}
+
+    def check(
+        self,
+        text: Any,
+        *,
+        permitted_domains: list[str] | tuple[str, ...] | None = None,
+        intent: str | None = None,
+        allowed_commands: list[str] | tuple[str, ...] | set[str] | None = None,
+    ) -> str | None:
+        raw = "" if text is None else str(text)
+        if not raw.strip():
+            return "empty_reply"
+        if len(raw) > self.MAX_LENGTH:
+            return "too_long"
+        domains = self.permitted_domains if permitted_domains is None else [
+            d for d in (_normalize_validator_domain(x) for x in permitted_domains) if d
+        ]
+        allowed = self.allowed_commands if allowed_commands is None else {
+            str(n).strip().lstrip("/").lower() for n in allowed_commands
+        }
+        for token in _mentioned_slash_commands(raw):
+            if token not in allowed:
+                return f"unknown_command:/{token}"
+        if _CONV_CURRENCY_RE.search(raw):
+            return "currency_or_price_fabrication"
+        if _CONV_TERM_MISTRANSLATION_RE.search(raw):
+            return "terminology_mistranslation"
+        low = raw.lower()
+        mentioned = [d for d in domains if d and d in low]
+        if mentioned:
+            for rx in _CONV_METRIC_RE:
+                if rx.search(raw):
+                    return "site_metric_fabrication"
+        return None
+
+    def validate(
+        self,
+        text: Any = None,
+        *,
+        permitted_domains: list[str] | tuple[str, ...] | None = None,
+        intent: str | None = None,
+        allowed_commands: list[str] | tuple[str, ...] | set[str] | None = None,
+    ) -> bool:
+        # Also supports ConversationalValidator.validate(text, ...) unbound calls.
+        if isinstance(self, str) and text is None:
+            text = self
+            self = ConversationalValidator(
+                permitted_domains=permitted_domains,
+                intent=intent,
+                allowed_commands=allowed_commands,
+            )
+        return self.check(
+            text,
+            permitted_domains=permitted_domains,
+            intent=intent,
+            allowed_commands=allowed_commands,
+        ) is None
+
+    def is_valid(self, text: Any, **kwargs) -> bool:
+        return self.validate(text, **kwargs)
+
+    def validate_with_reason(self, text: Any, **kwargs) -> tuple[bool, str | None]:
+        reason = self.check(text, **kwargs)
+        return (reason is None, reason)
+
+    __call__ = validate
+
+
+def validate_conversational_reply(
+    text: Any,
+    *,
+    permitted_domains: list[str] | tuple[str, ...] | None = None,
+    intent: str | None = None,
+    allowed_commands: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> bool:
+    return ConversationalValidator(
+        permitted_domains=permitted_domains,
+        intent=intent,
+        allowed_commands=allowed_commands,
+    ).validate(text)
+
+
 __all__ = [
     "ALLOWED_ACTION_PATHS",
     "ALLOWED_N8N_WEBHOOK_PATHS",
@@ -325,13 +498,16 @@ __all__ = [
     "BotActionResultRequest",
     "BotHandleRequest",
     "BotResponse",
+    "ConversationalValidator",
     "InlineKeyboardButton",
     "InlineKeyboardMarkup",
     "IntentClassification",
     "LlmStep",
+    "RecentTurn",
     "ReplyChunk",
     "TelegramCallbackQuery",
     "TelegramChat",
     "TelegramMessage",
     "TelegramUser",
+    "validate_conversational_reply",
 ]
