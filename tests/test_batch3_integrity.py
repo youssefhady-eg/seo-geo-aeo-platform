@@ -30,6 +30,17 @@ VONDERA = "0a8b1f6c-8ec2-4c7f-8744-ad2f855f3de7"
 BOOSTRANK = "b8ffb7fe-38e9-41e4-9198-387ddc667123"
 
 
+_WF09_LEGACY_SKIP_REASON = "WF09 legacy 87-node internals archived at commit 214dd04; active WF 09 is thin relay"
+
+
+def _wf09_is_legacy() -> bool:
+    try:
+        _d = json.loads((ROOT / "n8n-workflows" / "09_telegram_site_brain_chat.json").read_text(encoding="utf-8"))
+        return len(_d.get("nodes", [])) > 20 or any(n.get("name") == "Load Site Brain Q&A Context" for n in _d.get("nodes", []))
+    except Exception:
+        return True
+
+
 class _FakeResp:
     def __init__(self, status_code=200, json_data=None, text=""):
         self.status_code = status_code
@@ -296,6 +307,7 @@ class WorkflowSQLTests(unittest.TestCase):
         self.assertNotIn("tokens_used_current_month", blob)
         self.assertNotIn("$18", blob)
 
+    @unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
     def test_wf09_qa_sql_uses_search_text_and_pricing_in_top10(self):
         q = _node(WF09, "Load Site Brain Q&A Context")["parameters"]["query"]
         self.assertIn("i.search_text", q)
@@ -311,6 +323,7 @@ class WorkflowSQLTests(unittest.TestCase):
         self.assertEqual(len(urls), 10)
         self.assertTrue(any(u.rstrip("/").endswith("/pricing") for u in urls), f"/pricing missing from top10: {urls}")
 
+    @unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
     def test_wf09_status_tokens_from_llm_usage_and_admin_global(self):
         js = _node(WF09, "Prepare Command")["parameters"]["jsCode"]
         self.assertIn("FROM llm_usage_logs l", js)
@@ -320,6 +333,7 @@ class WorkflowSQLTests(unittest.TestCase):
         # llm_month must not include global NULL-site usage in tenant scope
         self.assertNotIn("l.site_id IS NULL OR l.site_id IN", js)
 
+    @unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
     def test_wf09_audit_guard_sql(self):
         guard = _node(WF09, "Audit RBAC & Rate Limit")["parameters"]["query"]
         with self._conn() as conn:

@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
 const wf = JSON.parse(fs.readFileSync(new URL('../n8n-workflows/09_telegram_site_brain_chat.json', import.meta.url), 'utf8'));
+if (!(Array.isArray(wf.nodes) && wf.nodes.length > 20 && wf.nodes.some((n) => n.name === 'Load Site Brain Q&A Context'))) {
+  console.log('SKIP legacy WF09 harness: 87-node internals archived at commit 214dd04; active WF 09 is thin relay');
+  process.exit(0);
+}
 const js = wf.nodes.find((n) => n.name === 'Process Onboarding Step').parameters.jsCode;
 const run = (input) => {
   const fn = new Function('$input', js);

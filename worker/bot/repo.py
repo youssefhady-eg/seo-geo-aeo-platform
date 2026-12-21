@@ -76,6 +76,88 @@ def extract_prices(text: str | None) -> list[str]:
     return found
 
 
+def _cwv_status(lcp: Any, inp: Any, cls: Any) -> str:
+    """Map CWV metrics to search_cwv_metrics' allowed status vocabulary."""
+    vals = {}
+    for key, raw in (("lcp", lcp), ("inp", inp), ("cls", cls)):
+        try:
+            vals[key] = float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            vals[key] = None
+    lcp_v, inp_v, cls_v = vals["lcp"], vals["inp"], vals["cls"]
+    if (lcp_v is not None and lcp_v > 4000) or (inp_v is not None and inp_v > 500) or (cls_v is not None and cls_v > 0.25):
+        return "poor"
+    if (lcp_v is not None and lcp_v >= 2500) or (inp_v is not None and inp_v >= 200) or (cls_v is not None and cls_v >= 0.1):
+        return "needs_improvement"
+    return "good"
+
+
+def _weekly_cwv_rows(cur, site_id: str, domain: str = "") -> list[dict[str, Any]]:
+    """Fallback CWV source: latest weekly_audit_reports findings.cwv / columns."""
+    cur.execute(
+        """
+        SELECT audit_id::text AS audit_id, audited_at, cwv_performance_score,
+               cwv_lcp_ms, cwv_cls, findings
+          FROM weekly_audit_reports
+         WHERE site_id = %s::uuid
+         ORDER BY audited_at DESC, audit_id DESC
+         LIMIT 1
+        """,
+        (str(site_id),),
+    )
+    row = cur.fetchone()
+    if not row:
+        return []
+    findings = row.get("findings")
+    if isinstance(findings, str):
+        try:
+            findings = json.loads(findings)
+        except Exception:
+            findings = {}
+    if not isinstance(findings, dict):
+        findings = {}
+    cwv = findings.get("cwv") if isinstance(findings.get("cwv"), dict) else {}
+    crux = cwv.get("crux") if isinstance(cwv.get("crux"), dict) else {}
+    lab = cwv.get("lab") if isinstance(cwv.get("lab"), dict) else {}
+
+    def _num(value: Any) -> Any:
+        if value is None:
+            return None
+        try:
+            f = float(value)
+            return int(f) if f.is_integer() else f
+        except (TypeError, ValueError):
+            return None
+
+    lcp = _num(row.get("cwv_lcp_ms"))
+    if lcp is None:
+        lcp = _num(cwv.get("lcp_ms"))
+    if lcp is None:
+        lcp = _num(lab.get("lcp_ms"))
+    inp = _num(crux.get("inp_ms"))
+    if inp is None:
+        inp = _num(lab.get("inp_ms"))
+    cls = _num(row.get("cwv_cls"))
+    if cls is None:
+        cls = _num(cwv.get("cls"))
+    if lcp is None and inp is None and cls is None:
+        return []
+    audited_at = row.get("audited_at")
+    metric_date = audited_at.date() if hasattr(audited_at, "date") else audited_at
+    return [{
+        "metric_id": None,
+        "url": domain or "",
+        "metric_date": metric_date,
+        "cwv_lcp_ms": lcp,
+        "cwv_inp_ms": inp,
+        "cwv_cls": cls,
+        "cwv_status": _cwv_status(lcp, inp, cls),
+        "cwv_source": "weekly_audit_reports",
+        "audit_id": row.get("audit_id"),
+        "cwv_performance_score": row.get("cwv_performance_score"),
+    }]
+
+
 def get_user_by_telegram(telegram_user_id: int, conn=None) -> dict[str, Any] | None:
     with _cursor(conn) as cur:
         cur.execute(
@@ -383,6 +465,8 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
             (sid,),
         )
         ctx["cwv_rows"] = [dict(r) for r in cur.fetchall()]
+        if not ctx["cwv_rows"]:
+            ctx["cwv_rows"] = _weekly_cwv_rows(cur, sid, str(site.get("domain") or ""))
         cur.execute(
             """
             SELECT source, COUNT(*) AS rows, MAX(metric_date) AS latest_date,

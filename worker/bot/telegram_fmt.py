@@ -28,8 +28,8 @@ _VOID_TAGS = {
 
 
 def escape_html(value) -> str:
-    """Escape text for Telegram HTML parse mode."""
-    return html.escape(str(value or ""), quote=True)
+    """Escape text for Telegram HTML parse mode (preserves numeric zero)."""
+    return html.escape("" if value is None else str(value), quote=True)
 
 
 esc_html = escape_html
@@ -37,7 +37,7 @@ esc_html = escape_html
 
 def code_chip(value) -> str:
     """LTR-isolated <code> chip guaranteed free of invisible/BiDi chars inside."""
-    clean = strip_invisible(str(value or "")).replace("\n", " ").strip()
+    clean = strip_invisible("" if value is None else str(value)).replace("\n", " ").strip()
     return f"{LRI}<code>{escape_html(clean)}</code>{PDI}"
 
 

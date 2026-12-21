@@ -552,6 +552,42 @@ class BotBatch102Tests(unittest.TestCase):
         self.assertIn(self.client.post("/bot/action-result", json=action_payload).status_code, (401, 403))
         self.assertIn(self.client.post("/bot/action-result", headers={"Authorization": "Bearer invalid"}, json=action_payload).status_code, (401, 403))
 
+    # 16. weekly_audit_reports CWV fallback (repo._weekly_cwv_rows)
+    def test_16_weekly_cwv_fallback(self):
+        class _FakeCwvCursor:
+            def execute(self, sql, params):
+                self.sql = sql
+                self.params = params
+
+            def fetchone(self):
+                return {
+                    "audit_id": "1304bd7b-f17a-4ef2-a30b-3e03495e2939",
+                    "audited_at": "2026-12-21T05:01:08.277895+00:00",
+                    "cwv_performance_score": 66,
+                    "cwv_lcp_ms": 5419,
+                    "cwv_cls": 0.0248,
+                    "findings": json.dumps({
+                        "cwv": {
+                            "lcp_ms": 5419,
+                            "cls": 0.0248,
+                            "crux": {"inp_ms": 360, "lcp_ms": 2275},
+                            "lab": {"lcp_ms": 5419},
+                        }
+                    }),
+                }
+
+        cur = _FakeCwvCursor()
+        rows = repo._weekly_cwv_rows(cur, "0a8b1f6c-8ec2-4c7f-8744-ad2f855f3de7", "vondera.app")
+        self.assertIn("weekly_audit_reports", cur.sql)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["cwv_lcp_ms"], 5419)
+        self.assertEqual(row["cwv_inp_ms"], 360)
+        self.assertAlmostEqual(row["cwv_cls"], 0.0248)
+        self.assertEqual(row["cwv_status"], "poor")
+        self.assertEqual(row["cwv_source"], "weekly_audit_reports")
+        self.assertEqual(row["url"], "vondera.app")
+
     # 15. static guardrails
     def test_15_static_guardrails(self):
         files = list((ROOT / "worker" / "bot").glob("*.py")) + [ROOT / "worker" / "app.py"]

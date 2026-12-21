@@ -32,6 +32,17 @@ def _node(name: str, node_name: str) -> dict:
     return next(n for n in _wf(name)["nodes"] if n["name"] == node_name)
 
 
+_WF09_LEGACY_SKIP_REASON = "WF09 legacy 87-node internals archived at commit 214dd04; active WF 09 is thin relay"
+
+
+def _wf09_is_legacy() -> bool:
+    try:
+        _d = json.loads((ROOT / "n8n-workflows" / "09_telegram_site_brain_chat.json").read_text(encoding="utf-8"))
+        return len(_d.get("nodes", [])) > 20 or any(n.get("name") == "Load Site Brain Q&A Context" for n in _d.get("nodes", []))
+    except Exception:
+        return True
+
+
 class EnvSweepTests(unittest.TestCase):
     def test_zero_env_references_in_all_workflows(self):
         bad = []
@@ -248,6 +259,7 @@ class WF05GeoDedupeTests(unittest.TestCase):
                     self.assertLess(row["geo_checks_30d"], raw_30d, f"{domain} stacked runs must be deduped to latest per day")
 
 
+@unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
 class WF09PrecisionTests(unittest.TestCase):
     def test_qa_sql_uses_search_text_norm_and_evidence(self):
         import psycopg2

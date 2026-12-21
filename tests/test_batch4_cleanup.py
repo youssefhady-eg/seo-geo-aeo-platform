@@ -32,6 +32,18 @@ def _node(name: str, node_name: str) -> dict:
     return next(n for n in _wf(name)["nodes"] if n["name"] == node_name)
 
 
+_WF09_LEGACY_SKIP_REASON = "WF09 legacy 87-node internals archived at commit 214dd04; active WF 09 is thin relay"
+
+
+def _wf09_is_legacy() -> bool:
+    try:
+        _d = json.loads((ROOT / "n8n-workflows" / "09_telegram_site_brain_chat.json").read_text(encoding="utf-8"))
+        return len(_d.get("nodes", [])) > 20 or any(n.get("name") == "Load Site Brain Q&A Context" for n in _d.get("nodes", []))
+    except Exception:
+        return True
+
+
+@unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
 class WF09GuardTests(unittest.TestCase):
     def test_audit_guard_binds_user_id_uuid(self):
         guard = _node("09_telegram_site_brain_chat.json", "Audit RBAC & Rate Limit")
@@ -47,6 +59,7 @@ class WF09GuardTests(unittest.TestCase):
         self.assertGreater(len(deny["text"]), 40)
 
 
+@unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
 class WF09QnAFormattingTests(unittest.TestCase):
     def test_format_node_normalizes_digits_and_orders_fallbacks(self):
         js = _node("09_telegram_site_brain_chat.json", "Format Site Brain Q&A Reply")["parameters"]["jsCode"]

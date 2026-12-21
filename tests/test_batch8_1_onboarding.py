@@ -26,6 +26,18 @@ def _node(d: dict, name: str) -> dict:
     return next(n for n in d["nodes"] if n["name"] == name)
 
 
+_WF09_LEGACY_SKIP_REASON = "WF09 legacy 87-node internals archived at commit 214dd04; active WF 09 is thin relay"
+
+
+def _wf09_is_legacy() -> bool:
+    try:
+        _d = json.loads((ROOT / "n8n-workflows" / "09_telegram_site_brain_chat.json").read_text(encoding="utf-8"))
+        return len(_d.get("nodes", [])) > 20 or any(n.get("name") == "Load Site Brain Q&A Context" for n in _d.get("nodes", []))
+    except Exception:
+        return True
+
+
+@unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
 class OnboardingCredentialGuardTests(unittest.TestCase):
     def setUp(self):
         self.d = _wf()
@@ -54,6 +66,7 @@ class OnboardingCredentialGuardTests(unittest.TestCase):
                 self.assertNotIn(needle, blob, f"{n['name']} contains {needle}")
 
 
+@unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
 class OnboardingTelegramRetryTests(unittest.TestCase):
     def setUp(self):
         self.d = _wf()

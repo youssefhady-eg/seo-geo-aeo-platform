@@ -43,6 +43,17 @@ def _sync_sql() -> str:
     return m.group(1)
 
 
+_WF09_LEGACY_SKIP_REASON = "WF09 legacy 87-node internals archived at commit 214dd04; active WF 09 is thin relay"
+
+
+def _wf09_is_legacy() -> bool:
+    try:
+        _d = json.loads((ROOT / "n8n-workflows" / "09_telegram_site_brain_chat.json").read_text(encoding="utf-8"))
+        return len(_d.get("nodes", [])) > 20 or any(n.get("name") == "Load Site Brain Q&A Context" for n in _d.get("nodes", []))
+    except Exception:
+        return True
+
+
 class WorkerBidiStripTests(unittest.TestCase):
     def test_urls_strip_invisible_and_normalize(self):
         for ch in INVIS:
@@ -111,6 +122,7 @@ class FailedProbeSurfaceScoreTests(unittest.TestCase):
         self.assertEqual(float(health["health"]["subscores"]["crawl_aeo"]), 100.0)
 
 
+@unittest.skipUnless(_wf09_is_legacy(), _WF09_LEGACY_SKIP_REASON)
 class Wf09BidiAndCodeChipTests(unittest.TestCase):
     def setUp(self):
         self.d = _wf()

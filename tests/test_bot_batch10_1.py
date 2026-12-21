@@ -164,6 +164,13 @@ class TelegramFmtTests(unittest.TestCase):
         for code in _inside_code(usage):
             self.assertFalse(any(ch in code for ch in INVISIBLE_CHARS))
 
+    def test_numeric_zero_formatting(self):
+        self.assertEqual(telegram_fmt.escape_html(0), "0")
+        chip = telegram_fmt.code_chip(0)
+        # code_chip keeps LTR isolation outside the chip; the chip content must be exactly <code>0</code>.
+        self.assertEqual(chip.replace(telegram_fmt.LRI, "").replace(telegram_fmt.PDI, ""), "<code>0</code>")
+        self.assertEqual(chip, f"{telegram_fmt.LRI}<code>0</code>{telegram_fmt.PDI}")
+
     def test_normalize_url_lines(self):
         raw = "توسّع بـ 1,499 جنيه (الرابط:\nالرابط:\n\u200fالرابط:\nhttps://example.com/pricing"
         out = telegram_fmt.normalize_url_lines(raw)

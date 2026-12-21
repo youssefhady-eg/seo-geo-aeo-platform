@@ -19,6 +19,11 @@ def load(name):
     return json.loads((ROOT / "n8n-workflows" / name).read_text(encoding="utf-8"))
 
 
+def _wf09_is_legacy():
+    wf = load("09_telegram_site_brain_chat.json")
+    return len(wf.get("nodes", [])) > 20 or any(n.get("name") == "Load Site Brain Q&A Context" for n in wf.get("nodes", []))
+
+
 def nodes_by_name(wf):
     return {n["name"]: n for n in wf["nodes"]}
 
@@ -45,6 +50,8 @@ def test_workflow_is_internally_consistent(path):
 
 
 def test_wf09_failed_clicks_are_answered_not_swallowed():
+    if not _wf09_is_legacy():
+        pytest.skip("WF09 legacy 87-node internals archived at commit 214dd04; active WF 09 is thin relay")
     wf = load("09_telegram_site_brain_chat.json")
     nodes = nodes_by_name(wf)
     for name in ("Publish via Worker", "Rollback via Worker"):
