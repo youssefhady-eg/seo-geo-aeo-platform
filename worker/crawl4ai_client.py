@@ -76,6 +76,11 @@ def _is_challenge_page(headers: dict[str, Any], html: str) -> bool:
     return False
 
 
+def is_challenge_page(headers: dict[str, Any], html: str) -> bool:
+    """Public wrapper detecting WAF/CAPTCHA challenge interstitials (never bypassed)."""
+    return _is_challenge_page(headers, html)
+
+
 def _cap_utf8(value: str, max_bytes: int) -> str:
     encoded = value.encode("utf-8", errors="ignore")
     if len(encoded) <= max_bytes:
@@ -293,6 +298,7 @@ __all__ = [
     "MAX_RENDERED_HTML_BYTES",
     "MAX_RENDERED_TEXT_CHARS",
     "html_to_text",
+    "is_challenge_page",
     "render_url",
     "render_url_with_status",
 ]

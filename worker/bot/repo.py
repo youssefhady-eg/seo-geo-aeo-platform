@@ -460,6 +460,51 @@ def _latest_snapshot(site_id: str, conn=None) -> dict[str, Any] | None:
         return dict(row) if row else None
 
 
+def get_site_backlink_summary(site_id: str, *, tenant_id: str | None = None, conn=None) -> dict[str, Any]:
+    """Read-only compact Boost&Rank Authority summary for one site (returns {} if absent)."""
+    sid = str(site_id or "").strip()
+    if not sid:
+        return {}
+    try:
+        with _cursor(conn) as cur:
+            if tenant_id:
+                cur.execute(
+                    """
+                    SELECT boostrank_authority, authority_status, referring_domains,
+                           active_backlinks, computed_at
+                      FROM domain_metrics
+                     WHERE site_id = %s::uuid AND tenant_id = %s::uuid AND is_target_site = TRUE
+                     LIMIT 1
+                    """,
+                    (sid, str(tenant_id)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT boostrank_authority, authority_status, referring_domains,
+                           active_backlinks, computed_at
+                      FROM domain_metrics
+                     WHERE site_id = %s::uuid AND is_target_site = TRUE
+                     LIMIT 1
+                    """,
+                    (sid,),
+                )
+            row = cur.fetchone()
+            if not row:
+                return {}
+            return {
+                "boostrank_authority": float(row["boostrank_authority"]) if row.get("boostrank_authority") is not None else None,
+                "authority_status": str(row.get("authority_status") or "insufficient_graph"),
+                "referring_domains": int(row.get("referring_domains") or 0),
+                "active_backlinks": int(row.get("active_backlinks") or 0),
+                "label": "Boost&Rank Authority",
+                "reliability": "proxy",
+                "computed_at": row["computed_at"].isoformat() if row.get("computed_at") else None,
+            }
+    except Exception:
+        return {}
+
+
 def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
     site = get_site(site_id, conn=conn)
     if site is None:
@@ -609,6 +654,7 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
     from worker import provenance
 
     ctx["provenance"] = provenance.get_site_provenance_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
+    ctx["backlink_summary"] = get_site_backlink_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     snap = _latest_snapshot(sid, conn=conn)
     ctx["latest_snapshot"] = snap
     summary = (snap or {}).get("summary") or {}

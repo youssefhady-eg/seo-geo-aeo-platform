@@ -13,6 +13,8 @@ backups/*.sql
 backups/*.sql.gz
 backups/*.gpg
 backups/*.tar.gz
+data/backlinks/*
+!data/backlinks/.gitkeep
 pgdata/
 n8n_data/
 searxng_data/

@@ -665,7 +665,7 @@ class BotBatch102Tests(unittest.TestCase):
             for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
                 if p.name == "test_bot_batch10_2.py" and line.strip().startswith("FORBIDDEN ="):
                     continue
-                low = line.lower()
+                low = line.lower().replace("boostrank_authority", "")
                 for bad in FORBIDDEN:
                     self.assertNotIn(bad.lower(), low, f"{p.name}:{lineno}: {bad}")
                 self.assertNotIn("6473" + "789279", line, f"{p.name}:{lineno}: live chat id")

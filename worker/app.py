@@ -5,9 +5,10 @@ import hmac
 import logging
 import os
 from urllib.parse import urlparse
+from typing import Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -924,3 +925,287 @@ def keywords_map_existing(req: KeywordMapRequest) -> dict:
     if result is None:
         raise HTTPException(404, "Unknown or inactive site")
     return result
+
+
+# --- Phase B #2: Focused First-Party Backlink Index endpoints (excluded from ALLOWED_WORKER_PATHS) ---
+
+_BACKLINK_SORT_MAP: dict[str, str] = {
+    "last_seen_at": "last_seen_at",
+    "first_seen_at": "first_seen_at",
+    "anchor_text": "anchor_text",
+}
+_BACKLINK_ALLOWED_STATUS = frozenset({"active", "lost", "broken_target", "blocked", "unverified"})
+_BACKLINK_ALLOWED_LINK_TYPES = frozenset({"dofollow", "nofollow", "sponsored", "ugc", "redirect"})
+
+
+class BacklinkSeedRequest(BaseModel):
+    site_id: UUID
+    sources: list[str] = Field(default_factory=lambda: ["site_brain", "gsc", "searxng", "sitemap"])
+    extra_urls: list[str] = Field(default_factory=list, max_length=50)
+
+
+class BacklinkCrawlRunRequest(BaseModel):
+    site_id: UUID
+    max_pages: int = Field(default=25, ge=1, le=100)
+
+
+class BacklinkVerifyRunRequest(BaseModel):
+    site_id: UUID
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class BacklinkAuthorityRecomputeRequest(BaseModel):
+    site_id: UUID
+    edges_path: str | None = None
+
+
+def _load_backlink_site(site_id: str) -> dict[str, Any]:
+    site = store.load_site(site_id)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    site["site_id"] = site_id
+    return site
+
+
+@app.get("/backlinks/site/{site_id}/summary", dependencies=[Depends(require_token)])
+def backlinks_site_summary(site_id: UUID) -> dict:
+    from worker.backlinks import AUTHORITY_LABEL, RELIABILITY_LABEL
+
+    sid = str(site_id)
+    site = _load_backlink_site(sid)
+    tid = str(site["tenant_id"])
+    with store.transaction() as cur:
+        cur.execute(
+            """
+            SELECT domain, boostrank_authority, authority_status, referring_domains,
+                   dofollow_referring_domains, active_backlinks, lost_backlinks,
+                   broken_target_links, graph_nodes, graph_edges, cc_snapshot_id, computed_at
+              FROM domain_metrics
+             WHERE site_id = %s::uuid AND tenant_id = %s::uuid AND is_target_site = TRUE
+             LIMIT 1
+            """,
+            (sid, tid),
+        )
+        dm = cur.fetchone()
+        cur.execute(
+            """
+            SELECT link_source_id::text AS link_source_id, source_type, snapshot_id, status,
+                   urls_processed, edges_discovered, started_at, completed_at
+              FROM link_sources
+             WHERE site_id = %s::uuid AND tenant_id = %s::uuid
+             ORDER BY started_at DESC
+             LIMIT 1
+            """,
+            (sid, tid),
+        )
+        lc = cur.fetchone()
+    prov = provenance.get_site_provenance_summary(sid, tenant_id=tid)
+    bl_gaps = [g for g in (prov.get("open_gaps") or []) if g.get("source_key") in ("first_party_backlinks", "common_crawl_backlinks", "focused_backlink_crawler")]
+    row = dict(dm) if dm else {}
+    return {
+        "site_id": sid,
+        "domain": site["domain"],
+        "label": AUTHORITY_LABEL,
+        "reliability": RELIABILITY_LABEL,
+        "boostrank_authority": float(row["boostrank_authority"]) if row.get("boostrank_authority") is not None else None,
+        "authority_status": str(row.get("authority_status") or "insufficient_graph"),
+        "referring_domains": int(row.get("referring_domains") or 0),
+        "dofollow_referring_domains": int(row.get("dofollow_referring_domains") or 0),
+        "active_backlinks": int(row.get("active_backlinks") or 0),
+        "lost_backlinks": int(row.get("lost_backlinks") or 0),
+        "broken_target_links": int(row.get("broken_target_links") or 0),
+        "graph_nodes": int(row.get("graph_nodes") or 0),
+        "graph_edges": int(row.get("graph_edges") or 0),
+        "cc_snapshot_id": row.get("cc_snapshot_id"),
+        "computed_at": row["computed_at"].isoformat() if row.get("computed_at") else None,
+        "latest_crawl": (
+            {
+                **dict(lc),
+                "started_at": lc["started_at"].isoformat() if lc.get("started_at") else None,
+                "completed_at": lc["completed_at"].isoformat() if lc.get("completed_at") else None,
+            }
+            if lc
+            else None
+        ),
+        "open_gaps": bl_gaps,
+    }
+
+
+@app.get("/backlinks/site/{site_id}/edges", dependencies=[Depends(require_token)])
+def backlinks_site_edges(
+    site_id: UUID,
+    status: str | None = None,
+    link_type: str | None = None,
+    source_apex: str | None = None,
+    sort: str = "last_seen_at",
+    order: str = "desc",
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.backlinks import AUTHORITY_LABEL, RELIABILITY_LABEL
+
+    if sort not in _BACKLINK_SORT_MAP:
+        raise HTTPException(422, f"Invalid sort key; allowed: {sorted(_BACKLINK_SORT_MAP)}")
+    order_sql = "ASC" if str(order).lower() == "asc" else ("DESC" if str(order).lower() == "desc" else "")
+    if not order_sql:
+        raise HTTPException(422, "Invalid order; must be asc or desc")
+    if status and status not in _BACKLINK_ALLOWED_STATUS:
+        raise HTTPException(422, "Invalid status filter")
+    if link_type and link_type not in _BACKLINK_ALLOWED_LINK_TYPES:
+        raise HTTPException(422, "Invalid link_type filter")
+
+    sid = str(site_id)
+    site = _load_backlink_site(sid)
+    tid = str(site["tenant_id"])
+    clauses = ["target_site_id = %s::uuid", "tenant_id = %s::uuid"]
+    params: list[Any] = [sid, tid]
+    if status:
+        clauses.append("status = %s")
+        params.append(status)
+    if link_type:
+        clauses.append("link_type = %s")
+        params.append(link_type)
+    if source_apex:
+        clauses.append("source_apex_domain = %s")
+        params.append(normalize_domain(source_apex))
+    where_sql = " AND ".join(clauses)
+    col_sql = _BACKLINK_SORT_MAP[sort]
+
+    with store.transaction() as cur:
+        cur.execute(f"SELECT COUNT(*) AS total FROM backlink_edges WHERE {where_sql}", tuple(params))
+        total = int((cur.fetchone() or {}).get("total") or 0)
+        cur.execute(
+            f"""
+            SELECT edge_id::text AS edge_id, source_url, source_host, source_apex_domain,
+                   target_url, anchor_text, rel_nofollow, rel_sponsored, rel_ugc, link_type,
+                   status, http_status, target_http_status, redirect_target_url,
+                   discovery_source, discovery_snapshot, source_language, source_country,
+                   is_js_rendered, first_seen_at, last_seen_at, last_verified_at, lost_at
+              FROM backlink_edges
+             WHERE {where_sql}
+             ORDER BY {col_sql} {order_sql}, edge_id DESC
+             LIMIT %s OFFSET %s
+            """,
+            (*params, int(limit), int(offset)),
+        )
+        items = []
+        for r in cur.fetchall():
+            d = dict(r)
+            for ts_key in ("first_seen_at", "last_seen_at", "last_verified_at", "lost_at"):
+                if d.get(ts_key) is not None and hasattr(d[ts_key], "isoformat"):
+                    d[ts_key] = d[ts_key].isoformat()
+            items.append(d)
+    return {
+        "items": items,
+        "total": total,
+        "limit": int(limit),
+        "offset": int(offset),
+        "label": AUTHORITY_LABEL,
+        "reliability": RELIABILITY_LABEL,
+    }
+
+
+@app.get("/backlinks/site/{site_id}/domains", dependencies=[Depends(require_token)])
+def backlinks_site_domains(
+    site_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.backlinks import AUTHORITY_LABEL, RELIABILITY_LABEL
+
+    sid = str(site_id)
+    site = _load_backlink_site(sid)
+    tid = str(site["tenant_id"])
+    with store.transaction() as cur:
+        cur.execute(
+            "SELECT COUNT(*) AS total FROM domain_metrics WHERE site_id = %s::uuid AND tenant_id = %s::uuid",
+            (sid, tid),
+        )
+        total = int((cur.fetchone() or {}).get("total") or 0)
+        cur.execute(
+            """
+            SELECT domain, is_target_site, boostrank_authority, authority_status,
+                   referring_domains, dofollow_referring_domains, active_backlinks,
+                   lost_backlinks, broken_target_links, computed_at
+              FROM domain_metrics
+             WHERE site_id = %s::uuid AND tenant_id = %s::uuid
+             ORDER BY boostrank_authority DESC NULLS LAST, referring_domains DESC, domain ASC
+             LIMIT %s OFFSET %s
+            """,
+            (sid, tid, int(limit), int(offset)),
+        )
+        items = []
+        for r in cur.fetchall():
+            d = dict(r)
+            if d.get("boostrank_authority") is not None:
+                d["boostrank_authority"] = float(d["boostrank_authority"])
+            if d.get("computed_at") is not None and hasattr(d["computed_at"], "isoformat"):
+                d["computed_at"] = d["computed_at"].isoformat()
+            items.append(d)
+    return {
+        "items": items,
+        "total": total,
+        "limit": int(limit),
+        "offset": int(offset),
+        "label": AUTHORITY_LABEL,
+        "reliability": RELIABILITY_LABEL,
+    }
+
+
+@app.post("/backlinks/seed", dependencies=[Depends(require_token)])
+def backlinks_seed(req: BacklinkSeedRequest) -> dict:
+    from worker.backlinks import frontier
+
+    bad_sources = [s for s in req.sources if str(s).strip().lower() not in frontier.ALLOWED_SEED_SOURCES]
+    if bad_sources:
+        raise HTTPException(422, f"Invalid seed source(s): {bad_sources}")
+    sid = str(req.site_id)
+    site = _load_backlink_site(sid)
+    tid = str(site["tenant_id"])
+
+    if req.extra_urls:
+        for raw_u in req.extra_urls:
+            if not frontier._is_valid_public_seed(str(raw_u), validate_public=True):
+                raise HTTPException(400, "extra_urls contains an invalid or non-public URL")
+
+    urls_by_source, rejected_collect = frontier.collect_seed_urls(
+        site, req.sources, extra_urls=req.extra_urls
+    )
+    res = frontier.seed_frontier(tid, sid, urls_by_source, validate_public=True)
+    return {
+        "site_id": sid,
+        "seeded": res["seeded"],
+        "skipped": res["skipped"],
+        "rejected": res["rejected"] + rejected_collect,
+        "by_source": res["by_source"],
+    }
+
+
+@app.post("/backlinks/crawl/run", dependencies=[Depends(require_token)])
+def backlinks_crawl_run(req: BacklinkCrawlRunRequest) -> dict:
+    from worker.backlinks import crawler
+
+    site = _load_backlink_site(str(req.site_id))
+    return crawler.run_crawl(site, max_pages=req.max_pages)
+
+
+@app.post("/backlinks/verify/run", dependencies=[Depends(require_token)])
+def backlinks_verify_run(req: BacklinkVerifyRunRequest) -> dict:
+    from worker.backlinks import verifier
+
+    site = _load_backlink_site(str(req.site_id))
+    return verifier.run_verification(site, limit=req.limit)
+
+
+@app.post("/backlinks/authority/recompute", dependencies=[Depends(require_token)])
+def backlinks_authority_recompute(req: BacklinkAuthorityRecomputeRequest) -> dict:
+    from worker.backlinks import authority
+
+    sid = str(req.site_id)
+    site = _load_backlink_site(sid)
+    if req.edges_path:
+        try:
+            authority.validate_edges_path(req.edges_path, sid)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    return authority.recompute_site_authority(site, edges_path=req.edges_path)

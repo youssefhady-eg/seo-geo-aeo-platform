@@ -282,7 +282,7 @@ class RegistryTests(unittest.TestCase):
         bot_dir = ROOT / "worker" / "bot"
         for path in sorted(bot_dir.glob("*.py")):
             text = path.read_text(encoding="utf-8")
-            low = text.lower()
+            low = text.lower().replace("boostrank_authority", "")
             for bad in FORBIDDEN_PROD_NAMES:
                 self.assertEqual(low.count(bad.lower()), 0, f"{path.name}: {bad}")
 

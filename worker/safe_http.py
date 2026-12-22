@@ -124,8 +124,9 @@ class SafeSession:
     def __exit__(self, *exc_info: Any) -> None:
         self.close()
 
-    def get(
+    def _request(
         self,
+        method: str,
         url: str,
         *,
         headers: dict[str, str] | None = None,
@@ -135,6 +136,7 @@ class SafeSession:
         max_bytes: int | None = None,
         allow_private: bool | None = None,
     ) -> SafeResponse:
+        verb = str(method or "GET").upper()
         private = self.allow_private if allow_private is None else allow_private
         limit = max_bytes if max_bytes is not None else self.max_bytes
         per_request_timeout = timeout if timeout is not None else self.timeout
@@ -153,7 +155,7 @@ class SafeSession:
             target = httpx.URL(current).copy_with(host=ip)
             try:
                 with self._client.stream(
-                    "GET",
+                    verb,
                     target,
                     headers={**request_headers, "Host": host_header},
                     extensions={"sni_hostname": host},
@@ -167,6 +169,15 @@ class SafeSession:
                         history.append({"from": current, "to": next_url, "status": resp.status_code})
                         current = next_url
                         continue
+                    if verb == "HEAD":
+                        return SafeResponse(
+                            status_code=resp.status_code,
+                            headers=resp.headers,
+                            content=b"",
+                            url=current,
+                            redirect_hops=len(history),
+                            history=history,
+                        )
                     declared = resp.headers.get("content-length")
                     if declared and declared.isdigit() and int(declared) > limit and "content-encoding" not in resp.headers:
                         raise SafeHTTPError("Response exceeds size limit")
@@ -188,6 +199,48 @@ class SafeSession:
             except httpx.HTTPError as exc:
                 raise SafeHTTPError(f"{type(exc).__name__}: {exc}") from exc
         raise SafeHTTPError("Too many redirects")
+
+    def get(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+        follow_redirects: bool = True,
+        max_bytes: int | None = None,
+        allow_private: bool | None = None,
+    ) -> SafeResponse:
+        return self._request(
+            "GET",
+            url,
+            headers=headers,
+            params=params,
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+            max_bytes=max_bytes,
+            allow_private=allow_private,
+        )
+
+    def head(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+        follow_redirects: bool = True,
+        allow_private: bool | None = None,
+    ) -> SafeResponse:
+        return self._request(
+            "HEAD",
+            url,
+            headers=headers,
+            params=params,
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+            allow_private=allow_private,
+        )
 
 
 def safe_get(url: str, **kwargs: Any) -> SafeResponse:

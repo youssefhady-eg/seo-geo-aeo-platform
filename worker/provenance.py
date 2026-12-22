@@ -38,6 +38,8 @@ SOURCE_RELIABILITY_DEFAULTS: dict[str, str] = {
     "clarity": "proxy",
     "first_party_rum": "authoritative",
     "first_party_backlinks": "proxy",
+    "common_crawl_backlinks": "proxy",
+    "focused_backlink_crawler": "proxy",
 }
 
 _SENSITIVE_QUERY_KEYS = frozenset({
@@ -1002,9 +1004,19 @@ def get_status_provenance_summary(user: dict[str, Any], conn: Any = None) -> dic
 
 
 def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[str, int]:
-    """Bounded ``ctid`` cleanup of expired cached payloads, old fetches, resolved gaps, and old quota rows."""
+    """Bounded ``ctid`` cleanup of expired provenance rows and Phase B #2 backlink tables."""
     lim = max(1, int(batch_limit))
-    counts = {"payloads_cleared": 0, "fetches_deleted": 0, "gaps_deleted": 0, "quotas_deleted": 0}
+    counts = {
+        "payloads_cleared": 0,
+        "fetches_deleted": 0,
+        "gaps_deleted": 0,
+        "quotas_deleted": 0,
+        "frontier_leases_recovered": 0,
+        "verifications_deleted": 0,
+        "frontier_deleted": 0,
+        "edges_deleted": 0,
+        "link_sources_deleted": 0,
+    }
     with _cursor(conn) as cur:
         cur.execute(
             """
@@ -1068,6 +1080,99 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
             (lim,),
         )
         counts["quotas_deleted"] = int(cur.rowcount or 0)
+
+        # Phase B #2 statements use unconditional SAVEPOINTs so a failure (e.g. before
+        # migration 020 is applied) never aborts the outer transaction or rolls back Phase B #1.
+        b2_ops: list[tuple[str, str]] = [
+            (
+                "frontier_leases_recovered",
+                """
+                UPDATE crawl_frontier
+                   SET status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
+                       last_error_code = CASE WHEN attempts < max_attempts THEN last_error_code ELSE 'lease_expired' END,
+                       leased_by = NULL,
+                       leased_until = NULL,
+                       next_fetch_at = CASE WHEN attempts < max_attempts THEN NOW() ELSE next_fetch_at END,
+                       updated_at = NOW()
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM crawl_frontier
+                      WHERE status = 'leased'
+                        AND leased_until < NOW()
+                      LIMIT %s
+                 )
+                """,
+            ),
+            (
+                "verifications_deleted",
+                """
+                DELETE FROM link_verifications
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM link_verifications
+                      WHERE checked_at < NOW() - INTERVAL '180 days'
+                      LIMIT %s
+                 )
+                """,
+            ),
+            (
+                "frontier_deleted",
+                """
+                DELETE FROM crawl_frontier
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM crawl_frontier
+                      WHERE (status IN ('done', 'failed', 'robots_disallowed', 'skipped')
+                             AND updated_at < NOW() - INTERVAL '30 days')
+                         OR (status = 'blocked'
+                             AND updated_at < NOW() - INTERVAL '90 days')
+                      LIMIT %s
+                 )
+                """,
+            ),
+            (
+                "edges_deleted",
+                """
+                DELETE FROM backlink_edges
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM backlink_edges
+                      WHERE status = 'lost'
+                        AND lost_at IS NOT NULL
+                        AND lost_at < NOW() - INTERVAL '365 days'
+                      LIMIT %s
+                 )
+                """,
+            ),
+            (
+                "link_sources_deleted",
+                """
+                DELETE FROM link_sources
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM link_sources
+                      WHERE status IN ('completed', 'partial', 'failed')
+                        AND completed_at IS NOT NULL
+                        AND completed_at < NOW() - INTERVAL '365 days'
+                      LIMIT %s
+                 )
+                """,
+            ),
+        ]
+        for key, sql in b2_ops:
+            sp = f"prune_b2_{key}"
+            try:
+                cur.execute(f"SAVEPOINT {sp}")
+                cur.execute(sql, (lim,))
+                counts[key] = int(cur.rowcount or 0)
+                cur.execute(f"RELEASE SAVEPOINT {sp}")
+            except Exception as exc:
+                try:
+                    cur.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+                    cur.execute(f"RELEASE SAVEPOINT {sp}")
+                except Exception:
+                    pass
+                log.warning("prune_expired_records(%s) skipped: %s", key, type(exc).__name__)
     return counts
 
 

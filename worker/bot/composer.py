@@ -212,6 +212,21 @@ def format_health_report(
         gap_codes = ", ".join(escape_html(str(g.get("gap_code") or "")[:60]) for g in open_gaps[:6] if isinstance(g, dict))
         if gap_codes:
             lines.append(f"{'فجوات البيانات المفتوحة' if ar else 'Open data gaps'} ({len(open_gaps)}): {gap_codes}")
+    bl = r.get("backlink_summary") if isinstance(r.get("backlink_summary"), dict) else {}
+    bl_score = bl.get("boostrank_authority")
+    bl_refs = int(bl.get("referring_domains") or 0)
+    bl_status = escape_html(str(bl.get("authority_status") or "insufficient_graph"))
+    if bl and (bl_refs > 0 or bl_score is not None):
+        if bl_score is None:
+            if ar:
+                lines.append(f"موثوقية Boost&amp;Rank [proxy]: <b>{unv}</b> ({bl_status}، {bl_refs} نطاق محيل)")
+            else:
+                lines.append(f"Boost&amp;Rank Authority [proxy]: <b>{unv}</b> ({bl_status}, {bl_refs} ref domains)")
+        else:
+            if ar:
+                lines.append(f"موثوقية Boost&amp;Rank [proxy]: <b>{escape_html(bl_score)}/100</b> ({bl_status}، {bl_refs} نطاق محيل)")
+            else:
+                lines.append(f"Boost&amp;Rank Authority [proxy]: <b>{escape_html(bl_score)}/100</b> ({bl_status}, {bl_refs} ref domains)")
     return "\n".join(lines)
 
 
@@ -1009,9 +1024,15 @@ def render_site_fact_card(
     if "health" in requested:
         lines.append("")
         if isinstance(health_data, dict) and health_data:
-            lines.append(format_health_report(health_data, lang=reply_language, include_header=False))
+            merged_h = dict(health_data)
+            if not merged_h.get("backlink_summary") and isinstance(context.get("backlink_summary"), dict):
+                merged_h["backlink_summary"] = context["backlink_summary"]
+            lines.append(format_health_report(merged_h, lang=reply_language, include_header=False))
         else:
-            lines.append(format_health_report({"domain": dom, "health": {}}, lang=reply_language, include_header=False))
+            fallback_h: dict[str, Any] = {"domain": dom, "health": {}}
+            if isinstance(context.get("backlink_summary"), dict) and context["backlink_summary"]:
+                fallback_h["backlink_summary"] = context["backlink_summary"]
+            lines.append(format_health_report(fallback_h, lang=reply_language, include_header=False))
     return "\n".join(lines)
 
 
@@ -1058,6 +1079,9 @@ def site_fact_summary(
         },
         "rendered_prices_found": bool(context.get("rendered_pricing_items")),
     }
+    bl_sum = context.get("backlink_summary") if isinstance(context.get("backlink_summary"), dict) else {}
+    if bl_sum:
+        summary["backlinks"] = dict(bl_sum)
     if "prices" in requested:
         summary["prices"] = [
             {
