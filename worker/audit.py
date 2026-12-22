@@ -249,8 +249,14 @@ def run_aeo_audit(
     transport: httpx.BaseTransport | None = None,
     sample_pages: int = 3,
     render_fn: Callable[..., dict[str, Any] | None] | None = None,
+    *,
+    site_id: str | None = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Runs the live AEO audit and returns a unified, canonicalized payload."""
+    from worker import provenance
+    from worker.crawl4ai_client import render_url_with_status
+
     bare = normalize_domain(domain)
     allowed_hosts = {bare, f"www.{bare}"}
     requested_url = f"https://{domain.strip().lower().removeprefix('https://').removeprefix('http://').rstrip('/')}/"
@@ -264,6 +270,13 @@ def run_aeo_audit(
             transport=transport,
         )
     except SafeHTTPError as exc:
+        if site_id:
+            err_status = "timeout" if "timeout" in str(exc).lower() else "error"
+            provenance.record_fetch(
+                source_key="raw_html_probe", status=err_status, tenant_id=tenant_id, site_id=site_id,
+                target_key=requested_url, reliability_label="unverified",
+                error_code=type(exc).__name__, error_detail=str(exc),
+            )
         if "Too many redirects" in str(exc):
             raise RuntimeError("Too many redirects") from exc
         raise RuntimeError(f"Homepage fetch failed: {exc}") from exc
@@ -272,13 +285,36 @@ def run_aeo_audit(
     for hop in resp.history:
         hop_host = (urlparse(hop["to"]).hostname or "").lower()
         if urlparse(hop["to"]).scheme not in ("http", "https") or hop_host not in allowed_hosts:
+            if site_id:
+                provenance.record_fetch(
+                    source_key="raw_html_probe", status="blocked", tenant_id=tenant_id, site_id=site_id,
+                    target_key=requested_url, reliability_label="unverified", error_code="cross_host_redirect",
+                )
             raise RuntimeError(f"Refusing cross-host redirect to {hop['to']}")
         redirect_chain.append({"from": hop["from"], "to": hop["to"], "status": hop["status"]})
     final_host = normalize_domain(resp.url, strip_www=False)
     if final_host not in allowed_hosts:
+        if site_id:
+            provenance.record_fetch(
+                source_key="raw_html_probe", status="blocked", tenant_id=tenant_id, site_id=site_id,
+                target_key=requested_url, reliability_label="unverified", error_code="cross_host_redirect",
+            )
         raise RuntimeError(f"Refusing cross-host redirect to {resp.url}")
     if resp.status_code != 200:
+        if site_id:
+            st = "rate_limited" if resp.status_code == 429 else ("blocked" if resp.status_code in (401, 403, 451) else "error")
+            provenance.record_fetch(
+                source_key="raw_html_probe", status=st, tenant_id=tenant_id, site_id=site_id,
+                target_key=resp.url, reliability_label="unverified", http_status=resp.status_code,
+                error_code=f"http_{resp.status_code}",
+            )
         raise RuntimeError(f"Homepage returned HTTP {resp.status_code}")
+
+    if site_id:
+        provenance.record_fetch(
+            source_key="raw_html_probe", status="ok", tenant_id=tenant_id, site_id=site_id,
+            target_key=resp.url, reliability_label="authoritative", http_status=200,
+        )
 
     canonical_origin = {
         "requested_url": requested_url,
@@ -298,8 +334,24 @@ def run_aeo_audit(
     js_shell_raw = detect_js_shell(resp.text, len(raw_text))
     should_render = raw_wc < 50 or bool(js_shell_raw.get("js_shell_suspected"))
     if should_render and not (transport is not None and render_fn is None):
-        renderer = render_fn or render_url
-        rendered = renderer(resp.url, timeout=15.0, max_attempts=1, allowed_host=final_host)
+        if render_fn is not None:
+            rendered = render_fn(resp.url, timeout=15.0, max_attempts=1, allowed_host=final_host)
+            render_meta = {"status": "ok" if rendered and rendered.get("html") else "unverified"}
+        else:
+            rendered, render_meta = render_url_with_status(resp.url, timeout=15.0, max_attempts=1, allowed_host=final_host)
+        if site_id:
+            r_status = str(render_meta.get("status") or "unverified")
+            provenance.record_fetch(
+                source_key="crawl4ai_render",
+                status=r_status,
+                tenant_id=tenant_id,
+                site_id=site_id,
+                target_key=resp.url,
+                reliability_label=("proxy" if r_status == "ok" else "unverified"),
+                http_status=render_meta.get("http_status"),
+                error_code=render_meta.get("error_code"),
+                latency_ms=int(render_meta.get("latency_ms") or 0),
+            )
         if rendered and rendered.get("html"):
             rendered_analysis = analyze_html(str(rendered.get("final_url") or resp.url), rendered["html"])
             rendered_wc = int(rendered_analysis.get("word_count") or 0)

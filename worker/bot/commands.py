@@ -339,6 +339,15 @@ def _cmd_status(ctx: CommandContext, args: str) -> BotResponse:
         f"Monthly token cap (permitted sites): <b>{int(st.get('token_cap') or 0)}</b>",
         f"Unscoped agent tokens: <b>{int(st.get('unscoped_tokens') or 0)}</b> / fallback cap <b>{int(st.get('fallback_token_cap') or 0)}</b>",
     ]
+    prov = st.get("provenance") if isinstance(st.get("provenance"), dict) else {}
+    lines.append(
+        f"Open data gaps: <b>{int(prov.get('open_gaps_count') or 0)}</b> · "
+        f"24h blocked/CAPTCHA/429: <b>{int(prov.get('blocked_or_429_24h') or 0)}</b>"
+    )
+    psi_line = f"PSI status: <b>{escape_html(str(prov.get('psi_state') or 'ok'))}</b>"
+    if prov.get("psi_global_used") is not None and prov.get("psi_global_limit") is not None:
+        psi_line += f" · global today: <b>{int(prov['psi_global_used'])}/{int(prov['psi_global_limit'])}</b>"
+    lines.append(psi_line)
     return make_response(ctx.request_id, "\n".join(lines))
 
 
@@ -353,6 +362,11 @@ def _cmd_health(ctx: CommandContext, args: str) -> BotResponse:
     result = correlate.compute_site_health(site_id=site["site_id"])
     if not result:
         return make_response(ctx.request_id, "⛔ No health data available for that site.")
+    from worker import provenance
+
+    result["provenance"] = provenance.get_site_provenance_summary(
+        site["site_id"], tenant_id=site.get("tenant_id"), conn=ctx.conn
+    )
     _touch(ctx, site)
     return make_response(ctx.request_id, composer.format_health_report(result))
 

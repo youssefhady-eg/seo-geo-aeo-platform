@@ -574,7 +574,41 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
                     "prices": prices,
                 })
         ctx["pricing_items"] = pricing_items
+        rendered_pricing_items = []
+        try:
+            cur.execute(
+                """
+                SELECT url, rendered_title, rendered_meta_description, rendered_body_text, rendered_at
+                  FROM site_brain_items
+                 WHERE site_id = %s::uuid
+                   AND COALESCE(slug, '') <> 'llms.txt'
+                   AND rendered_at IS NOT NULL
+                 ORDER BY (COALESCE(url, '') ILIKE '%%pricing%%') DESC, rendered_at DESC
+                 LIMIT 20
+                """,
+                (sid,),
+            )
+            for r in cur.fetchall():
+                r_prices = extract_prices(
+                    " ".join(str(r.get(k) or "") for k in ("rendered_title", "rendered_meta_description", "rendered_body_text"))
+                )
+                if r_prices:
+                    rendered_pricing_items.append({
+                        "url": r.get("url") or "",
+                        "title": r.get("rendered_title") or "",
+                        "prices": r_prices,
+                        "price_snippet": " · ".join(str(p) for p in r_prices[:8]),
+                        "source": "crawl4ai_render",
+                        "reliability": "proxy",
+                        "rendered_at": r["rendered_at"].isoformat() if hasattr(r.get("rendered_at"), "isoformat") else str(r.get("rendered_at") or ""),
+                    })
+        except Exception:
+            rendered_pricing_items = []
+        ctx["rendered_pricing_items"] = rendered_pricing_items
     ctx["pricing_available"] = bool(ctx["pricing_items"])
+    from worker import provenance
+
+    ctx["provenance"] = provenance.get_site_provenance_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     snap = _latest_snapshot(sid, conn=conn)
     ctx["latest_snapshot"] = snap
     summary = (snap or {}).get("summary") or {}
@@ -860,6 +894,7 @@ def get_status_summary(user: dict[str, Any], conn=None) -> dict[str, Any]:
             (uid,),
         )
         cap = int(cur.fetchone()["cap"] or 0)
+    from worker import provenance
     from worker.llm_orchestrator import _fallback_caps
 
     user_cap, tenant_cap, _global_cap = _fallback_caps()
@@ -872,6 +907,7 @@ def get_status_summary(user: dict[str, Any], conn=None) -> dict[str, Any]:
         "token_cap": cap,
         "unscoped_tokens": unscoped_tokens,
         "fallback_token_cap": fallback_token_cap,
+        "provenance": provenance.get_status_provenance_summary(user, conn=conn),
     }
 
 

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from adapters.base import NotSupported, PlatformError, UncertainOutcome
 from adapters.registry import ADAPTERS, get_adapter
-from worker import correlate, store
+from worker import correlate, provenance, psi_client, store
 from worker.bot import service as bot_service
 from worker.bot.models import BotActionResultRequest, BotHandleRequest, BotResponse
 from worker.bot_check import check_bot_access
@@ -29,7 +29,7 @@ from worker.urls import canonical_url, normalize_domain, same_site_host, strip_i
 from worker.audit import run_aeo_audit
 from worker.crawl4ai_client import render_url
 from worker.keyword_research import discover_keywords
-from typing import Any
+from typing import Any, Literal
 
 log = logging.getLogger("worker")
 app = FastAPI(title="SEO Worker", docs_url=None, redoc_url=None, openapi_url=None)
@@ -133,7 +133,11 @@ def sync(req: SyncRequest) -> dict:
     )
     prune_skipped = not allow_prune
     saved = store.save_items(
-        site_id, prefix, items, allow_delete=(adapter_allow_delete and allow_prune)
+        site_id,
+        prefix,
+        items,
+        allow_delete=(adapter_allow_delete and allow_prune),
+        content_source=("raw_html" if site.get("platform_adapter") == "custom" else "cms_api"),
     )
     resolved_host = None
     getter = getattr(adapter, "resolved_canonical_host", None)
@@ -356,7 +360,50 @@ def bot_action_result(req: BotActionResultRequest) -> BotResponse:
 @app.post("/reconcile", dependencies=[Depends(require_token)])
 def reconcile() -> dict:
     """Run from a scheduled n8n workflow: flags stuck 'publishing' rows, requeues stuck 'drafting' rows."""
-    return store.reconcile_stale()
+    stale = store.reconcile_stale()
+    try:
+        pruned: dict[str, Any] = provenance.prune_expired_records()
+    except Exception as exc:
+        log.warning("provenance prune failed during /reconcile: %s", type(exc).__name__)
+        pruned = {"error": type(exc).__name__}
+    return {**stale, "provenance_pruned": pruned}
+
+
+class PsiCheckRequest(BaseModel):
+    site_id: UUID
+    url: str
+    strategy: Literal["mobile", "desktop"] = "mobile"
+    device: Literal["mobile", "desktop"] = "mobile"
+    locale: str = "en"
+    force_refresh: bool = False
+
+
+@app.post("/provenance/psi", dependencies=[Depends(require_token)])
+def provenance_psi(req: PsiCheckRequest) -> dict:
+    """Cached, quota-guarded PSI v5 proxy for WF03. Always returns HTTP 200 envelope JSON."""
+    site_id = str(req.site_id)
+    site = store.load_site(site_id)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    return psi_client.check_psi(
+        site_id=site_id,
+        tenant_id=str(site.get("tenant_id") or ""),
+        domain=site["domain"],
+        url=req.url,
+        strategy=req.strategy,
+        device=req.device,
+        locale=req.locale,
+        force_refresh=req.force_refresh,
+    )
+
+
+@app.get("/provenance/site/{site_id}", dependencies=[Depends(require_token)])
+def provenance_site_summary(site_id: UUID) -> dict:
+    sid = str(site_id)
+    site = store.load_site(sid)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    return provenance.get_site_provenance_summary(sid, tenant_id=site.get("tenant_id"))
 
 
 class AuditRequest(BaseModel):
@@ -378,7 +425,12 @@ def audit_aeo(req: AuditRequest) -> dict:
     if site is None:
         raise HTTPException(404, "Unknown or inactive site")
     try:
-        report = run_aeo_audit(site["domain"], sample_pages=req.sample_pages)
+        report = run_aeo_audit(
+            site["domain"],
+            sample_pages=req.sample_pages,
+            site_id=site_id,
+            tenant_id=site.get("tenant_id"),
+        )
     except Exception as exc:
         log.warning("audit failed for site %s: %s", site_id, exc)
         raise HTTPException(502, f"Audit fetch failed: {type(exc).__name__}") from exc
@@ -534,14 +586,15 @@ def sync_search_metrics(req: SearchMetricsSyncRequest) -> dict:
         raise HTTPException(404, "Unknown or inactive site")
     creds = site.get("credentials") or {}
     canonical_host = site.get("canonical_host") or None
+    tenant_id = site.get("tenant_id")
     return {
         "site_id": site_id,
         "domain": site["domain"],
         "gsc": sync_gsc_metrics(site_id, site.get("gsc_property"), credentials=creds,
-                               domain=site["domain"], canonical_host=canonical_host),
+                               domain=site["domain"], canonical_host=canonical_host, tenant_id=tenant_id),
         "ga4": sync_ga4_metrics(site_id, site.get("ga4_property_id"), credentials=creds,
-                               domain=site["domain"], canonical_host=canonical_host),
-        "bing": sync_bing_metrics(site_id, site["domain"], canonical_host=canonical_host),
+                               domain=site["domain"], canonical_host=canonical_host, tenant_id=tenant_id),
+        "bing": sync_bing_metrics(site_id, site["domain"], canonical_host=canonical_host, tenant_id=tenant_id),
     }
 
 class CredentialsRequest(BaseModel):
@@ -581,6 +634,7 @@ def _enrich_openaeo_report_with_render(
     domain: str,
     canonical_host: str | None,
     *,
+    site_id: str | None = None,
     total_budget_sec: float = 25.0,
     render_fn=None,
 ) -> dict[str, Any]:
@@ -588,7 +642,9 @@ def _enrich_openaeo_report_with_render(
 
     Never mutates raw ``problems``, ``aeo_surface_score``, or ``aeo_surface_breakdown``.
     If the total budget is exhausted before all needed renders finish, attaches NO
-    partial rendered evidence so raw findings remain intact.
+    partial rendered evidence so raw findings remain intact. When ``site_id`` is known
+    and renders finish within budget, best-effort persists ``rendered_*`` via UPDATE-only
+    ``store.save_rendered_fields(..., rendered_json_ld=None)``.
     """
     import time as _time
     from adapters.shared.openaeo_site_check import extract_page_seo, find_prices, parse_html
@@ -609,7 +665,9 @@ def _enrich_openaeo_report_with_render(
         return report
 
     staged_home: dict[str, Any] | None = None
+    staged_home_persist: dict[str, Any] | None = None
     staged_pricing: dict[str, Any] | None = None
+    staged_pricing_persist: dict[str, Any] | None = None
 
     if need_home:
         remaining = deadline - _time.monotonic()
@@ -634,6 +692,12 @@ def _enrich_openaeo_report_with_render(
             "meta_description": rseo.get("meta_description") or "",
             "h1": rseo.get("h1") or "",
         }
+        staged_home_persist = {
+            "url": staged_home["final_url"],
+            "rendered_body_text": rtext,
+            "rendered_title": staged_home["title"],
+            "rendered_meta_description": staged_home["meta_description"],
+        }
 
     if need_pricing:
         remaining = deadline - _time.monotonic()
@@ -645,17 +709,39 @@ def _enrich_openaeo_report_with_render(
             return report
         if rendered_p and rendered_p.get("html"):
             rp_text, rp_schema, rp_canon = parse_html(rendered_p["html"])
+            rp_seo = extract_page_seo(rendered_p["html"])
             staged_pricing = {
                 "rendered_text_chars": len(rp_text),
                 "prices_in_rendered_html": find_prices(rp_text),
                 "rendered_schema_types": rp_schema,
                 "rendered_canonical": rp_canon,
             }
+            staged_pricing_persist = {
+                "url": str(rendered_p.get("final_url") or pricing_url),
+                "rendered_body_text": rp_text,
+                "rendered_title": rp_seo.get("title") or "",
+                "rendered_meta_description": rp_seo.get("meta_description") or "",
+            }
 
     if staged_home is not None:
         report["rendered_homepage"] = staged_home
     if staged_pricing is not None and isinstance(report.get("pricing_page"), dict):
         report["pricing_page"].update(staged_pricing)
+    if site_id:
+        for item in (staged_home_persist, staged_pricing_persist):
+            if not item:
+                continue
+            try:
+                store.save_rendered_fields(
+                    site_id,
+                    item["url"],
+                    rendered_body_text=item["rendered_body_text"],
+                    rendered_title=item["rendered_title"],
+                    rendered_meta_description=item["rendered_meta_description"],
+                    rendered_json_ld=None,
+                )
+            except Exception as exc:
+                log.warning("save_rendered_fields skipped for site %s: %s", site_id, type(exc).__name__)
     return report
 
 
@@ -711,7 +797,18 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
     if canonical_host and not same_site_host(canonical_host, domain):
         log.warning("Ignoring cross-host canonical_host %s from /audit/openaeo for %s", canonical_host, domain)
         canonical_host = ""
-    _enrich_openaeo_report_with_render(report, domain, canonical_host or None)
+    real_site = None
+    try:
+        # Resolve DB-verified site before render enrichment so rendered_* updates stay UPDATE-only.
+        real_site = correlate.resolve_site_ref(domain=domain)
+    except Exception:
+        log.exception("could not resolve site ref during /audit/openaeo for %s", domain)
+    _enrich_openaeo_report_with_render(
+        report,
+        domain,
+        canonical_host or None,
+        site_id=(str(real_site["site_id"]) if real_site is not None else None),
+    )
     summary = correlate.compact_openaeo_summary(report)
     if canonical_host:
         try:
@@ -721,8 +818,6 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
         except Exception:
             log.exception("could not persist canonical_host from /audit/openaeo for %s", domain)
     try:
-        # Attach the snapshot only to the DB-verified site whose normalized domain matches the audited domain.
-        real_site = correlate.resolve_site_ref(domain=domain)
         if real_site is not None:
             snapshot_site_id = str(real_site["site_id"])
             # Append-only snapshot; never overwrites technical_seo_plans / weekly_audit_reports.
@@ -761,12 +856,21 @@ class KeywordResearchRequest(BaseModel):
 
 @app.post("/research/keywords", dependencies=[Depends(require_token)])
 def research_keywords_route(req: KeywordResearchRequest) -> dict:
+    tenant_id = None
+    if req.site_id:
+        try:
+            site = store.load_site(req.site_id)
+            if site is not None:
+                tenant_id = site.get("tenant_id")
+        except Exception:
+            tenant_id = None
     return discover_keywords(
         domain=req.domain,
         niche=req.niche,
         language=req.language,
         ar_dialect=req.ar_dialect,
         site_id=req.site_id,
+        tenant_id=tenant_id,
         existing_topics=req.existing_topics,
         topic_hint=req.topic_hint,
         max_keywords=req.max_keywords,

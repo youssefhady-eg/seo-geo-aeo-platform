@@ -83,7 +83,7 @@ def _cap_utf8(value: str, max_bytes: int) -> str:
     return encoded[:max_bytes].decode("utf-8", errors="ignore")
 
 
-def render_url(
+def render_url_with_status(
     url: str,
     *,
     timeout: float = 15.0,
@@ -93,25 +93,36 @@ def render_url(
     screenshot: bool = False,
     allowed_host: str | None = None,
     max_attempts: int = 1,
-) -> dict[str, Any] | None:
-    """Return the Crawl4AI-rendered HTML for one public URL, or None on any failure/block.
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Return ``(rendered_dict_or_none, status_meta)`` for one public URL.
 
-    Never raises: callers keep their raw-HTML fallback and record unverified data
-    rather than failing the whole audit when the rendering service is down.
+    ``status_meta`` carries ``{status, http_status, error_code, latency_ms}`` where
+    ``status`` is one of ``ok``, ``captcha``, ``blocked``, ``rate_limited``,
+    ``timeout``, ``error``, or ``unverified``. Never raises.
     """
+    t0 = time.monotonic()
+
+    def _meta(status: str, http_status: int | None = None, error_code: str | None = None) -> dict[str, Any]:
+        return {
+            "status": status,
+            "http_status": http_status,
+            "error_code": error_code,
+            "latency_ms": max(0, int((time.monotonic() - t0) * 1000)),
+        }
+
     target = str(url or "").strip()
     parsed = urlparse(target)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return None
+        return None, _meta("blocked", error_code="invalid_url")
     try:
         _resolve_public(target)
     except ValueError:
         log.warning("Crawl4AI blocked non-public target URL")
-        return None
+        return None, _meta("blocked", error_code="ssrf_blocked")
     scope_host = str(allowed_host or parsed.hostname).strip().lower()
     if allowed_host and not same_site_host(target, allowed_host):
         log.warning("Crawl4AI blocked out-of-scope target URL")
-        return None
+        return None, _meta("blocked", error_code="out_of_scope")
 
     c4_url = os.environ.get("CRAWL4AI_URL", "http://crawl4ai:11235").rstrip("/")
     c4_tok = os.environ.get("CRAWL4AI_API_TOKEN", "").strip()
@@ -122,7 +133,6 @@ def render_url(
     delay_s = min(max(0.0, float(wait_ms) / 1000.0), max(0.0, eff_timeout - 3.0))
     headroom = min(5.0, max(1.5, eff_timeout * 0.25))
     page_timeout_ms = max(1000, min(25000, int((eff_timeout - delay_s - headroom) * 1000)))
-    client_timeout = httpx.Timeout(eff_timeout, connect=min(5.0, eff_timeout))
 
     payload = {
         "urls": [target],
@@ -152,7 +162,7 @@ def render_url(
     for attempt in range(attempts):
         remaining = deadline - time.monotonic()
         if attempt > 0 and remaining < 1.0:
-            return None
+            return None, _meta("timeout", error_code="budget_exhausted")
         attempt_timeout = min(eff_timeout, max(1.0, remaining))
         attempt_client_timeout = httpx.Timeout(attempt_timeout, connect=min(5.0, attempt_timeout))
         try:
@@ -163,38 +173,44 @@ def render_url(
                         if attempt + 1 < attempts and (deadline - time.monotonic()) > 2.0:
                             time.sleep(0.5)
                             continue
-                        return None
+                        return None, _meta("error", http_status=resp.status_code, error_code=f"http_{resp.status_code}")
+                    if resp.status_code == 429:
+                        log.warning("Crawl4AI HTTP 429")
+                        return None, _meta("rate_limited", http_status=429, error_code="http_429")
+                    if resp.status_code in (401, 403, 451):
+                        log.warning("Crawl4AI blocked HTTP %d", resp.status_code)
+                        return None, _meta("blocked", http_status=resp.status_code, error_code=f"http_{resp.status_code}")
                     if resp.status_code >= 400:
                         log.warning("Crawl4AI non-retryable HTTP %d", resp.status_code)
-                        return None
+                        return None, _meta("error", http_status=resp.status_code, error_code=f"http_{resp.status_code}")
                     buf = bytearray()
                     for chunk in resp.iter_bytes():
                         buf.extend(chunk)
                         if len(buf) > MAX_CRAWL4AI_RESPONSE_BYTES:
                             log.warning("Crawl4AI response exceeded %d bytes", MAX_CRAWL4AI_RESPONSE_BYTES)
-                            return None
+                            return None, _meta("error", error_code="byte_cap_exceeded")
             import json as _json
 
             data = _json.loads(bytes(buf).decode("utf-8", errors="replace"))
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             log.warning("Crawl4AI connect failure: %s", type(exc).__name__)
-            return None
+            return None, _meta("unverified", error_code=type(exc).__name__)
         except httpx.TimeoutException as exc:
             log.warning("Crawl4AI timeout (attempt %d/%d): %s", attempt + 1, attempts, type(exc).__name__)
             if attempt + 1 < attempts and (deadline - time.monotonic()) > 2.0:
                 time.sleep(0.5)
                 continue
-            return None
+            return None, _meta("timeout", error_code=type(exc).__name__)
         except Exception as exc:
             log.warning("Crawl4AI render failed: %s", type(exc).__name__)
-            return None
+            return None, _meta("error", error_code=type(exc).__name__)
 
         results = data.get("results") if isinstance(data, dict) else None
         result = results[0] if isinstance(results, list) and results else None
         if not isinstance(result, dict):
-            return None
+            return None, _meta("unverified", error_code="empty_result")
         if result.get("success") is False:
-            return None
+            return None, _meta("error", error_code="render_unsuccessful")
 
         raw_status = (
             result.get("redirected_status_code")
@@ -206,29 +222,35 @@ def render_url(
             try:
                 status_code = int(raw_status)
             except (TypeError, ValueError):
-                return None
+                return None, _meta("unverified", error_code="invalid_status")
+            if status_code == 429:
+                log.warning("Crawl4AI rejected upstream HTTP 429")
+                return None, _meta("rate_limited", http_status=429, error_code="upstream_429")
+            if status_code in (401, 403, 451):
+                log.warning("Crawl4AI rejected upstream HTTP %d", status_code)
+                return None, _meta("blocked", http_status=status_code, error_code=f"upstream_{status_code}")
             if not (200 <= status_code < 300):
                 log.warning("Crawl4AI rejected upstream HTTP %d", status_code)
-                return None
+                return None, _meta("error", http_status=status_code, error_code=f"upstream_{status_code}")
 
         final_url = str(result.get("redirected_url") or result.get("url") or target)
         try:
             _resolve_public(final_url)
         except ValueError:
             log.warning("Crawl4AI blocked non-public final_url")
-            return None
+            return None, _meta("blocked", http_status=status_code, error_code="ssrf_redirect")
         if not same_site_host(final_url, scope_host):
             log.warning("Crawl4AI blocked cross-host final_url")
-            return None
+            return None, _meta("blocked", http_status=status_code, error_code="cross_host_redirect")
 
         html = _cap_utf8(str(result.get("html") or ""), MAX_RENDERED_HTML_BYTES)
         if not html.strip():
-            return None
+            return None, _meta("unverified", http_status=status_code, error_code="empty_html")
         raw_headers = result.get("response_headers") or result.get("headers")
         resp_headers = raw_headers if isinstance(raw_headers, dict) else {}
         if _is_challenge_page(resp_headers, html):
             log.warning("Crawl4AI rejected challenge/interstitial page")
-            return None
+            return None, _meta("captcha", http_status=status_code, error_code="challenge_page")
 
         return {
             "url": target,
@@ -237,8 +259,33 @@ def render_url(
             "success": True,
             "html": html,
             "text": html_to_text(html)[:MAX_RENDERED_TEXT_CHARS],
-        }
-    return None
+        }, _meta("ok", http_status=status_code)
+    return None, _meta("unverified", error_code="exhausted")
+
+
+def render_url(
+    url: str,
+    *,
+    timeout: float = 15.0,
+    wait_ms: int = 2500,
+    viewport_width: int = 1440,
+    viewport_height: int = 900,
+    screenshot: bool = False,
+    allowed_host: str | None = None,
+    max_attempts: int = 1,
+) -> dict[str, Any] | None:
+    """Return the Crawl4AI-rendered HTML for one public URL, or None on any failure/block."""
+    rendered, _ = render_url_with_status(
+        url,
+        timeout=timeout,
+        wait_ms=wait_ms,
+        viewport_width=viewport_width,
+        viewport_height=viewport_height,
+        screenshot=screenshot,
+        allowed_host=allowed_host,
+        max_attempts=max_attempts,
+    )
+    return rendered
 
 
 __all__ = [
@@ -247,4 +294,5 @@ __all__ = [
     "MAX_RENDERED_TEXT_CHARS",
     "html_to_text",
     "render_url",
+    "render_url_with_status",
 ]

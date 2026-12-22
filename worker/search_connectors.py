@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import httpx
 
-from worker import store
+from worker import provenance, store
 from worker.urls import canonical_url, normalize_domain
 
 log = logging.getLogger("worker.search_connectors")
@@ -94,7 +94,7 @@ def google_token(
         resp.raise_for_status()
         return resp.json().get("access_token"), source, None
     except Exception as exc:
-        log.warning("Google OAuth refresh failed (%s creds): %s", source, exc)
+        log.warning("Google OAuth refresh failed (%s creds): %s", source, type(exc).__name__)
         return None, source, f"oauth_error:{type(exc).__name__}"
 
 
@@ -127,13 +127,55 @@ def resolve_gsc_property(token: str, gsc_property: str | None, site_host: str) -
         resp.raise_for_status()
         entries = [str(e.get("siteUrl") or "") for e in (resp.json().get("siteEntries") or [])]
     except Exception as exc:
-        log.warning("GSC Sites API list failed: %s", exc)
+        log.warning("GSC Sites API list failed: %s", type(exc).__name__)
         return (configured or None), f"sites_api_error:{type(exc).__name__}"
     matches = [e for e in entries if _property_host(e) == wanted]
     if not matches:
         return None, "no_matching_property"
     matches.sort(key=lambda e: (not e.startswith("sc-domain:"), len(e)))
     return matches[0], "sites_api"
+
+
+def _record_connector_outcome(
+    *,
+    source_key: str,
+    status: str,
+    site_id: str,
+    tenant_id: str | None = None,
+    target_key: str = "",
+    error_code: str | None = None,
+    error_detail: str | None = None,
+    rows_affected: int = 0,
+    gap_code: str | None = None,
+    gap_severity: str = "warning",
+    gap_message: str | None = None,
+    resolve_gaps: tuple[str, ...] = (),
+) -> None:
+    if not provenance._clean_uuid(site_id):
+        return
+    fid = provenance.record_fetch(
+        source_key=source_key,
+        status=status,
+        tenant_id=tenant_id,
+        site_id=site_id,
+        target_key=target_key,
+        error_code=error_code,
+        error_detail=error_detail,
+        rows_affected=rows_affected,
+    )
+    if status == "ok":
+        for gc in resolve_gaps:
+            provenance.resolve_data_gap(site_id=site_id, source_key=source_key, gap_code=gc)
+    elif tenant_id and gap_code:
+        provenance.upsert_data_gap(
+            tenant_id=tenant_id,
+            site_id=site_id,
+            source_key=source_key,
+            gap_code=gap_code,
+            severity=gap_severity,
+            message=gap_message or error_detail or gap_code,
+            last_fetch_id=fid,
+        )
 
 
 def sync_gsc_metrics(
@@ -143,20 +185,39 @@ def sync_gsc_metrics(
     credentials: dict[str, Any] | None = None,
     domain: str | None = None,
     canonical_host: str | None = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Syncs daily GSC rows (date, page) with full startRow pagination."""
     site_host = normalize_domain(canonical_host or domain or "")
     token, source, err = google_token(credentials, site_host or None)
     if not token:
-        log.info("GSC sync skipped for %s: %s", site_id, err)
-        return {"status": "skipped", "reason": err or "google_oauth_unset"}
+        reason = err or "google_oauth_unset"
+        log.info("GSC sync skipped for %s: %s", site_id, reason)
+        _record_connector_outcome(
+            source_key="gsc", status="skipped", site_id=site_id, tenant_id=tenant_id,
+            target_key=site_host, error_code=reason, gap_code="gsc_oauth_unset",
+            gap_severity="info", gap_message=f"GSC sync skipped ({reason}).",
+        )
+        return {"status": "skipped", "reason": reason}
 
     prop, how = resolve_gsc_property(token, gsc_property, site_host) if site_host else (str(gsc_property or "").strip() or None, "configured")
     if not prop:
-        return {"status": "skipped", "reason": f"gsc_property_{how}", "credential_source": source}
+        reason = f"gsc_property_{how}"
+        _record_connector_outcome(
+            source_key="gsc", status="skipped", site_id=site_id, tenant_id=tenant_id,
+            target_key=site_host, error_code=reason, gap_code="gsc_property_unset",
+            gap_severity="info", gap_message=f"GSC property unavailable ({how}).",
+        )
+        return {"status": "skipped", "reason": reason, "credential_source": source}
     if source == "global":
         if not site_host or _property_host(prop) != site_host:
             log.warning("GSC global fallback denied for %s: property %s host does not match %s", site_id, prop, site_host)
+            _record_connector_outcome(
+                source_key="gsc", status="skipped", site_id=site_id, tenant_id=tenant_id,
+                target_key=site_host, error_code="global_fallback_property_mismatch",
+                gap_code="gsc_property_unset", gap_severity="info",
+                gap_message="GSC global fallback denied: property host mismatch.",
+            )
             return {"status": "skipped", "reason": "global_fallback_property_mismatch", "property": prop, "credential_source": source}
 
     end = dt.date.today() - dt.timedelta(days=2)
@@ -185,8 +246,16 @@ def sync_gsc_metrics(
                 break
             start_row += len(batch)
     except Exception as exc:
-        log.warning("GSC query failed for %s: %s", site_id, exc)
-        return {"status": "error", "reason": f"gsc_query:{type(exc).__name__}", "detail": str(exc)[:200],
+        safe_detail = provenance.sanitize_error_detail(str(exc), max_len=200)
+        reason = f"gsc_query:{type(exc).__name__}"
+        log.warning("GSC query failed for %s: %s", site_id, safe_detail or type(exc).__name__)
+        _record_connector_outcome(
+            source_key="gsc", status="error", site_id=site_id, tenant_id=tenant_id,
+            target_key=prop, error_code=reason, error_detail=safe_detail,
+            gap_code="gsc_query_error", gap_severity="warning",
+            gap_message=f"GSC query failed ({reason}).",
+        )
+        return {"status": "error", "reason": reason, "detail": safe_detail,
                 "property": prop, "credential_source": source}
 
     parsed: list[dict[str, Any]] = []
@@ -212,6 +281,11 @@ def sync_gsc_metrics(
             "index_status": "indexed",
         })
     inserted = _upsert_metrics(site_id, "gsc", parsed)
+    _record_connector_outcome(
+        source_key="gsc", status="ok", site_id=site_id, tenant_id=tenant_id,
+        target_key=prop, rows_affected=inserted,
+        resolve_gaps=("gsc_oauth_unset", "gsc_property_unset", "gsc_query_error"),
+    )
     return {"status": "ok", "rows_synced": inserted, "days": days, "property": prop,
             "property_resolution": how, "pages_fetched": pages, "credential_source": source}
 
@@ -223,18 +297,36 @@ def sync_ga4_metrics(
     credentials: dict[str, Any] | None = None,
     domain: str | None = None,
     canonical_host: str | None = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Syncs daily GA4 rows (date, pagePath, hostName), filtered to the site's own host."""
     if not _is_set(ga4_property_id):
         log.info("GA4 sync skipped for %s: ga4_property_id unset", site_id)
+        _record_connector_outcome(
+            source_key="ga4", status="skipped", site_id=site_id, tenant_id=tenant_id,
+            target_key=normalize_domain(canonical_host or domain or ""), error_code="ga4_property_unset",
+            gap_code="ga4_property_unset", gap_severity="info",
+            gap_message="GA4 property ID is not configured.",
+        )
         return {"status": "skipped", "reason": "ga4_property_unset"}
     site_host = normalize_domain(canonical_host or domain or "")
     if not site_host:
+        _record_connector_outcome(
+            source_key="ga4", status="skipped", site_id=site_id, tenant_id=tenant_id,
+            error_code="site_host_unknown", gap_code="ga4_property_unset",
+            gap_severity="info", gap_message="GA4 sync skipped: site host unknown.",
+        )
         return {"status": "skipped", "reason": "site_host_unknown"}
     token, source, err = google_token(credentials, site_host)
     if not token:
-        log.info("GA4 sync skipped for %s: %s", site_id, err)
-        return {"status": "skipped", "reason": err or "google_oauth_unset"}
+        reason = err or "google_oauth_unset"
+        log.info("GA4 sync skipped for %s: %s", site_id, reason)
+        _record_connector_outcome(
+            source_key="ga4", status="skipped", site_id=site_id, tenant_id=tenant_id,
+            target_key=site_host, error_code=reason, gap_code="ga4_oauth_unset",
+            gap_severity="info", gap_message=f"GA4 sync skipped ({reason}).",
+        )
+        return {"status": "skipped", "reason": reason}
 
     prop = str(ga4_property_id).strip().removeprefix("properties/")
     end = dt.date.today() - dt.timedelta(days=1)
@@ -265,8 +357,16 @@ def sync_ga4_metrics(
             if len(batch) < GA4_PAGE_SIZE or (row_count and offset >= row_count):
                 break
     except Exception as exc:
-        log.warning("GA4 query failed for %s: %s", site_id, exc)
-        return {"status": "error", "reason": f"ga4_query:{type(exc).__name__}", "detail": str(exc)[:200],
+        safe_detail = provenance.sanitize_error_detail(str(exc), max_len=200)
+        reason = f"ga4_query:{type(exc).__name__}"
+        log.warning("GA4 query failed for %s: %s", site_id, safe_detail or type(exc).__name__)
+        _record_connector_outcome(
+            source_key="ga4", status="error", site_id=site_id, tenant_id=tenant_id,
+            target_key=prop, error_code=reason, error_detail=safe_detail,
+            gap_code="ga4_query_error", gap_severity="warning",
+            gap_message=f"GA4 query failed ({reason}).",
+        )
+        return {"status": "error", "reason": reason, "detail": safe_detail,
                 "credential_source": source}
 
     parsed: list[dict[str, Any]] = []
@@ -301,19 +401,33 @@ def sync_ga4_metrics(
             "index_status": "ga4",
         })
     inserted = _upsert_metrics(site_id, "ga4", parsed)
+    _record_connector_outcome(
+        source_key="ga4", status="ok", site_id=site_id, tenant_id=tenant_id,
+        target_key=prop, rows_affected=inserted,
+        resolve_gaps=("ga4_property_unset", "ga4_oauth_unset", "ga4_query_error"),
+    )
     return {"status": "ok", "rows_synced": inserted, "days": days, "pages_fetched": pages,
             "skipped_foreign_hosts": sorted(foreign_hosts)[:10], "credential_source": source}
 
 
 def sync_bing_metrics(
-    site_id: str, domain: str, canonical_host: str | None = None
+    site_id: str,
+    domain: str,
+    canonical_host: str | None = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     api_key = os.environ.get("BING_WEBMASTER_API_KEY")
+    host = normalize_domain(canonical_host or domain)
     if not _is_set(api_key):
         log.info("Bing Webmaster sync skipped for %s: BING_WEBMASTER_API_KEY unset", site_id)
+        _record_connector_outcome(
+            source_key="bing_webmaster", status="skipped", site_id=site_id, tenant_id=tenant_id,
+            target_key=host, error_code="bing_api_key_unset",
+            gap_code="bing_api_key_unset", gap_severity="info",
+            gap_message="Bing Webmaster API key is not configured.",
+        )
         return {"status": "skipped", "reason": "bing_api_key_unset"}
 
-    host = normalize_domain(canonical_host or domain)
     site_url = f"https://{host}/"
     try:
         resp = httpx.get(
@@ -324,8 +438,16 @@ def sync_bing_metrics(
         resp.raise_for_status()
         data = resp.json().get("d") or []
     except Exception as exc:
-        log.warning("Bing Webmaster query failed for %s: %s", site_id, exc)
-        return {"status": "error", "reason": f"bing_query:{type(exc).__name__}", "detail": str(exc)[:200]}
+        safe_detail = provenance.sanitize_error_detail(str(exc), max_len=200)
+        reason = f"bing_query:{type(exc).__name__}"
+        log.warning("Bing Webmaster query failed for %s: %s", site_id, safe_detail or type(exc).__name__)
+        _record_connector_outcome(
+            source_key="bing_webmaster", status="error", site_id=site_id, tenant_id=tenant_id,
+            target_key=site_url, error_code=reason, error_detail=safe_detail,
+            gap_code="bing_query_error", gap_severity="warning",
+            gap_message=f"Bing Webmaster query failed ({reason}).",
+        )
+        return {"status": "error", "reason": reason, "detail": safe_detail}
 
     today = dt.date.today()
     parsed: list[dict[str, Any]] = []
@@ -358,6 +480,11 @@ def sync_bing_metrics(
             "index_status": "indexed",
         })
     inserted = _upsert_metrics(site_id, "bing", parsed)
+    _record_connector_outcome(
+        source_key="bing_webmaster", status="ok", site_id=site_id, tenant_id=tenant_id,
+        target_key=site_url, rows_affected=inserted,
+        resolve_gaps=("bing_api_key_unset", "bing_query_error"),
+    )
     return {"status": "ok", "rows_synced": inserted}
 
 

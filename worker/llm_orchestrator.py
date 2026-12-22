@@ -335,6 +335,21 @@ def _intended_primary(task: str) -> str:
     return (profiles.get(task) or profiles["tier2_fast"])[0]
 
 
+def _resolve_tenant_id_for_site(site_id: str | None, tenant_id: str | None = None) -> str | None:
+    if tenant_id:
+        return _clean_uuid(tenant_id)
+    sid = _clean_uuid(site_id)
+    if not sid:
+        return None
+    try:
+        with store.transaction() as cur:
+            cur.execute("SELECT tenant_id::text AS tenant_id FROM sites WHERE site_id = %s::uuid LIMIT 1", (sid,))
+            row = cur.fetchone()
+            return _clean_uuid(row["tenant_id"]) if row else None
+    except Exception:
+        return None
+
+
 def _execute_completion(
     *,
     task: str,
@@ -378,6 +393,22 @@ def _execute_completion(
             latency_ms=0,
             status="budget_exceeded",
         )
+        if site_id:
+            try:
+                from worker import provenance
+
+                tid = _resolve_tenant_id_for_site(site_id, tenant_id)
+                if tid:
+                    provenance.upsert_data_gap(
+                        tenant_id=tid,
+                        site_id=site_id,
+                        source_key="llm_api",
+                        gap_code="llm_budget_exceeded",
+                        severity="warning",
+                        message=f"Monthly LLM token cap exceeded for task {task}.",
+                    )
+            except Exception:
+                pass
         raise TokenCapExceededError("monthly_token_cap_exceeded")
 
     chain = _resolve_chain(task, json_mode=json_mode, allow_free=not tool_mode, base_url=base_url)
@@ -470,6 +501,13 @@ def _execute_completion(
                 latency_ms=latency_ms,
                 status="ok",
             )
+            if site_id:
+                try:
+                    from worker import provenance
+
+                    provenance.resolve_data_gap(site_id=site_id, source_key="llm_api", gap_code="llm_budget_exceeded")
+                except Exception:
+                    pass
             if tool_mode:
                 assistant_message: dict[str, Any] = dict(message) if isinstance(message, dict) else {}
                 assistant_message["role"] = "assistant"

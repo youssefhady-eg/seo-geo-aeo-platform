@@ -63,7 +63,7 @@ def load_site(site_id: str) -> dict[str, Any] | None:
     key = _vault_key()
     with transaction() as cur:
         cur.execute(
-            "SELECT s.domain, s.canonical_host, s.market_json, s.platform_adapter, s.niche, s.gsc_property, s.ga4_property_id, "
+            "SELECT s.tenant_id::text AS tenant_id, s.domain, s.canonical_host, s.market_json, s.platform_adapter, s.niche, s.gsc_property, s.ga4_property_id, "
             "CASE WHEN c.encrypted_payload IS NOT NULL "
             "THEN pgp_sym_decrypt(c.encrypted_payload, %s) END AS credentials "
             "FROM sites s LEFT JOIN site_credentials c USING (site_id) "
@@ -143,13 +143,21 @@ def prune_guard(
 
 
 def save_items(
-    site_id: str, prefix: str, items: list[ContentItem], allow_delete: bool = True
+    site_id: str,
+    prefix: str,
+    items: list[ContentItem],
+    allow_delete: bool = True,
+    content_source: str | None = None,
 ) -> dict[str, int]:
     """Upserts this adapter's items for one site in a single transaction.
 
     ``allow_delete=False`` preserves existing rows that are missing from ``items`` (used when a
     crawl had partial failures so a degraded crawl can never wipe the Site Brain).
+    Never overwrites ``rendered_*`` or ``rendered_at`` columns.
     """
+    eff_source = str(content_source or ("raw_html" if str(prefix).startswith("custom") else "cms_api")).strip()
+    if eff_source not in ("raw_html", "raw_and_rendered", "cms_api"):
+        eff_source = "raw_html"
     rows = []
     for item in items:
         base_row = item.as_row()
@@ -157,11 +165,19 @@ def save_items(
         row["site_id"] = site_id
         row["content_hash"] = hashlib.sha256(
             json.dumps(base_row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        row["content_source"] = eff_source
         rows.append(row)
-    names = ", ".join(("site_id", *COLUMNS, "content_hash", "search_text", "search_text_norm"))
-    values = ", ".join(f"%({n})s" for n in ("site_id", *COLUMNS, "content_hash", "search_text", "search_text_norm"))
+    cols = ("site_id", *COLUMNS, "content_hash", "search_text", "search_text_norm", "content_source")
+    names = ", ".join(cols)
+    values = ", ".join(f"%({n})s" for n in cols)
     updates = ", ".join(
         f"{n} = EXCLUDED.{n}" for n in (*COLUMNS, "content_hash", "search_text", "search_text_norm") if n != "url"
+    )
+    content_source_update = (
+        "content_source = CASE "
+        "WHEN site_brain_items.rendered_at IS NOT NULL AND EXCLUDED.content_source = 'raw_html' "
+        "THEN 'raw_and_rendered' "
+        "ELSE EXCLUDED.content_source END"
     )
     removed = 0
     with transaction() as cur:
@@ -175,8 +191,65 @@ def save_items(
             execute_batch(
                 cur,
                 f"INSERT INTO site_brain_items ({names}) VALUES ({values}) "
-                f"ON CONFLICT (site_id, url) DO UPDATE SET {updates}, last_synced_at = NOW()", rows)
+                f"ON CONFLICT (site_id, url) DO UPDATE SET {updates}, {content_source_update}, last_synced_at = NOW()",
+                rows,
+            )
     return {"synced": len(rows), "removed": removed}
+
+
+def save_rendered_fields(
+    site_id: str,
+    url: str,
+    *,
+    rendered_body_text: str | None = None,
+    rendered_title: str | None = None,
+    rendered_meta_description: str | None = None,
+    rendered_json_ld: Any = None,
+) -> bool:
+    """UPDATE-only persistence of JS-rendered DOM evidence on an existing ``site_brain_items`` row.
+
+    Never inserts rows and never touches raw ``body_text``, ``title``, ``meta_title``,
+    ``meta_description``, ``json_ld``, ``search_text``, ``search_text_norm``, or ``content_hash``.
+    """
+    norm_target = normalize_domain(str(url or ""), strip_www=True)
+    raw_url = str(url or "").strip()
+    if not site_id or not raw_url or not norm_target:
+        return False
+    # Build normalized host+path key matching the SQL expression below.
+    from urllib.parse import urlparse as _urlparse
+
+    parsed = _urlparse(raw_url if "://" in raw_url else f"https://{raw_url}")
+    norm_path = (parsed.path or "/").rstrip("/").lower()
+    norm_key = f"{norm_target}{norm_path}" if norm_path else norm_target
+    body_val = str(rendered_body_text)[:12_000] if rendered_body_text is not None else None
+    title_val = str(rendered_title)[:300] if rendered_title is not None else None
+    meta_val = str(rendered_meta_description)[:500] if rendered_meta_description is not None else None
+    json_ld_val = (
+        json.dumps(rendered_json_ld, ensure_ascii=False)
+        if isinstance(rendered_json_ld, (dict, list))
+        else None
+    )
+    sql_norm = (
+        "TRIM(TRAILING '/' FROM LOWER("
+        "REGEXP_REPLACE("
+        "REGEXP_REPLACE(REGEXP_REPLACE(TRIM(SPLIT_PART(SPLIT_PART(url, '#', 1), '?', 1)), '^https?://', '', 'i'), '^www\\.', '', 'i'), "
+        "':[0-9]+(?=/|$)', ''"
+        ")"
+        "))"
+    )
+    with transaction() as cur:
+        cur.execute(
+            f"UPDATE site_brain_items "
+            f"SET rendered_body_text = %s, "
+            f"    rendered_title = %s, "
+            f"    rendered_meta_description = %s, "
+            f"    rendered_json_ld = %s::jsonb, "
+            f"    rendered_at = NOW(), "
+            f"    content_source = CASE WHEN content_source = 'cms_api' THEN 'cms_api' ELSE 'raw_and_rendered' END "
+            f"WHERE site_id = %s::uuid AND {sql_norm} = %s",
+            (body_val, title_val, meta_val, json_ld_val, str(site_id), norm_key),
+        )
+        return cur.rowcount > 0
 
 
 def save_llms_txt(site_id: str, item: ContentItem) -> int:

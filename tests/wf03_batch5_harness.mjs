@@ -244,6 +244,26 @@ await test('Batch 11.1: Expand Telegram Chunks reads Format node, preserves chat
   assert.equal(out[2].json.text, 'only');
 });
 
+await test('Phase B #1: PSI node calls worker /provenance/psi and maps 429 vs 503 properly', async () => {
+  const psiNode = wf.nodes.find((n) => n.id === 'w03_psi');
+  assert.ok(psiNode, 'w03_psi node exists');
+  assert.equal(psiNode.parameters.method, 'POST');
+  assert.equal(psiNode.parameters.url, 'http://worker:8000/provenance/psi');
+  assert.equal(psiNode.parameters.genericAuthType, 'httpHeaderAuth');
+  assert.equal(psiNode.credentials.httpHeaderAuth.id, '<WORKER_AUTH_CREDENTIAL_ID>');
+  assert.equal(psiNode.parameters.options.response.response.neverError, true);
+  assert.equal(psiNode.onError, 'continueRegularOutput');
+  assert.ok(psiNode.parameters.jsonBody.startsWith('={{ JSON.stringify('));
+
+  const m429 = merge(site, aeo, { error: { code: 429, message: 'psi_quota_exceeded' } });
+  assert.equal(m429.psi_status, 'quota_exceeded');
+  assert.deepEqual(m429.audit_context.cwv_evidence.items, []);
+
+  const m503 = merge(site, aeo, { error: { code: 503, message: 'psi_backoff' } });
+  assert.equal(m503.psi_status, 'unverified');
+  assert.deepEqual(m503.audit_context.cwv_evidence.items, []);
+});
+
 await test('Batch 11.1: Format & Chunk has no n/ams or N/Ams, escapes lab &amp; field, keeps Lab/CrUX separate, <= 3900 chars', async () => {
   const psiErr = { error: { code: 429, message: 'Quota exceeded' } };
   const mErr = merge(site, aeo, psiErr);

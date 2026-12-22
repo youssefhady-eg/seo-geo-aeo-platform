@@ -32,6 +32,7 @@
       - ../db/migrations/016_correlation_and_health.sql:/docker-entrypoint-initdb.d/19_mig_016.sql:ro
       - ../db/migrations/017_filter_archives_and_post_types.sql:/docker-entrypoint-initdb.d/20_mig_017.sql:ro
       - ../db/migrations/018_bot_state.sql:/docker-entrypoint-initdb.d/21_mig_018_bot_state.sql:ro
+      - ../db/migrations/019_data_provenance_quota.sql:/docker-entrypoint-initdb.d/22_mig_019_data_provenance_quota.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
@@ -111,6 +112,7 @@
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REFRESH_TOKEN: ${GOOGLE_REFRESH_TOKEN:-}
       BING_WEBMASTER_API_KEY: ${BING_WEBMASTER_API_KEY:-}
+      PAGESPEED_API_KEY: ${PAGESPEED_API_KEY:-}
       WORKER_TOKEN: ${WORKER_TOKEN:?set WORKER_TOKEN}
       CRAWL4AI_URL: ${CRAWL4AI_URL:-http://crawl4ai:11235}
       CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-}

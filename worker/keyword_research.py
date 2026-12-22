@@ -208,6 +208,9 @@ def _searxng_search(
     query: str,
     lang: str = "en",
     engines: str = "yahoo,brave,bing",
+    *,
+    site_id: str | None = None,
+    tenant_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     base = (os.environ.get("SEARXNG_URL") or "http://searxng:8080").rstrip("/")
     params = urllib.parse.urlencode(
@@ -224,8 +227,50 @@ def _searxng_search(
         data = json.loads(raw)
         results = [r for r in (data.get("results") or []) if isinstance(r, dict)]
         suggestions = [str(s).strip() for s in (data.get("suggestions") or []) if str(s).strip()][:10]
+        if site_id and tenant_id:
+            try:
+                from worker import provenance
+
+                provenance.record_fetch(
+                    source_key="searxng_serp",
+                    status="ok",
+                    tenant_id=tenant_id,
+                    site_id=site_id,
+                    target_key=query[:160],
+                    reliability_label="proxy",
+                    rows_affected=len(results),
+                )
+                provenance.resolve_data_gap(site_id=site_id, source_key="searxng_serp", gap_code="searxng_probe_failed")
+            except Exception:
+                pass
         return results, suggestions
-    except Exception:
+    except Exception as exc:
+        if site_id and tenant_id:
+            try:
+                from worker import provenance
+
+                is_timeout = "timeout" in type(exc).__name__.lower()
+                fid = provenance.record_fetch(
+                    source_key="searxng_serp",
+                    status=("timeout" if is_timeout else "error"),
+                    tenant_id=tenant_id,
+                    site_id=site_id,
+                    target_key=query[:160],
+                    reliability_label="unverified",
+                    error_code=type(exc).__name__,
+                    error_detail=provenance.sanitize_error_detail(str(exc)),
+                )
+                provenance.upsert_data_gap(
+                    tenant_id=tenant_id,
+                    site_id=site_id,
+                    source_key="searxng_serp",
+                    gap_code="searxng_probe_failed",
+                    severity="warning",
+                    message=f"SearXNG search probe failed ({type(exc).__name__}).",
+                    last_fetch_id=fid,
+                )
+            except Exception:
+                pass
         return [], []
 
 
@@ -333,6 +378,7 @@ def discover_keywords(
     language: str = "en",
     ar_dialect: str = "msa",
     site_id: str | None = None,
+    tenant_id: str | None = None,
     existing_topics: list[str] | None = None,
     topic_hint: str = "",
     max_keywords: int = 3,
@@ -382,7 +428,7 @@ def discover_keywords(
     initial_suggests: list[str] = []
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        serp_futs = [pool.submit(_searxng_search, q, lang) for q in probe_serp_queries]
+        serp_futs = [pool.submit(_searxng_search, q, lang, site_id=site_id, tenant_id=tenant_id) for q in probe_serp_queries]
         sug_futs = [pool.submit(_google_suggest, q, lang, market_geo) for q in suggest_probes]
 
         for fut in as_completed(serp_futs):
@@ -500,7 +546,7 @@ def discover_keywords(
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         gs_futs = {pool.submit(_google_suggest, p, lang, market_geo): p for p in expansion_probes}
-        sx_futs = {pool.submit(_searxng_search, p, lang): p for p in seeds[:4]}
+        sx_futs = {pool.submit(_searxng_search, p, lang, site_id=site_id, tenant_id=tenant_id): p for p in seeds[:4]}
 
         for fut in as_completed(gs_futs):
             for s in fut.result():
@@ -606,7 +652,7 @@ def discover_keywords(
     harvested_by_host: dict[str, dict[str, Any]] = {}
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = {pool.submit(_searxng_search, q, lang): q for q in serp_queries}
+        futs = {pool.submit(_searxng_search, q, lang, site_id=site_id, tenant_id=tenant_id): q for q in serp_queries}
         for fut in as_completed(futs):
             matched_q = futs[fut]
             res_list, _ = fut.result()

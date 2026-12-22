@@ -206,6 +206,12 @@ def format_health_report(
             f"{'آخر مزامنة' if ar else 'Last Site Brain sync'}: "
             f"<code>{escape_html(str(r.get('latest_sync_at'))[:19])}</code>"
         )
+    prov = r.get("provenance") if isinstance(r.get("provenance"), dict) else {}
+    open_gaps = prov.get("open_gaps") if isinstance(prov.get("open_gaps"), list) else []
+    if open_gaps:
+        gap_codes = ", ".join(escape_html(str(g.get("gap_code") or "")[:60]) for g in open_gaps[:6] if isinstance(g, dict))
+        if gap_codes:
+            lines.append(f"{'فجوات البيانات المفتوحة' if ar else 'Open data gaps'} ({len(open_gaps)}): {gap_codes}")
     return "\n".join(lines)
 
 
@@ -748,6 +754,21 @@ def _render_prices(ctx: dict[str, Any], site: dict[str, Any], reply_language: st
             )
     else:
         lines.append("الأسعار غير متاحة في البيانات المجمّعة حالياً." if ar else "Pricing is not available in crawled data.")
+    rendered_pricing = ctx.get("rendered_pricing_items") or []
+    if not pricing_items and rendered_pricing:
+        first_r = rendered_pricing[0] if isinstance(rendered_pricing[0], dict) else {}
+        snippet = str(first_r.get("price_snippet") or " · ".join(str(p) for p in (first_r.get("prices") or [])[:8])).strip()
+        if snippet:
+            if ar:
+                lines.append(
+                    f"المحتوى بعد JavaScript [proxy] (HTML الخام ما زال غير مقروء لمحركات الذكاء الاصطناعي بدون JS): "
+                    f"{escape_html(snippet[:200])}"
+                )
+            else:
+                lines.append(
+                    f"Rendered DOM [proxy] (raw HTML still unreadable to non-JS AI crawlers): "
+                    f"{escape_html(snippet[:200])}"
+                )
     return lines
 
 
@@ -817,12 +838,33 @@ def _render_cwv(ctx: dict[str, Any], reply_language: str) -> list[str]:
     return lines
 
 
-def _render_telemetry(telemetry: list[tuple[str, str]], reply_language: str) -> list[str]:
+def _render_telemetry(
+    telemetry: list[tuple[str, str]],
+    reply_language: str,
+    provenance: dict[str, Any] | None = None,
+) -> list[str]:
     ar = reply_language == "ar"
     lines = [f"<b>{'القياس غير المتحقق' if ar else 'Unverified Telemetry'}</b>"]
     for label, state in telemetry:
         state_text = ("متحقق" if state == "verified" else "غير متحقق") if ar else state
         lines.append(f"• {label}: <b>{state_text}</b>")
+    if isinstance(provenance, dict):
+        latest = provenance.get("latest_fetches") if isinstance(provenance.get("latest_fetches"), dict) else {}
+        if latest:
+            tags = [
+                f"{escape_html(k)}={escape_html(str(v.get('reliability_label') or 'unverified'))}"
+                for k, v in list(latest.items())[:8]
+                if isinstance(v, dict)
+            ]
+            if tags:
+                lines.append(f"{'موثوقية المصادر' if ar else 'Source reliability'}: " + " · ".join(tags))
+        open_gaps = provenance.get("open_gaps") if isinstance(provenance.get("open_gaps"), list) else []
+        for g in open_gaps[:6]:
+            if not isinstance(g, dict):
+                continue
+            src = escape_html(str(g.get("source_key") or ""))
+            code = escape_html(str(g.get("gap_code") or ""))
+            lines.append(f"• [{src}] {code}")
     return lines
 
 
@@ -915,7 +957,7 @@ def compose_qa_reply(
         lines.extend(_render_cwv(ctx, lang))
     if want_telemetry:
         lines.append("")
-        lines.extend(_render_telemetry(telemetry, lang))
+        lines.extend(_render_telemetry(telemetry, lang, provenance=ctx.get("provenance")))
     if want_plan:
         lines.append("")
         lines.extend(_render_plan(site, findings, pricing_available, allow_llm, lang))
@@ -963,7 +1005,7 @@ def render_site_fact_card(
         lines.extend(_render_cwv(context, reply_language))
     if "telemetry" in requested:
         lines.append("")
-        lines.extend(_render_telemetry(telemetry, reply_language))
+        lines.extend(_render_telemetry(telemetry, reply_language, provenance=context.get("provenance")))
     if "health" in requested:
         lines.append("")
         if isinstance(health_data, dict) and health_data:
@@ -1003,6 +1045,18 @@ def site_fact_summary(
             "cls": snap["crux"]["cls"],
         },
         "telemetry_status": {str(label): str(state) for label, state in telemetry},
+    }
+    prov = context.get("provenance") if isinstance(context.get("provenance"), dict) else {}
+    open_gaps = prov.get("open_gaps") if isinstance(prov.get("open_gaps"), list) else []
+    latest_fetches = prov.get("latest_fetches") if isinstance(prov.get("latest_fetches"), dict) else {}
+    summary["provenance"] = {
+        "open_gaps_count": len(open_gaps),
+        "sources": {
+            str(k): str(v.get("reliability_label") or "unverified")
+            for k, v in latest_fetches.items()
+            if isinstance(v, dict)
+        },
+        "rendered_prices_found": bool(context.get("rendered_pricing_items")),
     }
     if "prices" in requested:
         summary["prices"] = [

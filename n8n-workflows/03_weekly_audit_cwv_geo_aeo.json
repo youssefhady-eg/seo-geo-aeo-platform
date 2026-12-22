@@ -69,9 +69,13 @@
     },
     {
       "parameters": {
-        "method": "GET",
-        "url": "={{ 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=' + encodeURIComponent($('Run Worker AEO/GEO Audit').item.json?.canonical_origin?.canonical_url || ('https://' + $('Load Active Sites').item.json.domain + '/')) + '&strategy=mobile' }}",
+        "method": "POST",
+        "url": "http://worker:8000/provenance/psi",
         "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ site_id: $('Load Active Sites').item.json.site_id, url: $('Run Worker AEO/GEO Audit').item.json?.canonical_origin?.canonical_url || ('https://' + $('Load Active Sites').item.json.domain + '/'), strategy: 'mobile', device: 'mobile', locale: 'en' }) }}",
         "options": {
           "timeout": 60000,
           "response": {
@@ -79,8 +83,7 @@
               "neverError": true
             }
           }
-        },
-        "genericAuthType": "httpQueryAuth"
+        }
       },
       "id": "w03_psi",
       "name": "PageSpeed Insights v5 Check",
@@ -92,9 +95,9 @@
       ],
       "onError": "continueRegularOutput",
       "credentials": {
-        "httpQueryAuth": {
-          "id": "<PAGESPEED_CREDENTIAL_ID>",
-          "name": "PageSpeed API Key (query name: key)"
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
         }
       }
     },
