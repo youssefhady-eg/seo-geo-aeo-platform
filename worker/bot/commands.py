@@ -19,6 +19,9 @@ from worker.bot.sanitize import normalize_domain, strip_invisible
 from worker.bot.telegram_fmt import code_chip, escape_html
 
 UUID_RE = __import__("re").compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", __import__("re").I)
+# Batch 11.1: viewer is strictly read-only (/cancel mutates onboarding/session state).
+VIEWER_ALLOWED_COMMANDS = frozenset({"help", "sites", "health", "status", "queue", "pending"})
+VIEWER_DENY_HTML = "⛔ Read-only viewer accounts cannot run this action."
 
 
 @dataclass
@@ -41,6 +44,7 @@ def make_response(
     actions: list[BotAction] | None = None,
     answer_callback: str | None = None,
     chunks: list[str] | None = None,
+    telemetry: dict[str, Any] | None = None,
 ) -> BotResponse:
     texts = chunks if chunks is not None else composer.render_chunks(text or "")
     if not texts:
@@ -54,6 +58,7 @@ def make_response(
         reply_chunks=reply_chunks,
         actions=actions or [],
         answer_callback=answer_callback,
+        telemetry=(telemetry or {}),
     )
 
 
@@ -332,6 +337,7 @@ def _cmd_status(ctx: CommandContext, args: str) -> BotResponse:
         f"Monthly LLM calls: <b>{int(llm.get('calls') or 0)}</b> · tokens: <b>{int(llm.get('tokens') or 0)}</b> · "
         f"fallbacks: <b>{int(llm.get('fallbacks') or 0)}</b> · cost: <b>{escape_html(llm.get('cost_usd') or 0)}</b>",
         f"Monthly token cap (permitted sites): <b>{int(st.get('token_cap') or 0)}</b>",
+        f"Unscoped agent tokens: <b>{int(st.get('unscoped_tokens') or 0)}</b> / fallback cap <b>{int(st.get('fallback_token_cap') or 0)}</b>",
     ]
     return make_response(ctx.request_id, "\n".join(lines))
 
@@ -460,7 +466,10 @@ def _cmd_report(ctx: CommandContext, args: str) -> BotResponse:
     if err:
         return err
     action = _webhook_action(ctx, "/webhook/run-audit-report", {
-        "domain": site["domain"], "chat_id": str(ctx.chat_id),
+        "domain": site["domain"],
+        "site_id": str(site["site_id"]),
+        "tenant_id": str(site.get("tenant_id") or ctx.user.get("tenant_id") or ""),
+        "chat_id": str(ctx.chat_id),
     })
     _touch(ctx, site)
     return make_response(ctx.request_id, f"⏳ Running full audit report for {code_chip(site['domain'])}…", actions=[action])
@@ -510,7 +519,7 @@ def _cmd_editsite(ctx: CommandContext, args: str) -> BotResponse:
 
 
 def _cmd_cancel(ctx: CommandContext, args: str) -> BotResponse:
-    return onboarding.cancel(ctx.conn, ctx.chat_id, ctx.telegram_user_id, ctx.request_id)
+    return onboarding.cancel(ctx.conn, ctx.chat_id, ctx.telegram_user_id, ctx.request_id, user=ctx.user)
 
 
 _HANDLERS = {
@@ -539,6 +548,8 @@ _HANDLERS = {
 
 def dispatch(ctx: CommandContext, cmd: str, args: str) -> BotResponse:
     cmd = str(cmd or "").strip().lower()
+    if repo.is_viewer(ctx.user) and cmd not in VIEWER_ALLOWED_COMMANDS:
+        return make_response(ctx.request_id, VIEWER_DENY_HTML, telemetry={"viewer_blocked": True})
     handler = _HANDLERS.get(cmd)
     if handler is None:
         return make_response(
@@ -549,6 +560,8 @@ def dispatch(ctx: CommandContext, cmd: str, args: str) -> BotResponse:
 
 
 def callback_action(ctx: CommandContext, action: str, parts: list[str]) -> BotResponse:
+    if repo.is_viewer(ctx.user):
+        return make_response(ctx.request_id, VIEWER_DENY_HTML, telemetry={"viewer_blocked": True})
     action = str(action or "")
     if action in ("approve", "confirm_approve"):
         if len(parts) < 2:
@@ -572,6 +585,8 @@ def callback_action(ctx: CommandContext, action: str, parts: list[str]) -> BotRe
 __all__ = [
     "CommandContext",
     "UUID_RE",
+    "VIEWER_ALLOWED_COMMANDS",
+    "VIEWER_DENY_HTML",
     "callback_action",
     "dispatch",
     "empty_response",

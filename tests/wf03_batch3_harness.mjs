@@ -70,7 +70,7 @@ const BOOSTRANK_TITLES = [
 ];
 
 const vonderaSite = {
-  site_id: 'v1', domain: 'vondera.app', niche: 'E-commerce platform for Egypt and MENA online stores',
+  site_id: 'v1', domain: 'vondera.app', chat_id: 1, niche: 'E-commerce platform for Egypt and MENA online stores',
   ar_enabled: true, en_enabled: true, market_json: {},
   total_pages: 160, page_count: 116, blog_post_count: 44, missing_meta_count: 0, missing_meta_title_count: 0, thin_pages_count: 2,
   pricing_url_count: 1, comparison_url_count: 14, blog_url_count: 44, faq_url_count: 0,
@@ -79,7 +79,7 @@ const vonderaSite = {
   child_site_count: 0, child_sites: [], sample_pages: [], utility_urls_indexed: [],
 };
 const boostrankSite = {
-  ...vonderaSite, site_id: 'b1', domain: 'boostrank.net', niche: 'SEO, GEO & AEO automation platform',
+  ...vonderaSite, site_id: 'b1', domain: 'boostrank.net', chat_id: 2, niche: 'SEO, GEO & AEO automation platform',
   total_pages: 6, page_count: 2, blog_post_count: 4,
   pricing_url_count: 1, comparison_url_count: 1, blog_url_count: 4, faq_url_count: 0,
   language_counts: { en: 4, ar: 2 }, top_titles: BOOSTRANK_TITLES,

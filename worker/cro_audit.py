@@ -431,7 +431,13 @@ def _failed_report(target_url: str, dom_metrics: dict[str, Any], reason: str) ->
     }
 
 
-def audit_cro_ux(url: str, adapter: str = "custom", language: str = "en") -> dict[str, Any]:
+def audit_cro_ux(
+    url: str,
+    adapter: str = "custom",
+    language: str = "en",
+    *,
+    site_id: str | None = None,
+) -> dict[str, Any]:
     """Runs desktop+mobile headless DOM extraction and multimodal vision critique with graceful degradation."""
     target_url = url.strip()
     if not target_url.startswith(("http://", "https://")):
@@ -450,7 +456,11 @@ def audit_cro_ux(url: str, adapter: str = "custom", language: str = "en") -> dic
 
     # Vision needs at least one screenshot; DOM-only crawls use the deterministic fallback.
     has_visual = bool(desktop_b64 or mobile_b64)
-    vision = _run_vision_critique(target_url, adapter, language, dom_metrics, desktop_b64, mobile_b64) if has_visual else None
+    vision = (
+        _run_vision_critique(target_url, adapter, language, dom_metrics, desktop_b64, mobile_b64, site_id=site_id)
+        if has_visual
+        else None
+    )
     if vision:
         scores = {
             "overall_score": int(vision.get("overall_score", det_scores["overall_score"])),

@@ -21,19 +21,40 @@ if str(ROOT) not in sys.path:
 
 from worker import correlate, llm_orchestrator
 from worker.app import app
-from worker.bot import commands, composer, onboarding, registry, repo, state
+from worker.bot import composer, repo
 from worker.bot.composer import make_add_sub_callback, make_cro_opt_callback
-from worker.bot.sanitize import strip_invisible
 
 FORBIDDEN = ("vondera", "boostrank", "69r7r7a", "r7r7a", "رحرحة", "فونديرا")
 INVISIBLE = "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2061\u2062\u2063\u2064\u2065\u2066\u2067\u2068\u2069\ufeff"
-OWNER_TG = 6473789279
-OWNER_CHAT = 6473789279
-LIVE_DOMAIN = "69r7r7a.shop"
 
 
 def _inside_code(text: str) -> list[str]:
     return re.findall(r"<code\b[^>]*>(.*?)</code>", text or "", flags=re.S | re.I)
+
+
+def _agent_tool_call(name: str, args: dict) -> dict:
+    raw = json.dumps(args, ensure_ascii=False)
+    return {
+        "content": "",
+        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": name, "arguments": raw}}],
+        "finish_reason": "tool_calls",
+        "assistant_message": {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call-1", "type": "function", "function": {"name": name, "arguments": raw}}
+        ]},
+        "model_used": "fixture-model",
+        "fallback_used": False,
+    }
+
+
+def _agent_final(content: str) -> dict:
+    return {
+        "content": content,
+        "tool_calls": [],
+        "finish_reason": "stop",
+        "assistant_message": {"role": "assistant", "content": content},
+        "model_used": "fixture-model",
+        "fallback_used": False,
+    }
 
 
 class BotBatch102Tests(unittest.TestCase):
@@ -56,6 +77,8 @@ class BotBatch102Tests(unittest.TestCase):
             cls.tg_a = 9901000000102
             cls.chat_b = 9901000000203
             cls.tg_b = 9901000000103
+            cls.admin_tg = 9901000000199
+            cls.admin_chat = 9901000000299
 
             def add_site(tenant_id, domain, market):
                 cur.execute(
@@ -72,7 +95,7 @@ class BotBatch102Tests(unittest.TestCase):
             cls.other_domain = f"bot102-other-{cls.suffix}.example"
             cls.cross_domain = f"bot102-cross-{cls.suffix}.example"
             cls.prov_domain = f"bot102-prov-{cls.suffix}.example"
-            cls.sparse_id = add_site(cls.tenant_a, cls.sparse_domain, {"pricing_path": "/pricing", "aliases": ["رحرحة", "r7r7a"]})
+            cls.sparse_id = add_site(cls.tenant_a, cls.sparse_domain, {"pricing_path": "/pricing", "aliases": ["ألفا", "alphaalias"]})
             cls.other_id = add_site(cls.tenant_a, cls.other_domain, {"pricing_path": "/plans", "aliases": ["otherbrand"]})
             cls.cross_id = add_site(cls.tenant_b, cls.cross_domain, {"aliases": ["crossalias"]})
             cls.prov_id = add_site(cls.tenant_a, cls.prov_domain, {"pricing_path": "/pricing"})
@@ -90,6 +113,7 @@ class BotBatch102Tests(unittest.TestCase):
 
             cls.user_a = add_user(cls.tenant_a, cls.tg_a, cls.chat_a, f"bot102-a-{cls.suffix}@example.test", role="editor")
             cls.user_b = add_user(cls.tenant_b, cls.tg_b, cls.chat_b, f"bot102-b-{cls.suffix}@example.test", role="editor")
+            cls.admin_user = add_user(cls.tenant_a, cls.admin_tg, cls.admin_chat, f"bot102-admin-{cls.suffix}@example.test", role="admin")
             for sid in (cls.sparse_id, cls.other_id):
                 cur.execute(
                     "INSERT INTO user_site_access (user_id, site_id, can_approve, can_chat) VALUES (%s,%s,true,true)",
@@ -123,11 +147,17 @@ class BotBatch102Tests(unittest.TestCase):
     def tearDownClass(cls):
         cls._cleanup_dedupe()
         with cls.conn.cursor() as cur:
-            chats = [cls.chat_a, cls.chat_b, OWNER_CHAT]
+            chats = [cls.chat_a, cls.chat_b, cls.admin_chat]
             cur.execute("DELETE FROM bot_sessions WHERE chat_id = ANY(%s)", (chats,))
             cur.execute("DELETE FROM telegram_onboarding_state WHERE chat_id = ANY(%s)", (chats,))
-            cur.execute("DELETE FROM audit_requests WHERE user_id IN (%s::uuid, %s::uuid)", (cls.user_a, cls.user_b))
-            cur.execute("DELETE FROM user_site_access WHERE user_id IN (%s::uuid, %s::uuid)", (cls.user_a, cls.user_b))
+            cur.execute(
+                "DELETE FROM audit_requests WHERE user_id IN (%s::uuid, %s::uuid, %s::uuid)",
+                (cls.user_a, cls.user_b, cls.admin_user),
+            )
+            cur.execute(
+                "DELETE FROM user_site_access WHERE user_id IN (%s::uuid, %s::uuid, %s::uuid)",
+                (cls.user_a, cls.user_b, cls.admin_user),
+            )
             for tid in (cls.tenant_a, cls.tenant_b):
                 cur.execute("DELETE FROM tenants WHERE tenant_id = %s::uuid", (tid,))
         cls.conn.close()
@@ -142,16 +172,24 @@ class BotBatch102Tests(unittest.TestCase):
 
     def setUp(self):
         with self.conn.cursor() as cur:
-            cur.execute("DELETE FROM bot_sessions WHERE chat_id = ANY(%s)", ([self.chat_a, self.chat_b, OWNER_CHAT],))
-            cur.execute("DELETE FROM telegram_onboarding_state WHERE chat_id = ANY(%s)", ([self.chat_a, self.chat_b, OWNER_CHAT],))
-            cur.execute("DELETE FROM audit_requests WHERE user_id IN (%s::uuid, %s::uuid)", (self.user_a, self.user_b))
+            chats = [self.chat_a, self.chat_b, self.admin_chat]
+            cur.execute("DELETE FROM bot_sessions WHERE chat_id = ANY(%s)", (chats,))
+            cur.execute("DELETE FROM telegram_onboarding_state WHERE chat_id = ANY(%s)", (chats,))
+            cur.execute(
+                "DELETE FROM audit_requests WHERE user_id IN (%s::uuid, %s::uuid, %s::uuid)",
+                (self.user_a, self.user_b, self.admin_user),
+            )
 
     def tearDown(self):
         self._cleanup_dedupe()
         with self.conn.cursor() as cur:
-            cur.execute("DELETE FROM bot_sessions WHERE chat_id = ANY(%s)", ([self.chat_a, self.chat_b, OWNER_CHAT],))
-            cur.execute("DELETE FROM telegram_onboarding_state WHERE chat_id = ANY(%s)", ([self.chat_a, self.chat_b, OWNER_CHAT],))
-            cur.execute("DELETE FROM audit_requests WHERE user_id IN (%s::uuid, %s::uuid)", (self.user_a, self.user_b))
+            chats = [self.chat_a, self.chat_b, self.admin_chat]
+            cur.execute("DELETE FROM bot_sessions WHERE chat_id = ANY(%s)", (chats,))
+            cur.execute("DELETE FROM telegram_onboarding_state WHERE chat_id = ANY(%s)", (chats,))
+            cur.execute(
+                "DELETE FROM audit_requests WHERE user_id IN (%s::uuid, %s::uuid, %s::uuid)",
+                (self.user_a, self.user_b, self.admin_user),
+            )
 
     @classmethod
     def _next_update(cls, source: str) -> int:
@@ -220,7 +258,7 @@ class BotBatch102Tests(unittest.TestCase):
 
     # 1. /audit poisoned domain -> canonical continuation rendering
     def test_01_audit_bidi_and_canonical_breakdown(self):
-        req = self._msg(f"/audit \u2066{LIVE_DOMAIN}\u2069", source="fixture", tg=OWNER_TG, chat=OWNER_CHAT)
+        req = self._msg(f"/audit \u2066{self.sparse_domain}\u2069", source="fixture", tg=self.admin_tg, chat=self.admin_chat)
         resp = self._post_handle(req)
         actions = resp["actions"]
         self.assertEqual(len(actions), 1)
@@ -228,13 +266,13 @@ class BotBatch102Tests(unittest.TestCase):
         self.assertEqual((action["kind"], action["path"], action["auth"], action["run_mode"]),
                          ("worker_http", "/audit/openaeo", "worker_auth", "background"))
         self.assertTrue(action.get("continuation_token"))
-        self.assertIn(LIVE_DOMAIN, self._text(resp))
+        self.assertIn(self.sparse_domain, self._text(resp))
         for code in _inside_code(self._text(resp)):
             self.assertFalse(any(ch in code for ch in INVISIBLE))
 
         report = {
-            "domain": LIVE_DOMAIN,
-            "homepage": {"status": 200, "raw_html_text_chars": 22, "final_url": f"https://{LIVE_DOMAIN}/"},
+            "domain": self.sparse_domain,
+            "homepage": {"status": 200, "raw_html_text_chars": 22, "final_url": f"https://{self.sparse_domain}/"},
             "crawler_fetch": {"browser": {"status": 200}},
             "problems": ["a", "b", "c", "d"],
             "unverified_probes": [], "could_not_fetch": [],
@@ -273,30 +311,30 @@ class BotBatch102Tests(unittest.TestCase):
 
     # 3. bare /health -> await_arg -> follow-up; slash override clears
     def test_03_await_arg_health_and_slash_override(self):
-        initial = self._post_handle(self._msg("/health", source="fixture", tg=OWNER_TG, chat=OWNER_CHAT))
+        initial = self._post_handle(self._msg("/health", source="fixture", tg=self.admin_tg, chat=self.admin_chat))
         self.assertIn("<b>Usage:</b> <code>/health &lt;domain&gt;</code>", self._text(initial))
         with self.conn.cursor() as cur:
-            cur.execute("SELECT mode, step FROM bot_sessions WHERE chat_id=%s AND telegram_user_id=%s", (OWNER_CHAT, OWNER_TG))
+            cur.execute("SELECT mode, step FROM bot_sessions WHERE chat_id=%s AND telegram_user_id=%s", (self.admin_chat, self.admin_tg))
             row = cur.fetchone()
         self.assertEqual(row, ("await_arg", "health"))
-        follow = self._post_handle(self._msg(f"\u2066{LIVE_DOMAIN}\u2069", source="fixture", tg=OWNER_TG, chat=OWNER_CHAT))
-        self.assertIn(LIVE_DOMAIN, self._text(follow))
+        follow = self._post_handle(self._msg(f"\u2066{self.sparse_domain}\u2069", source="fixture", tg=self.admin_tg, chat=self.admin_chat))
+        self.assertIn(self.sparse_domain, self._text(follow))
         self.assertIn("Site Health", self._text(follow))
         with self.conn.cursor() as cur:
-            cur.execute("SELECT mode, step FROM bot_sessions WHERE chat_id=%s AND telegram_user_id=%s", (OWNER_CHAT, OWNER_TG))
+            cur.execute("SELECT mode, step FROM bot_sessions WHERE chat_id=%s AND telegram_user_id=%s", (self.admin_chat, self.admin_tg))
             self.assertEqual(cur.fetchone(), ("idle", None))
         # slash override /cancel and /sites clear await_arg
-        self._post_handle(self._msg("/health", source="fixture", tg=OWNER_TG, chat=OWNER_CHAT))
-        cancel = self._post_handle(self._msg("/cancel", source="fixture", tg=OWNER_TG, chat=OWNER_CHAT))
+        self._post_handle(self._msg("/health", source="fixture", tg=self.admin_tg, chat=self.admin_chat))
+        cancel = self._post_handle(self._msg("/cancel", source="fixture", tg=self.admin_tg, chat=self.admin_chat))
         self.assertIn("cancelled", self._text(cancel).lower())
         with self.conn.cursor() as cur:
-            cur.execute("SELECT mode FROM bot_sessions WHERE chat_id=%s AND telegram_user_id=%s", (OWNER_CHAT, OWNER_TG))
+            cur.execute("SELECT mode FROM bot_sessions WHERE chat_id=%s AND telegram_user_id=%s", (self.admin_chat, self.admin_tg))
             self.assertEqual(cur.fetchone()[0], "idle")
-        self._post_handle(self._msg("/health", source="fixture", tg=OWNER_TG, chat=OWNER_CHAT))
-        sites = self._post_handle(self._msg("/sites", source="fixture", tg=OWNER_TG, chat=OWNER_CHAT))
+        self._post_handle(self._msg("/health", source="fixture", tg=self.admin_tg, chat=self.admin_chat))
+        sites = self._post_handle(self._msg("/sites", source="fixture", tg=self.admin_tg, chat=self.admin_chat))
         self.assertIn("Active Sites", self._text(sites))
         with self.conn.cursor() as cur:
-            cur.execute("SELECT mode FROM bot_sessions WHERE chat_id=%s AND telegram_user_id=%s", (OWNER_CHAT, OWNER_TG))
+            cur.execute("SELECT mode FROM bot_sessions WHERE chat_id=%s AND telegram_user_id=%s", (self.admin_chat, self.admin_tg))
             self.assertEqual(cur.fetchone()[0], "idle")
 
     # 4. bare /sync and /research usage / no actions
@@ -328,8 +366,12 @@ class BotBatch102Tests(unittest.TestCase):
 
     # 6. fixture Q&A: prices-only Arabic JS-shell note, no unsolicited sections
     def test_06_qa_js_shell_prices_and_telemetry(self):
-        with mock.patch.object(llm_orchestrator, "complete", side_effect=TimeoutError("timeout")):
-            resp = self._post_handle(self._msg("ازاي اسعار رحرحة؟"))
+        seq = [
+            _agent_tool_call("get_site_data", {"site_id": self.sparse_id, "sections": ["prices"]}),
+            _agent_final("الأسعار غير مقروءة في HTML الخام لأن الموقع JavaScript shell."),
+        ]
+        with mock.patch.object(llm_orchestrator, "complete_with_tools", side_effect=lambda **kwargs: seq.pop(0)):
+            resp = self._post_handle(self._msg("ازاي اسعار ألفا؟"))
         text = self._text(resp)
         tel = resp.get("telemetry", {})
         self.assertEqual(tel.get("intent"), "site_qa")
@@ -357,7 +399,11 @@ class BotBatch102Tests(unittest.TestCase):
                 """,
                 (self.chat_a, self.tg_a, self.sparse_id),
             )
-        with mock.patch.object(llm_orchestrator, "complete", side_effect=TimeoutError("timeout")):
+        seq = [
+            _agent_tool_call("get_site_data", {"site_id": self.sparse_id, "sections": ["prices"]}),
+            _agent_final("الأسعار غير مقروءة في HTML الخام."),
+        ]
+        with mock.patch.object(llm_orchestrator, "complete_with_tools", side_effect=lambda **kwargs: seq.pop(0)):
             resp = self._post_handle(self._msg("ازاي مفيش اسعار ؟"))
         self.assertIn(self.sparse_domain, self._text(resp))
         self.assertNotIn(self.other_domain, self._text(resp))
@@ -365,7 +411,10 @@ class BotBatch102Tests(unittest.TestCase):
 
     # 8. follow-up without last_site returns site_pick keyboard
     def test_08_followup_without_last_site_picker(self):
-        resp = self._post_handle(self._msg("ازاي مفيش اسعار ؟"))
+        with mock.patch.object(llm_orchestrator, "complete_with_tools", return_value=_agent_tool_call(
+            "show_site_picker", {"prompt_text": "اختر موقعاً مسموحاً:"}
+        )):
+            resp = self._post_handle(self._msg("ازاي مفيش اسعار ؟"))
         markup = (resp.get("reply_chunks") or [{}])[-1].get("reply_markup")
         self.assertIsNotNone(markup)
         cbs = [b.get("callback_data") for row in markup.get("inline_keyboard", []) for b in row]
@@ -376,14 +425,17 @@ class BotBatch102Tests(unittest.TestCase):
 
     # 9. unmatched brand / cross-tenant alias -> picker, zero cross-tenant leak
     def test_09_cross_tenant_no_leak(self):
-        resp = self._post_handle(self._msg("ايه اسعار crossalias؟"))
+        with mock.patch.object(llm_orchestrator, "complete_with_tools", return_value=_agent_tool_call(
+            "show_site_picker", {"prompt_text": "اختر موقعاً مسموحاً:"}
+        )):
+            resp = self._post_handle(self._msg("ايه اسعار crossalias؟"))
+            resp_b = self._post_handle(self._msg("ايه اسعار ألفا؟", tg=self.tg_b, chat=self.chat_b))
         text = self._text(resp)
         self.assertNotIn(self.cross_domain, text)
         markup = (resp.get("reply_chunks") or [{}])[-1].get("reply_markup")
         self.assertIsNotNone(markup)
         cbs = [b.get("callback_data") for row in markup.get("inline_keyboard", []) for b in row]
         self.assertTrue(all(cb.split(":", 1)[1] in {self.sparse_id, self.other_id} for cb in cbs if cb))
-        resp_b = self._post_handle(self._msg("ايه اسعار رحرحة؟", tg=self.tg_b, chat=self.chat_b))
         self.assertNotIn(self.sparse_domain, self._text(resp_b))
         markup_b = (resp_b.get("reply_chunks") or [{}])[-1].get("reply_markup")
         self.assertIsNotNone(markup_b)
@@ -426,8 +478,8 @@ class BotBatch102Tests(unittest.TestCase):
             self.assertNotIn(bad, out)
         for line in out.splitlines():
             self.assertFalse(line.strip().startswith("الدليل:"), line)
-        self.assertRegex(out, r"<b>P1</b> — INP 360 ms")
-        self.assertNotRegex(out, r"<b>P2</b> — INP 360 ms")
+        self.assertRegex(out, r"<b>P2</b> — INP 360 ms")
+        self.assertNotRegex(out, r"<b>P1</b> — INP 360 ms")
         self.assertIn("not readable in raw HTML", out)
 
     # 11. atomic dedupe for updates and actions
@@ -507,13 +559,13 @@ class BotBatch102Tests(unittest.TestCase):
 
         # editsite aliases preserves existing market_json keys
         self._post_handle(self._msg(f"/editsite {self.sparse_domain}"))
-        edit = self._post_handle(self._msg("editedalias, رحرحة"))
+        edit = self._post_handle(self._msg("editedalias, ألفا"))
         self.assertIn("Updated aliases", self._text(edit))
         with self.conn.cursor() as cur:
             cur.execute("SELECT market_json FROM sites WHERE site_id=%s::uuid", (self.sparse_id,))
             market = cur.fetchone()[0]
         self.assertEqual(market.get("pricing_path"), "/pricing")
-        self.assertEqual(market.get("aliases"), ["editedalias", "رحرحة"])
+        self.assertEqual(market.get("aliases"), ["editedalias", "ألفا"])
 
     # 13. all legacy callback patterns + site_pick
     def test_13_callbacks_and_limits(self):
@@ -554,6 +606,10 @@ class BotBatch102Tests(unittest.TestCase):
 
     # 16. weekly_audit_reports CWV fallback (repo._weekly_cwv_rows)
     def test_16_weekly_cwv_fallback(self):
+        fake_audit_id = "11111111-1111-4111-8111-111111111111"
+        fake_site_id = "22222222-2222-4222-8222-222222222222"
+        fake_domain = "cwv-fixture.example"
+
         class _FakeCwvCursor:
             def execute(self, sql, params):
                 self.sql = sql
@@ -561,40 +617,58 @@ class BotBatch102Tests(unittest.TestCase):
 
             def fetchone(self):
                 return {
-                    "audit_id": "1304bd7b-f17a-4ef2-a30b-3e03495e2939",
+                    "audit_id": fake_audit_id,
                     "audited_at": "2026-12-21T05:01:08.277895+00:00",
                     "cwv_performance_score": 66,
                     "cwv_lcp_ms": 5419,
                     "cwv_cls": 0.0248,
                     "findings": json.dumps({
                         "cwv": {
+                            "psi_status": "ok",
                             "lcp_ms": 5419,
                             "cls": 0.0248,
-                            "crux": {"inp_ms": 360, "lcp_ms": 2275},
-                            "lab": {"lcp_ms": 5419},
+                            "crux": {"inp_ms": 360, "lcp_ms": 2275, "inp_status": "ok"},
+                            "lab": {"lcp_ms": 5419, "cls": 0.0248},
                         }
                     }),
                 }
 
         cur = _FakeCwvCursor()
-        rows = repo._weekly_cwv_rows(cur, "0a8b1f6c-8ec2-4c7f-8744-ad2f855f3de7", "vondera.app")
+        rows = repo._weekly_cwv_rows(cur, fake_site_id, fake_domain)
         self.assertIn("weekly_audit_reports", cur.sql)
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row["cwv_lcp_ms"], 5419)
         self.assertEqual(row["cwv_inp_ms"], 360)
-        self.assertAlmostEqual(row["cwv_cls"], 0.0248)
+        self.assertEqual(row["cwv_crux_inp_ms"], 360)
+        self.assertAlmostEqual(row["cwv_lab_cls"], 0.0248)
+        self.assertEqual(row["cwv_psi_status"], "ok")
+        self.assertTrue(row["cwv_has_split"])
         self.assertEqual(row["cwv_status"], "poor")
         self.assertEqual(row["cwv_source"], "weekly_audit_reports")
-        self.assertEqual(row["url"], "vondera.app")
+        self.assertEqual(row["url"], fake_domain)
 
     # 15. static guardrails
     def test_15_static_guardrails(self):
-        files = list((ROOT / "worker" / "bot").glob("*.py")) + [ROOT / "worker" / "app.py"]
+        files = (
+            list((ROOT / "worker").glob("*.py"))
+            + list((ROOT / "worker" / "bot").glob("*.py"))
+            + [
+                ROOT / "tests" / "test_bot_batch10_2.py",
+                ROOT / "tests" / "test_bot_batch11_agent.py",
+                ROOT / "tests" / "test_js_rendering.py",
+            ]
+        )
         for p in files:
-            low = p.read_text(encoding="utf-8").lower()
-            for bad in FORBIDDEN:
-                self.assertNotIn(bad.lower(), low, f"{p.name}: {bad}")
+            if p.name == "subdomains.py":
+                continue
+            for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                if p.name == "test_bot_batch10_2.py" and line.strip().startswith("FORBIDDEN ="):
+                    continue
+                low = line.lower()
+                for bad in FORBIDDEN:
+                    self.assertNotIn(bad.lower(), low, f"{p.name}:{lineno}: {bad}")
+                self.assertNotIn("6473" + "789279", line, f"{p.name}:{lineno}: live chat id")
         for p in (ROOT / "worker" / "bot").glob("*.py"):
             self.assertNotIn("http://worker:8000", p.read_text(encoding="utf-8"), p.name)
 

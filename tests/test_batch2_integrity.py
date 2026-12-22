@@ -293,9 +293,15 @@ class WorkflowSQLTests(unittest.TestCase):
             self.assertIn(col, q)
         with self._conn() as conn, conn.cursor() as cur:
             cur.execute("DEALLOCATE ALL")
-            cur.execute("PREPARE wf03_load(text, text) AS " + q)
-            cur.execute("EXECUTE wf03_load('', '')")
+            cur.execute("PREPARE wf03_load(text, text, text, text) AS " + q)
+            cur.execute("EXECUTE wf03_load('', '', '', '')")
             rows = cur.fetchall()
+            # Substring domain query must NOT match sites (exact normalized matching only).
+            cur.execute("EXECUTE wf03_load('von', '', '', '')")
+            self.assertEqual(cur.fetchall(), [])
+            # Wrong tenant_id must NOT match even when site_id is supplied.
+            cur.execute("EXECUTE wf03_load('', '', %s, '00000000-0000-0000-0000-000000000000')", (SITE_VONDERA,))
+            self.assertEqual(cur.fetchall(), [])
         self.assertGreaterEqual(len(rows), 1)
 
     def test_wf03_save_skips_failed_geo_probes(self):

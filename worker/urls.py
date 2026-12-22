@@ -5,7 +5,7 @@ import re
 from urllib.parse import urljoin, urlparse, urlunparse
 
 # Bidirectional / zero-width / format characters stripped from inbound text/domains.
-INVISIBLE_CHARS_RE = re.compile(r"[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]")
+INVISIBLE_CHARS_RE = re.compile(r"[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]")
 
 
 def strip_invisible(value: str | None) -> str:

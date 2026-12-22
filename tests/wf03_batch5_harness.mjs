@@ -229,4 +229,58 @@ await test('GEO market context: explicit market_json.country wins over detection
   assert.ok(g3.geo_queries.every((q) => !q.includes(' in ')), JSON.stringify(g3.geo_queries));
 });
 
+await test('Batch 11.1: Expand Telegram Chunks reads Format node, preserves chat_id, skips falsy chat_id', async () => {
+  const fmtItems = [
+    { chat_id: 111, chunks: ['part1', 'part2'], summary_html: 'sum1' },
+    { chat_id: null, chunks: ['skip-me'], summary_html: 'skip' },
+    { chat_id: 222, chunks: ['only'], summary_html: 'sum2' },
+  ];
+  const saveOnly = [{ json: { audit_id: 'a1', plan_id: 'p1' } }, { json: { audit_id: 'a2' } }, { json: { audit_id: 'a3' } }];
+  const out = runSync('Expand Telegram Chunks', { 'Format & Chunk Technical Plan': fmtItems }, {}, saveOnly);
+  assert.equal(out.length, 3);
+  assert.deepEqual(out.map((x) => x.json.chat_id), [111, 111, 222]);
+  assert.ok(out[0].json.text.startsWith('[Part 1/2]\n'));
+  assert.ok(out[1].json.text.startsWith('[Part 2/2]\n'));
+  assert.equal(out[2].json.text, 'only');
+});
+
+await test('Batch 11.1: Format & Chunk has no n/ams or N/Ams, escapes lab &amp; field, keeps Lab/CrUX separate, <= 3900 chars', async () => {
+  const psiErr = { error: { code: 429, message: 'Quota exceeded' } };
+  const mErr = merge(site, aeo, psiErr);
+  assert.equal(mErr.cls, null, 'cls must be gated when psiStatus !== ok');
+  const fErr = formatWithPlan(mErr, { executive_summary: 'x\ny', p0_critical: [], p1_high: [], p2_medium: [] });
+  assert.ok(!fErr.summary_html.includes('n/ams'), 'must not contain n/ams');
+  assert.ok(!fErr.summary_html.includes('N/Ams'), 'must not contain N/Ams');
+  assert.ok(fErr.summary_html.includes('lab &amp; field'), 'must escape ampersand');
+  for (const ch of fErr.chunks) assert.ok(ch.length <= 3900);
+
+  const mOk = merge(site, aeo, psiVondera);
+  const fOk = formatWithPlan(mOk, {
+    executive_summary: 'Long summary ' + 'word '.repeat(900),
+    p0_critical: [{ title: 'Slow CrUX LCP', fix: 'Optimize field LCP.' }],
+    p1_high: [],
+    p2_medium: [],
+  });
+  const parsed = JSON.parse(fOk.plan_json);
+  const cruxItem = parsed.p0_critical.find((i) => /CrUX/i.test(i.title));
+  assert.ok(cruxItem && cruxItem.fix.includes('CrUX field LCP 2290 ms'), 'CrUX item must attach CrUX LCP, not Lab LCP');
+  assert.ok(!cruxItem.fix.includes('Lighthouse lab LCP'), 'CrUX item must not be polluted with Lab LCP');
+  assert.ok(!fOk.summary_html.includes('N/Ams'));
+  for (const ch of fOk.chunks) assert.ok(ch.length <= 3900, `chunk too large: ${ch.length}`);
+
+  // Long <i> summary containing &amp; entities across split boundary must keep intact entities & balanced tags.
+  const entitySummary = ('a'.repeat(3770)) + ' &amp; &lt;tag&gt; ' + ('b'.repeat(400));
+  const fEnt = formatWithPlan(mOk, { executive_summary: entitySummary, p0_critical: [], p1_high: [], p2_medium: [] });
+  for (const ch of fEnt.chunks) {
+    assert.ok(ch.length <= 3900, `entity chunk too large: ${ch.length}`);
+    const opensB = (ch.match(/<b>/g) || []).length;
+    const closesB = (ch.match(/<\/b>/g) || []).length;
+    const opensI = (ch.match(/<i>/g) || []).length;
+    const closesI = (ch.match(/<\/i>/g) || []).length;
+    assert.equal(opensB, closesB, 'unbalanced <b> in chunk');
+    assert.equal(opensI, closesI, 'unbalanced <i> in chunk');
+    assert.ok(!/&(?:a|am|amp|l|lt|g|gt)?$/.test(ch.replace(/<\/[bi]>$/, '')), 'truncated HTML entity at chunk boundary');
+  }
+});
+
 console.log(`\n${passed} batch-5 WF03 JS harness tests passed`);

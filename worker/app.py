@@ -27,6 +27,7 @@ from worker.search_connectors import sync_bing_metrics, sync_ga4_metrics, sync_g
 from worker.subdomains import discover_subdomains
 from worker.urls import canonical_url, normalize_domain, same_site_host, strip_invisible
 from worker.audit import run_aeo_audit
+from worker.crawl4ai_client import render_url
 from worker.keyword_research import discover_keywords
 from typing import Any
 
@@ -121,6 +122,8 @@ def sync(req: SyncRequest) -> dict:
     except PlatformError as exc:
         log.warning("sync failed for site %s: %s", site_id, exc)
         raise HTTPException(502, str(exc)) from exc
+    # Batch 11.1: never overwrite raw site_brain_items with JS-rendered DOM.
+    rendered_pages = 0
     prefix = adapter.external_id_prefix
     adapter_allow_delete = bool(getattr(adapter, "allow_delete_on_sync", True))
     sitemap_status = getattr(adapter, "sitemap_status", None)
@@ -151,6 +154,7 @@ def sync(req: SyncRequest) -> dict:
         "prune_reason": (prune_reason if prune_skipped else None),
         "llms_txt_chars": llms_chars,
         "canonical_host": resolved_host,
+        "rendered_pages": rendered_pages,
     }
 
 class PublishRequest(BaseModel):
@@ -487,7 +491,12 @@ def audit_cro_ux_route(req: CroUxAuditRequest) -> dict:
     canonical_host = normalize_domain(site.get("canonical_host") or site["domain"] or "", strip_www=False)
     target_url = _cro_target_url(site, req.url)
     lang = "ar" if (site.get("ar_enabled") and not site.get("en_enabled")) else "en"
-    report = audit_cro_ux(target_url, adapter=site.get("platform_adapter") or "custom", language=lang)
+    report = audit_cro_ux(
+        target_url,
+        adapter=site.get("platform_adapter") or "custom",
+        language=lang,
+        site_id=str(site["site_id"]),
+    )
     report["url"] = canonical_url(report.get("url") or target_url, canonical_host=canonical_host)
     status = str(report.get("audit_status") or "ok")
     audit_id = None
@@ -563,8 +572,91 @@ class OpenAEORequest(BaseModel):
     market: dict[str, Any] | None = None
 
 
-# What the subprocess is allowed to see. It must not inherit VAULT_KEY, PG* or WORKER_TOKEN.
+# What the subprocess is allowed to see. It must not inherit VAULT_KEY, PG*, WORKER_TOKEN or CRAWL4AI_*.
 _SUBPROCESS_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+def _enrich_openaeo_report_with_render(
+    report: dict[str, Any],
+    domain: str,
+    canonical_host: str | None,
+    *,
+    total_budget_sec: float = 25.0,
+    render_fn=None,
+) -> dict[str, Any]:
+    """Attach additive Crawl4AI rendered evidence inside a strict 25s parent budget.
+
+    Never mutates raw ``problems``, ``aeo_surface_score``, or ``aeo_surface_breakdown``.
+    If the total budget is exhausted before all needed renders finish, attaches NO
+    partial rendered evidence so raw findings remain intact.
+    """
+    import time as _time
+    from adapters.shared.openaeo_site_check import extract_page_seo, find_prices, parse_html
+
+    deadline = _time.monotonic() + max(0.0, float(total_budget_sec))
+    safe_host = canonical_host if (canonical_host and same_site_host(canonical_host, domain)) else domain
+    fn = render_fn or render_url
+
+    hp = report.get("homepage") if isinstance(report.get("homepage"), dict) else {}
+    pp = report.get("pricing_page") if isinstance(report.get("pricing_page"), dict) else {}
+    need_home = hp.get("status") == 200 and (
+        bool(report.get("js_shell_suspected")) or int(hp.get("raw_html_text_chars") or 0) < 500
+    )
+    need_pricing = pp.get("status") == 200 and (
+        not (pp.get("prices_in_raw_html") or []) or int(pp.get("raw_html_text_chars") or 0) < 500
+    )
+    if not need_home and not need_pricing:
+        return report
+
+    staged_home: dict[str, Any] | None = None
+    staged_pricing: dict[str, Any] | None = None
+
+    if need_home:
+        remaining = deadline - _time.monotonic()
+        if remaining < 4.0:
+            return report
+        home_url = str(hp.get("final_url") or f"https://{safe_host}/")
+        rendered = fn(home_url, timeout=min(15.0, remaining), max_attempts=1, allowed_host=safe_host)
+        if _time.monotonic() > deadline:
+            return report
+        if not rendered or not rendered.get("html"):
+            # Circuit-break: do not spend extra time on pricing render when Crawl4AI failed.
+            return report
+        rtext, rschema, rcanon = parse_html(rendered["html"])
+        rseo = extract_page_seo(rendered["html"])
+        staged_home = {
+            "status": rendered.get("status_code") or 200,
+            "final_url": rendered.get("final_url") or home_url,
+            "text_chars": len(rtext),
+            "schema_types": rschema,
+            "canonical": rcanon,
+            "title": rseo.get("title") or "",
+            "meta_description": rseo.get("meta_description") or "",
+            "h1": rseo.get("h1") or "",
+        }
+
+    if need_pricing:
+        remaining = deadline - _time.monotonic()
+        if remaining < 4.0:
+            return report
+        pricing_url = str(pp.get("url") or f"https://{safe_host}{pp.get('path') or '/pricing'}")
+        rendered_p = fn(pricing_url, timeout=min(15.0, remaining), max_attempts=1, allowed_host=safe_host)
+        if _time.monotonic() > deadline:
+            return report
+        if rendered_p and rendered_p.get("html"):
+            rp_text, rp_schema, rp_canon = parse_html(rendered_p["html"])
+            staged_pricing = {
+                "rendered_text_chars": len(rp_text),
+                "prices_in_rendered_html": find_prices(rp_text),
+                "rendered_schema_types": rp_schema,
+                "rendered_canonical": rp_canon,
+            }
+
+    if staged_home is not None:
+        report["rendered_homepage"] = staged_home
+    if staged_pricing is not None and isinstance(report.get("pricing_page"), dict):
+        report["pricing_page"].update(staged_pricing)
+    return report
 
 
 @app.post("/audit/openaeo", dependencies=[Depends(require_token)])
@@ -612,9 +704,14 @@ def audit_openaeo(req: OpenAEORequest) -> dict:
         except _sp.TimeoutExpired as exc:
             raise HTTPException(504, "OpenAEO site_check timed out after 60 seconds; try again with crawl=0") from exc
         if proc.returncode != 0 or not out_file.exists():
-            raise HTTPException(502, f"OpenAEO site_check failed: {(proc.stderr or proc.stdout).strip()[:300]}")
+            log.warning("OpenAEO site_check failed for %s: %s", domain, (proc.stderr or proc.stdout).strip()[:400])
+            raise HTTPException(502, "OpenAEO site_check failed")
         report = _json.loads(out_file.read_text(encoding="utf-8"))
     canonical_host = str((report.get("canonical_origin") or {}).get("canonical_host") or "").strip().lower()
+    if canonical_host and not same_site_host(canonical_host, domain):
+        log.warning("Ignoring cross-host canonical_host %s from /audit/openaeo for %s", canonical_host, domain)
+        canonical_host = ""
+    _enrich_openaeo_report_with_render(report, domain, canonical_host or None)
     summary = correlate.compact_openaeo_summary(report)
     if canonical_host:
         try:

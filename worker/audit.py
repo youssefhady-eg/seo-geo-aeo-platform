@@ -4,14 +4,16 @@ from __future__ import annotations
 import json
 import re
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
 
 import httpx
 import trafilatura
 
+from adapters.shared.openaeo_site_check import detect_js_shell
 from worker.safe_http import SafeHTTPError, safe_get
 from worker.urls import canonical_url, normalize_domain, same_site_host
+from worker.crawl4ai_client import html_to_text, render_url
 
 _SKIP_TAGS = ("script", "style", "noscript", "svg", "template")
 
@@ -246,6 +248,7 @@ def run_aeo_audit(
     domain: str,
     transport: httpx.BaseTransport | None = None,
     sample_pages: int = 3,
+    render_fn: Callable[..., dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Runs the live AEO audit and returns a unified, canonicalized payload."""
     bare = normalize_domain(domain)
@@ -289,6 +292,32 @@ def run_aeo_audit(
     result = analyze_html(resp.url, resp.text)
     result["redirect_hops"] = len(redirect_chain)
     result["redirect_chain"] = redirect_chain
+    links_html = resp.text
+    raw_wc = int(result.get("word_count") or 0)
+    raw_text = html_to_text(resp.text)
+    js_shell_raw = detect_js_shell(resp.text, len(raw_text))
+    should_render = raw_wc < 50 or bool(js_shell_raw.get("js_shell_suspected"))
+    if should_render and not (transport is not None and render_fn is None):
+        renderer = render_fn or render_url
+        rendered = renderer(resp.url, timeout=15.0, max_attempts=1, allowed_host=final_host)
+        if rendered and rendered.get("html"):
+            rendered_analysis = analyze_html(str(rendered.get("final_url") or resp.url), rendered["html"])
+            rendered_wc = int(rendered_analysis.get("word_count") or 0)
+            result["rendered_analysis"] = {
+                "url": rendered_analysis.get("url"),
+                "word_count": rendered_wc,
+                "h1_count": rendered_analysis.get("h1_count"),
+                "schema_types": rendered_analysis.get("schema_types"),
+                "title": rendered_analysis.get("title"),
+                "meta_description": rendered_analysis.get("meta_description"),
+                "canonical_url": rendered_analysis.get("canonical_url"),
+                "issues": rendered_analysis.get("issues"),
+            }
+            result["js_shell_suspected"] = bool(
+                js_shell_raw.get("js_shell_suspected")
+                or (rendered_wc >= 150 and rendered_wc >= max(raw_wc * 3, raw_wc + 100))
+            )
+            links_html = rendered["html"]
     if len(redirect_chain) > 1:
         result["issues"].append(f"Multi-hop redirect chain ({len(redirect_chain)} hops) to {resp.url}")
         result["aeo_score"] = max(0, int(result["aeo_score"]) - 5)
@@ -312,7 +341,7 @@ def run_aeo_audit(
         "json_ld_types": result["schema_types"],
     }
     pages = [dict(home_meta, status=200)]
-    for link in _pick_sample_links(resp.url, resp.text, final_host, max(0, min(sample_pages, 5))):
+    for link in _pick_sample_links(resp.url, links_html, final_host, max(0, min(sample_pages, 5))):
         try:
             sub = safe_get(link, timeout=10.0, headers={"User-Agent": "SiteBrain-AuditBot/1.0"},
                            follow_redirects=True, max_redirects=2, transport=transport)

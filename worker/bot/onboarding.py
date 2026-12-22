@@ -18,7 +18,19 @@ DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-
 _CRED_META_KEYS = {"has_cms_write", "has_gsc_read", "has_ga4_read"}
 
 
-def _reply(request_id: str, text: str, *, markup=None, actions=None, answer_callback=None) -> BotResponse:
+_VIEWER_DENY = "⛔ Read-only viewer accounts cannot run this action."
+_OTHER_OWNER_DENY = "⛔ Another user has an active onboarding flow in this chat."
+
+
+def _reply(
+    request_id: str,
+    text: str,
+    *,
+    markup=None,
+    actions=None,
+    answer_callback=None,
+    telemetry: dict[str, Any] | None = None,
+) -> BotResponse:
     chunks = render_chunks(text)
     out = []
     for idx, chunk in enumerate(chunks):
@@ -28,7 +40,17 @@ def _reply(request_id: str, text: str, *, markup=None, actions=None, answer_call
         reply_chunks=out,
         actions=actions or [],
         answer_callback=answer_callback,
+        telemetry=(telemetry if telemetry is not None else {"onboarding": True}),
     )
+
+
+def _flow_owned_by_other(state_row: dict | None, telegram_user_id: int) -> bool:
+    if not isinstance(state_row, dict):
+        return False
+    if str(state_row.get("mode") or "") not in ("add", "edit"):
+        return False
+    owner_tg = int((state_row.get("payload") or {}).get("telegram_user_id") or 0)
+    return owner_tg != 0 and owner_tg != int(telegram_user_id)
 
 
 def _platform_markup() -> InlineKeyboardMarkup:
@@ -107,6 +129,11 @@ def _platform_text(text: str) -> str:
 
 
 def start_addsite(conn, user: dict, chat_id: int, telegram_user_id: int, request_id: str) -> BotResponse:
+    if repo.is_viewer(user):
+        return _reply(request_id, _VIEWER_DENY, telemetry={"viewer_blocked": True})
+    existing = repo.get_onboarding_state(chat_id, conn=conn)
+    if _flow_owned_by_other(existing, telegram_user_id):
+        return _reply(request_id, _OTHER_OWNER_DENY)
     payload = {
         "tenant_id": user.get("tenant_id"),
         "user_id": user.get("user_id"),
@@ -123,11 +150,17 @@ def start_addsite(conn, user: dict, chat_id: int, telegram_user_id: int, request
 
 
 def start_editsite(conn, user: dict, chat_id: int, telegram_user_id: int, domain: str, request_id: str) -> BotResponse:
+    if repo.is_viewer(user):
+        return _reply(request_id, _VIEWER_DENY, telemetry={"viewer_blocked": True})
+    existing = repo.get_onboarding_state(chat_id, conn=conn)
+    if _flow_owned_by_other(existing, telegram_user_id):
+        return _reply(request_id, _OTHER_OWNER_DENY)
     dom = normalize_domain(domain)
     if not dom or not DOMAIN_RE.match(dom):
         return _reply(request_id, "⚠️ Send a valid bare domain, e.g. <code>/editsite example.com</code>.")
     site = repo.get_site_by_domain(dom, tenant_id=str(user.get("tenant_id")), conn=conn)
-    if site is None:
+    permitted_ids = {str(s.get("site_id") or "") for s in repo.get_permitted_sites(user, conn=conn)}
+    if site is None or str(site.get("site_id") or "") not in permitted_ids:
         return _reply(request_id, "⛔ No permitted active site found for that domain.")
     payload = {
         "tenant_id": user.get("tenant_id"),
@@ -146,7 +179,12 @@ def start_editsite(conn, user: dict, chat_id: int, telegram_user_id: int, domain
     )
 
 
-def cancel(conn, chat_id: int, telegram_user_id: int, request_id: str) -> BotResponse:
+def cancel(conn, chat_id: int, telegram_user_id: int, request_id: str, user: dict | None = None) -> BotResponse:
+    if user is not None and repo.is_viewer(user):
+        return _reply(request_id, _VIEWER_DENY, telemetry={"viewer_blocked": True})
+    existing = repo.get_onboarding_state(chat_id, conn=conn)
+    if _flow_owned_by_other(existing, telegram_user_id):
+        return _reply(request_id, _OTHER_OWNER_DENY)
     repo.delete_onboarding_state(chat_id, conn=conn)
     state.clear_session_mode(conn, chat_id, telegram_user_id)
     return _reply(request_id, "❌ Action cancelled.")
@@ -195,7 +233,17 @@ def _provision_action(payload: dict[str, Any], platform: str, creds: dict | None
     )
 
 
-def _complete_add(conn, user: dict, chat_id: int, payload: dict[str, Any], platform: str, creds: dict | None, request_id: str) -> BotResponse:
+def _complete_add(
+    conn,
+    user: dict,
+    chat_id: int,
+    payload: dict[str, Any],
+    platform: str,
+    creds: dict | None,
+    request_id: str,
+    *,
+    telemetry: dict[str, Any] | None = None,
+) -> BotResponse:
     action = _provision_action(payload, platform, creds, chat_id, user, request_id)
     repo.delete_onboarding_state(chat_id, conn=conn)
     dom = payload.get("domain") or ""
@@ -204,10 +252,15 @@ def _complete_add(conn, user: dict, chat_id: int, payload: dict[str, Any], platf
         request_id,
         f"⏳ Provisioning {code_chip(dom)} ({escape_html(platform)}, {note})…",
         actions=[action],
+        telemetry=telemetry,
     )
 
 
 def handle_text(conn, user: dict, chat_id: int, telegram_user_id: int, state_row: dict, text: str, request_id: str) -> BotResponse:
+    if repo.is_viewer(user):
+        return _reply(request_id, _VIEWER_DENY, telemetry={"viewer_blocked": True})
+    if _flow_owned_by_other(state_row, telegram_user_id):
+        return _reply(request_id, _OTHER_OWNER_DENY)
     mode = str(state_row.get("mode") or "add")
     step = str(state_row.get("step") or "")
     payload = dict(state_row.get("payload") or {})
@@ -230,7 +283,8 @@ def handle_text(conn, user: dict, chat_id: int, telegram_user_id: int, state_row
         if not site_id:
             site = repo.get_site_by_domain(payload.get("domain", ""), tenant_id=str(user.get("tenant_id")), conn=conn)
             site_id = site.get("site_id") if site else None
-        if not site_id:
+        permitted_ids = {str(s.get("site_id") or "") for s in repo.get_permitted_sites(user, conn=conn)}
+        if not site_id or str(site_id) not in permitted_ids:
             repo.delete_onboarding_state(chat_id, conn=conn)
             return _reply(request_id, "⛔ Site not found or not permitted.")
         repo.update_site_aliases(str(site_id), aliases, conn=conn)
@@ -328,6 +382,7 @@ def handle_text(conn, user: dict, chat_id: int, telegram_user_id: int, state_row
                 "⚠️ <b>Invalid credentials format.</b>\n"
                 f"Send a JSON object with your <b>{escape_html(plat)}</b> credentials, e.g. "
                 f"<code>{escape_html(_cred_example(plat))}</code>.\nOr type <code>skip</code> to use public crawl (no credentials).",
+                telemetry={"onboarding": True, "sensitive": True},
             )
         creds = info.get("creds") if info["kind"] == "ok" else None
         effective = plat if creds else "custom"
@@ -335,7 +390,10 @@ def handle_text(conn, user: dict, chat_id: int, telegram_user_id: int, state_row
             cur = payload.get("current_sub") or {}
             payload = dict(payload)
             payload["domain"] = cur.get("domain") or payload.get("domain")
-        return _complete_add(conn, user, chat_id, payload, effective, creds, request_id)
+        return _complete_add(
+            conn, user, chat_id, payload, effective, creds, request_id,
+            telemetry={"onboarding": True, "sensitive": True},
+        )
     if step == "provisioning":
         return _reply(request_id, "⏳ Provisioning is already in progress. Please wait for the result.")
     repo.delete_onboarding_state(chat_id, conn=conn)
@@ -352,14 +410,18 @@ def handle_callback(
     parts: list[str],
     request_id: str,
 ) -> BotResponse:
+    if repo.is_viewer(user):
+        return _reply(request_id, _VIEWER_DENY, telemetry={"viewer_blocked": True})
     action = str(action or "")
     if action == "confirm_addsite":
         return start_addsite(conn, user, chat_id, telegram_user_id, request_id)
     if action == "confirm_editsite":
         return start_editsite(conn, user, chat_id, telegram_user_id, parts[1] if len(parts) > 1 else "", request_id)
     if action == "confirm_cancel":
-        return cancel(conn, chat_id, telegram_user_id, request_id)
+        return cancel(conn, chat_id, telegram_user_id, request_id, user=user)
     if action == "onb_plat":
+        if _flow_owned_by_other(state_row, telegram_user_id):
+            return _reply(request_id, _OTHER_OWNER_DENY)
         if not state_row or state_row.get("step") != "platform":
             return _reply(request_id, "No active platform selection.")
         payload = dict(state_row.get("payload") or {})
@@ -372,6 +434,9 @@ def handle_callback(
         repo.upsert_onboarding_state(chat_id, state_row.get("mode") or "add", "aliases", payload, conn=conn)
         return _reply(request_id, "<b>Step 6/7 — Aliases (optional)</b>\nSend comma/newline-separated aliases or <code>skip</code>.")
     if action == "add_sub":
+        existing = repo.get_onboarding_state(chat_id, conn=conn)
+        if _flow_owned_by_other(existing, telegram_user_id):
+            return _reply(request_id, _OTHER_OWNER_DENY)
         sub = normalize_domain(parts[1] if len(parts) > 1 else "")
         adapter = (parts[2] if len(parts) > 2 else "custom").lower()
         root = normalize_domain(parts[3] if len(parts) > 3 else "")
@@ -396,6 +461,8 @@ def handle_callback(
             "ℹ️ Legacy <code>sub_toggle</code> callback is a no-op; use <code>sub_continue</code> or <code>sub_skip</code>.",
         )
     if action in ("sub_continue", "sub_skip"):
+        if _flow_owned_by_other(state_row, telegram_user_id):
+            return _reply(request_id, _OTHER_OWNER_DENY)
         if not state_row or state_row.get("step") != "subdomains_select":
             return _reply(request_id, "No active subdomain selection.")
         payload = dict(state_row.get("payload") or {})

@@ -105,11 +105,6 @@ def set_session_mode(
                            WHEN NOT (EXCLUDED.payload ? 'recent_turns') AND bot_sessions.payload ? 'recent_turns'
                                THEN jsonb_build_object('recent_turns', bot_sessions.payload->'recent_turns')
                            ELSE '{}'::jsonb
-                       END
-                       || CASE
-                           WHEN NOT (EXCLUDED.payload ? 'last_reply_meta') AND bot_sessions.payload ? 'last_reply_meta'
-                               THEN jsonb_build_object('last_reply_meta', bot_sessions.payload->'last_reply_meta')
-                           ELSE '{}'::jsonb
                        END,
                    updated_at = NOW()
              WHERE (%s::text IS NULL OR bot_sessions.mode = %s)
@@ -136,9 +131,6 @@ def clear_session_mode(conn, chat_id: int, telegram_user_id: int) -> bool:
                                   ELSE '{}'::jsonb END)
                             || (CASE WHEN payload ? 'recent_turns'
                                      THEN jsonb_build_object('recent_turns', payload->'recent_turns')
-                                     ELSE '{}'::jsonb END)
-                            || (CASE WHEN payload ? 'last_reply_meta'
-                                     THEN jsonb_build_object('last_reply_meta', payload->'last_reply_meta')
                                      ELSE '{}'::jsonb END)
                    END,
                    updated_at = NOW()
@@ -258,7 +250,7 @@ def _clean_recent_text(text, max_chars: int) -> str:
     return value
 
 
-def _filter_recent_turns(turns, ttl_minutes: int = 15, max_turns: int = 6) -> list[dict]:
+def _filter_recent_turns(turns, ttl_minutes: int = 15, max_turns: int = 10) -> list[dict]:
     if not isinstance(turns, list):
         return []
     now = datetime.now(timezone.utc)
@@ -302,7 +294,7 @@ def get_recent_turns(conn, chat_id: int, user_id: int, ttl_minutes: int = 15) ->
     payload = row.get("payload") if row else None
     if not isinstance(payload, dict):
         return []
-    return _filter_recent_turns(payload.get("recent_turns"), ttl_minutes=ttl_minutes, max_turns=6)
+    return _filter_recent_turns(payload.get("recent_turns"), ttl_minutes=ttl_minutes, max_turns=10)
 
 
 def append_recent_turn(
@@ -312,8 +304,8 @@ def append_recent_turn(
     role: str,
     text: str,
     intent: str | None = None,
-    max_turns: int = 6,
-    max_chars: int = 400,
+    max_turns: int = 10,
+    max_chars: int = 600,
     ttl_minutes: int = 15,
 ) -> bool:
     """Append one sanitized conversational turn while preserving all other payload keys/state."""
@@ -364,65 +356,27 @@ def append_recent_turn(
     return True
 
 
-def get_last_reply_meta(conn, chat_id: int, user_id: int) -> dict | None:
-    with _cursor(conn) as cur:
-        cur.execute(
-            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s",
-            (int(chat_id), int(user_id)),
-        )
-        row = cur.fetchone()
-    payload = row.get("payload") if row else None
-    meta = payload.get("last_reply_meta") if isinstance(payload, dict) else None
-    return dict(meta) if isinstance(meta, dict) else None
-
-
-def record_reply_meta(
-    conn,
-    chat_id: int,
-    user_id: int,
-    intent: str,
-    reason: str | None = None,
-    domain: str | None = None,
-    site_id: str | None = None,
-    updated_at: str | None = None,
-) -> bool:
-    """Store metadata for the latest handled reply without touching site context or pending modes."""
-    meta = {
-        "intent": str(intent or "out_of_scope"),
-        "reason": str(reason) if reason else None,
-        "domain": str(domain) if domain else None,
-        "site_id": str(site_id) if site_id else None,
-        "updated_at": str(updated_at or datetime.now(timezone.utc).isoformat()),
-    }
-    with _cursor(conn) as cur:
-        cur.execute(
-            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s FOR UPDATE",
-            (int(chat_id), int(user_id)),
-        )
-        row = cur.fetchone()
-        if row:
-            cur.execute(
-                """
-                UPDATE bot_sessions
-                   SET payload = CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END
-                                 || jsonb_build_object('last_reply_meta', %s::jsonb)
-                 WHERE chat_id = %s AND telegram_user_id = %s
-                """,
-                (json.dumps(meta, ensure_ascii=False), int(chat_id), int(user_id)),
-            )
-        else:
-            cur.execute(
-                """
-                INSERT INTO bot_sessions (chat_id, telegram_user_id, payload)
-                VALUES (%s, %s, jsonb_build_object('last_reply_meta', %s::jsonb))
-                ON CONFLICT (chat_id, telegram_user_id) DO UPDATE
-                   SET payload = CASE WHEN jsonb_typeof(bot_sessions.payload) = 'object'
-                                      THEN bot_sessions.payload ELSE '{}'::jsonb END
-                                 || jsonb_build_object('last_reply_meta', EXCLUDED.payload->'last_reply_meta')
-                """,
-                (int(chat_id), int(user_id), json.dumps(meta, ensure_ascii=False)),
-            )
-    return True
+def safe_append_recent_turn(conn, chat_id: int, user_id: int, role: str, text: str, **kwargs) -> bool:
+    """Savepoint-guarded wrapper around append_recent_turn so failures never abort outer tx."""
+    use_sp = not bool(getattr(conn, "autocommit", False))
+    try:
+        if use_sp:
+            with _cursor(conn) as cur:
+                cur.execute("SAVEPOINT sp_recent_turn")
+        ok = append_recent_turn(conn, chat_id, user_id, role, text, **kwargs)
+        if use_sp:
+            with _cursor(conn) as cur:
+                cur.execute("RELEASE SAVEPOINT sp_recent_turn")
+        return bool(ok)
+    except Exception:
+        if use_sp:
+            try:
+                with _cursor(conn) as cur:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_recent_turn")
+                    cur.execute("RELEASE SAVEPOINT sp_recent_turn")
+            except Exception:
+                pass
+        return False
 
 
 def get_active_last_site(
@@ -467,9 +421,13 @@ def has_active_onboarding(conn, chat_id: int) -> bool:
 
 
 def _continuation_key() -> bytes:
-    secret = os.environ.get("WORKER_TOKEN") or os.environ.get("VAULT_KEY")
+    secret = (
+        os.environ.get("BOT_CONTINUATION_SECRET")
+        or os.environ.get("VAULT_KEY")
+        or os.environ.get("WORKER_TOKEN")
+    )
     if not secret:
-        raise RuntimeError("continuation signing requires WORKER_TOKEN or VAULT_KEY")
+        raise RuntimeError("continuation signing requires BOT_CONTINUATION_SECRET, VAULT_KEY, or WORKER_TOKEN")
     return hmac.new(secret.encode("utf-8"), _CONTINUATION_DOMAIN, hashlib.sha256).digest()
 
 
@@ -523,12 +481,10 @@ __all__ = [
     "clear_session_mode",
     "get_active_last_site",
     "get_last_context_meta",
-    "get_last_reply_meta",
     "get_recent_turns",
     "get_session",
     "has_active_onboarding",
     "mark_dedupe_done",
-    "record_reply_meta",
     "record_site_context",
     "release_dedupe",
     "set_session_mode",

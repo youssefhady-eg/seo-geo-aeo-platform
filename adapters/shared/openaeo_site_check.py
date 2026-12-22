@@ -71,7 +71,7 @@ CTX = ssl.create_default_context()
 # request it makes (the site, redirects, sitemap entries, subdomains) must stay on public addresses.
 # The check is made on the address the socket actually connected to, before any request is sent,
 # so redirects and DNS rebinding cannot reach internal services.
-INVISIBLE_RE = re.compile(r"[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]")
+INVISIBLE_RE = re.compile(r"[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]")
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
 def strip_invisible(value):

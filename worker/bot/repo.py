@@ -92,6 +92,12 @@ def _cwv_status(lcp: Any, inp: Any, cls: Any) -> str:
     return "good"
 
 
+def is_viewer(user: dict[str, Any] | None) -> bool:
+    """Return True strictly for non-platform-admin viewer accounts."""
+    u = user or {}
+    return str(u.get("role") or "").strip().lower() == "viewer" and not bool(u.get("is_platform_admin"))
+
+
 def _weekly_cwv_rows(cur, site_id: str, domain: str = "") -> list[dict[str, Any]]:
     """Fallback CWV source: latest weekly_audit_reports findings.cwv / columns."""
     cur.execute(
@@ -129,42 +135,70 @@ def _weekly_cwv_rows(cur, site_id: str, domain: str = "") -> list[dict[str, Any]
         except (TypeError, ValueError):
             return None
 
-    lcp = _num(row.get("cwv_lcp_ms"))
-    if lcp is None:
-        lcp = _num(cwv.get("lcp_ms"))
-    if lcp is None:
-        lcp = _num(lab.get("lcp_ms"))
-    inp = _num(crux.get("inp_ms"))
-    if inp is None:
-        inp = _num(lab.get("inp_ms"))
-    cls = _num(row.get("cwv_cls"))
-    if cls is None:
-        cls = _num(cwv.get("cls"))
-    if lcp is None and inp is None and cls is None:
+    psi_status = str(cwv.get("psi_status") or "ok").strip().lower()
+    psi_ok = psi_status == "ok"
+
+    lab_lcp = (_num(lab.get("lcp_ms")) if lab.get("lcp_ms") is not None else _num(row.get("cwv_lcp_ms"))) if psi_ok else None
+    lab_inp = _num(lab.get("inp_ms")) if psi_ok else None
+    lab_cls = (_num(lab.get("cls")) if lab.get("cls") is not None else _num(row.get("cwv_cls"))) if psi_ok else None
+    lab_tbt = _num(lab.get("tbt_ms")) if psi_ok else None
+    lab_ttfb = _num(lab.get("ttfb_ms")) if psi_ok else None
+    lab_perf = (_num(lab.get("perf")) if lab.get("perf") is not None else _num(row.get("cwv_performance_score"))) if psi_ok else None
+
+    raw_crux_inp = _num(crux.get("inp_ms"))
+    inp_status = str(crux.get("inp_status") or ("ok" if raw_crux_inp is not None else "crux_no_data")).strip().lower()
+    crux_lcp = _num(crux.get("lcp_ms"))
+    crux_inp = None if inp_status == "crux_no_data" else raw_crux_inp
+    crux_cls = _num(crux.get("cls"))
+
+    has_any_metric = any(
+        v is not None
+        for v in (lab_lcp, lab_cls, lab_inp, lab_tbt, lab_ttfb, lab_perf, crux_lcp, crux_cls, crux_inp)
+    )
+    if psi_ok and not has_any_metric:
         return []
+
+    has_crux = any(v is not None for v in (crux_lcp, crux_inp, crux_cls))
+    if not psi_ok and not has_crux:
+        cwv_status = "unverified"
+    elif not psi_ok:
+        cwv_status = _cwv_status(crux_lcp, crux_inp, crux_cls)
+    else:
+        status_rank = {"good": 0, "needs_improvement": 1, "poor": 2}
+        lab_status = _cwv_status(lab_lcp, None, lab_cls)
+        crux_status = _cwv_status(crux_lcp, crux_inp, crux_cls) if has_crux else "good"
+        cwv_status = max((lab_status, crux_status), key=lambda s: status_rank.get(s, 0))
+
+    lcp_summary = (lab_lcp if lab_lcp is not None else crux_lcp) if psi_ok else crux_lcp
+    cls_summary = (lab_cls if lab_cls is not None else crux_cls) if psi_ok else crux_cls
+    # Never fall back CrUX/summary INP to Lighthouse lab INP.
+    inp_summary = crux_inp
+
     audited_at = row.get("audited_at")
     metric_date = audited_at.date() if hasattr(audited_at, "date") else audited_at
     return [{
         "metric_id": None,
         "url": domain or "",
         "metric_date": metric_date,
-        "cwv_lcp_ms": lcp,
-        "cwv_inp_ms": inp,
-        "cwv_cls": cls,
-        "cwv_status": _cwv_status(lcp, inp, cls),
+        "cwv_lcp_ms": lcp_summary,
+        "cwv_inp_ms": inp_summary,
+        "cwv_cls": cls_summary,
+        "cwv_status": cwv_status,
+        "cwv_psi_status": psi_status,
+        "cwv_has_split": True,
         "cwv_source": "weekly_audit_reports",
         "audit_id": row.get("audit_id"),
-        "cwv_performance_score": row.get("cwv_performance_score"),
-        "cwv_lab_lcp_ms": _num(lab.get("lcp_ms")) if lab.get("lcp_ms") is not None else _num(row.get("cwv_lcp_ms")),
-        "cwv_lab_inp_ms": _num(lab.get("inp_ms")),
-        "cwv_lab_cls": _num(lab.get("cls")) if lab.get("cls") is not None else _num(row.get("cwv_cls")),
-        "cwv_lab_tbt_ms": _num(lab.get("tbt_ms")),
-        "cwv_lab_ttfb_ms": _num(lab.get("ttfb_ms")),
-        "cwv_lab_perf": _num(lab.get("perf")) if lab.get("perf") is not None else _num(row.get("cwv_performance_score")),
-        "cwv_crux_lcp_ms": _num(crux.get("lcp_ms")),
-        "cwv_crux_inp_ms": _num(crux.get("inp_ms")),
-        "cwv_crux_cls": _num(crux.get("cls")),
-        "cwv_crux_inp_status": crux.get("inp_status"),
+        "cwv_performance_score": _num(row.get("cwv_performance_score")) if psi_ok else None,
+        "cwv_lab_lcp_ms": lab_lcp,
+        "cwv_lab_inp_ms": lab_inp,
+        "cwv_lab_cls": lab_cls,
+        "cwv_lab_tbt_ms": lab_tbt,
+        "cwv_lab_ttfb_ms": lab_ttfb,
+        "cwv_lab_perf": lab_perf,
+        "cwv_crux_lcp_ms": crux_lcp,
+        "cwv_crux_inp_ms": crux_inp,
+        "cwv_crux_cls": crux_cls,
+        "cwv_crux_inp_status": inp_status,
         "cwv_crux_overall_category": crux.get("overall_category"),
     }]
 
@@ -785,22 +819,34 @@ def get_status_summary(user: dict[str, Any], conn=None) -> dict[str, Any]:
         cur.execute(
             """
             SELECT COALESCE(SUM(l.prompt_tokens + l.completion_tokens), 0) AS tokens,
+                   COALESCE(SUM(l.prompt_tokens + l.completion_tokens) FILTER (WHERE l.site_id IS NULL), 0) AS unscoped_tokens,
                    COUNT(*) AS calls,
                    COUNT(*) FILTER (WHERE l.fallback_used) AS fallbacks,
                    COALESCE(ROUND(SUM(l.estimated_cost_usd)::numeric, 4), 0) AS cost_usd
               FROM llm_usage_logs l
+              JOIN users u ON u.user_id = %s::uuid AND u.is_active
              WHERE l.created_at >= date_trunc('month', NOW())
-               AND l.site_id IN (
-                   SELECT s.site_id FROM sites s JOIN users u ON u.user_id = %s::uuid
-                    WHERE s.is_active AND (u.is_platform_admin OR (s.tenant_id = u.tenant_id AND (
-                        u.role IN ('owner', 'admin')
-                        OR EXISTS (SELECT 1 FROM user_site_access usa WHERE usa.user_id = u.user_id AND usa.site_id = s.site_id AND usa.can_chat)
-                    )))
+               AND (
+                   l.site_id IN (
+                       SELECT s.site_id FROM sites s
+                        WHERE s.is_active AND (u.is_platform_admin OR (s.tenant_id = u.tenant_id AND (
+                            u.role IN ('owner', 'admin')
+                            OR EXISTS (SELECT 1 FROM user_site_access usa WHERE usa.user_id = u.user_id AND usa.site_id = s.site_id AND usa.can_chat)
+                        )))
+                   )
+                   OR (
+                       l.site_id IS NULL AND (
+                           l.workflow_name ~ ('[|]u:' || u.user_id::text || '([|]|$)')
+                           OR (u.role IN ('owner', 'admin') AND l.workflow_name ~ ('[|]t:' || u.tenant_id::text || '([|]|$)'))
+                           OR u.is_platform_admin
+                       )
+                   )
                )
             """,
             (uid,),
         )
         llm = dict(cur.fetchone() or {})
+        unscoped_tokens = int(llm.pop("unscoped_tokens", 0) or 0)
         cur.execute(
             """
             SELECT COALESCE(SUM(s.monthly_token_cap), 0) AS cap
@@ -814,11 +860,18 @@ def get_status_summary(user: dict[str, Any], conn=None) -> dict[str, Any]:
             (uid,),
         )
         cap = int(cur.fetchone()["cap"] or 0)
+    from worker.llm_orchestrator import _fallback_caps
+
+    user_cap, tenant_cap, _global_cap = _fallback_caps()
+    role = str(user.get("role") or "").strip().lower()
+    fallback_token_cap = tenant_cap if (bool(user.get("is_platform_admin")) or role in ("owner", "admin")) else user_cap
     return {
         "calendar": calendar if isinstance(calendar, dict) else {},
         "stuck": stuck,
         "llm_month": llm,
         "token_cap": cap,
+        "unscoped_tokens": unscoped_tokens,
+        "fallback_token_cap": fallback_token_cap,
     }
 
 
@@ -840,6 +893,7 @@ __all__ = [
     "get_user_by_telegram",
     "grant_user_site_access",
     "insert_draft",
+    "is_viewer",
     "reject_draft",
     "resolve_undo_snapshot",
     "update_site_aliases",
