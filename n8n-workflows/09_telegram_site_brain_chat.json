@@ -140,8 +140,10 @@
           "name": "Telegram Bot"
         }
       },
-      "retryOnFail": false,
-      "onError": "continueRegularOutput"
+      "retryOnFail": true,
+      "onError": "continueRegularOutput",
+      "maxTries": 3,
+      "waitBetweenTries": 1500
     },
     {
       "parameters": {
@@ -214,8 +216,10 @@
           "name": "Telegram Bot"
         }
       },
-      "retryOnFail": false,
-      "onError": "continueRegularOutput"
+      "retryOnFail": true,
+      "onError": "continueRegularOutput",
+      "maxTries": 3,
+      "waitBetweenTries": 1500
     },
     {
       "parameters": {
@@ -448,8 +452,10 @@
           "name": "Telegram Bot"
         }
       },
-      "retryOnFail": false,
-      "onError": "continueRegularOutput"
+      "retryOnFail": true,
+      "onError": "continueRegularOutput",
+      "maxTries": 3,
+      "waitBetweenTries": 1500
     },
     {
       "parameters": {
