@@ -374,6 +374,20 @@ def _safe_failure(request_id: str, message: str) -> BotResponse:
     return make_response(request_id, message)
 
 
+def _record_action_result_turn(conn, token: dict, resp: BotResponse) -> None:
+    chat_id = token.get("chat_id")
+    tg_uid = token.get("telegram_user_id")
+    if chat_id is None or tg_uid is None:
+        return
+    text = "\n".join(str(chunk.text or "") for chunk in (resp.reply_chunks or []) if str(chunk.text or "").strip()).strip()
+    if not text:
+        return
+    state.safe_append_recent_turn(
+        conn, int(chat_id), int(tg_uid), "assistant", text,
+        max_turns=10, max_chars=2000,
+    )
+
+
 def handle_action_result(req: BotActionResultRequest, conn=None) -> BotResponse:
     request_id = uuid.uuid4().hex
     key = f"act:{req.action_id}"
@@ -398,6 +412,7 @@ def handle_action_result(req: BotActionResultRequest, conn=None) -> BotResponse:
                 resp = make_response(request_id, composer.format_audit_report(report, domain=str(token.get("domain") or "")))
             else:
                 resp = _safe_failure(request_id, f"⚠️ Request did not complete ({req.status}). Please try again later.")
+            _record_action_result_turn(c, token, resp)
             state.mark_dedupe_done(c, key)
             if own:
                 c.commit()
@@ -458,6 +473,7 @@ def handle_action_result(req: BotActionResultRequest, conn=None) -> BotResponse:
                 resp = _safe_failure(request_id, "⛔ Provisioning failed: the created site could not be verified for this tenant.")
         else:
             resp = _safe_failure(request_id, "⚠️ Unknown action continuation.")
+        _record_action_result_turn(c, token, resp)
         state.mark_dedupe_done(c, key)
         if own:
             c.commit()

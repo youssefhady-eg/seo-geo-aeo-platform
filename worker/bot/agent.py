@@ -28,6 +28,11 @@ MAX_HISTORY_TURNS = 10
 MAX_TURN_CHARS = 600
 _TASK = "tier_bot_agent"
 _WORKFLOW = "wf09_bot_agent"
+_FOLLOWUP_EXPLANATION_RE = re.compile(
+    r"^\s*(?:اشرح(?:لي|ه|ها|هم)?|وضح(?:لي)?|فسر(?:لي)?|بس\s*كده|ايه\s*كمان|إيه\s*كمان|ليه|إزاي|ازاي|"
+    r"why|how|explain|what\s+else|is\s+that\s+all|continue|go\s+on|كمل)\b",
+    re.IGNORECASE,
+)
 _ALLOWED_SECTIONS = ("prices", "issues", "cwv", "telemetry", "health")
 _ALLOWED_COMMANDS = ("health", "audit", "sync", "report", "discover", "cro")
 _COMMAND_RE = re.compile(r"(?<![\w/.-])/([A-Za-z0-9_]+)(?![\w/.-])")
@@ -604,6 +609,7 @@ def run_agent(
         if isinstance(item, dict) and item.get("role") in ("user", "assistant") and str(item.get("text") or "").strip()
     ]
     language = composer.detect_language(clean)
+    followup_explanation = bool(history) and bool(_FOLLOWUP_EXPLANATION_RE.match(clean))
     allowed_commands = {str(name).lower() for name in registry.command_names()}
     domains = _permitted_domains(permitted)
     active_id = active_last or active_site_id or state.get_active_last_site(conn, ctx.chat_id, ctx.telegram_user_id)
@@ -697,7 +703,12 @@ def run_agent(
         remaining = deadline - time.monotonic()
         if remaining < 1.0:
             break
-        use_tool_choice = "none" if (steps == MAX_STEPS and bool(tool_names) and remaining >= 2.0) else "auto"
+        use_tool_choice = (
+            "none"
+            if (followup_explanation and steps == 1)
+            or (steps == MAX_STEPS and bool(tool_names) and remaining >= 2.0)
+            else "auto"
+        )
         try:
             result = llm_orchestrator.complete_with_tools(
                 task=_TASK,

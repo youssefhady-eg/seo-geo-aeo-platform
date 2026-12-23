@@ -546,6 +546,31 @@ class AgentTests(unittest.TestCase):
         sys_msgs = [m for m in captured[0]["messages"] if m.get("role") == "system"]
         self.assertTrue(any("<quoted_message>" in str(m.get("content") or "") for m in sys_msgs))
 
+    def test_02c_followup_explanation_does_not_dispatch_command(self):
+        state.safe_append_recent_turn(
+            self.conn, self.chat, self.tg, "assistant",
+            "CRO / UX Audit — alpha.example\nOverall: 25/100 · CTA 30 · UX 20",
+            max_turns=10, max_chars=2000,
+        )
+        captured = []
+        def fake(**kwargs):
+            captured.append(kwargs)
+            return _final("النتيجة 25/100 وسببها ضعف الـ CTA والـ UX.")
+        with mock.patch.object(llm_orchestrator, "complete_with_tools", side_effect=fake):
+            resp = self.client.post("/bot/handle", headers=self.headers, json=self._msg("اشرحلي"))
+        self.assertEqual(resp.status_code, 200, resp.text[:400])
+        self.assertEqual(captured[0].get("tool_choice"), "none")
+        self.assertEqual(resp.json().get("telemetry", {}).get("tool_calls"), [])
+        self.assertIn("25/100", self._text(resp.json()))
+
+    def test_02d_action_result_is_saved_for_followup_context(self):
+        resp = commands.make_response("action-test", "<b>CRO audit saved</b>")
+        service._record_action_result_turn(
+            self.conn, {"chat_id": self.chat, "telegram_user_id": self.tg}, resp,
+        )
+        turns = state.get_recent_turns(self.conn, self.chat, self.tg)
+        self.assertTrue(any("CRO audit saved" in str(t.get("text") or "") for t in turns if t.get("role") == "assistant"))
+
     def test_03_unnamed_brand_uses_picker_even_with_active_site(self):
         state.touch_last_site(self.conn, self.chat, self.tg, self.sparse_id)
         calls = []
