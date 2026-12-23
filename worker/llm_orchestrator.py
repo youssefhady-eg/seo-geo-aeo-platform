@@ -417,7 +417,13 @@ def _execute_completion(
     t0 = time.monotonic()
     call_deadline = (t0 + max(0.0, float(timeout_sec))) if timeout_sec is not None else None
 
-    for idx, model in enumerate(chain):
+    # A single-model profile still gets one immediate retry on transient upstream failures
+    # (503/429/timeout) before surfacing an outage to the user.
+    attempt_chain = list(chain)
+    if len(attempt_chain) == 1:
+        attempt_chain.append(attempt_chain[0])
+
+    for idx, model in enumerate(attempt_chain):
         remaining = (call_deadline - time.monotonic()) if call_deadline is not None else None
         if remaining is not None and remaining < 1.0:
             last_err = "deadline exceeded"

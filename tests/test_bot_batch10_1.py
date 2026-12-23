@@ -89,6 +89,33 @@ class SurfaceBreakdownTests(unittest.TestCase):
         self.assertTrue(summary["js_shell_suspected"])
         self.assertEqual(len(summary["js_shell_reasons"]), 2)
 
+    def test_openaeo_actual_raw_problem_is_not_misclassified_as_crawler(self):
+        report = {
+            "domain": "alpha.example",
+            "homepage": {"status": 200, "raw_html_text_chars": 22, "schema_types": [], "canonical": None},
+            "crawler_fetch": {"Browser": {"status": 200}},
+            "problems": [
+                "Homepage raw HTML has only 22 characters of text. AI crawlers that don't run JavaScript see an almost empty page.",
+                "No JSON-LD structured data on the homepage (Organization or another appropriate schema for the site type).",
+                "No canonical tag on the homepage.",
+                "No sitemap found (checked robots.txt and /sitemap.xml).",
+            ],
+            "unverified_probes": [], "could_not_fetch": [],
+            "llms_txt": {"status": 404, "present": False, "unverified": False},
+            "llms_full_txt": {"status": 404, "present": False, "unverified": False},
+            "js_shell_suspected": True,
+        }
+        b = correlate.openaeo_surface_breakdown(report)
+        self.assertEqual(b["score"], 29.5)
+        self.assertEqual(b["grade"], "F")
+        self.assertEqual(b["categories"]["content_availability"]["score"], 0.0)
+        self.assertEqual(b["categories"]["structured_data"]["score"], 6.0)
+        self.assertEqual(b["categories"]["canonical_indexability"]["score"], 3.0)
+        self.assertEqual(b["categories"]["geo_discovery"]["score"], 6.0)
+        self.assertEqual(b["categories"]["rendering_fallback"]["score"], 4.5)
+        raw_findings = [f for f in b["findings"] if f["category"] == "content_availability" and "raw html" in f["message"].lower()]
+        self.assertEqual(len(raw_findings), 1)
+
     def test_caps_and_failed_probe(self):
         report = {
             "homepage": {"status": 200, "raw_html_text_chars": 500},

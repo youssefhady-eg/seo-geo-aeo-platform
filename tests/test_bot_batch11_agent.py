@@ -164,6 +164,33 @@ class OrchestratorToolTests(unittest.TestCase):
         self.assertTrue(all("openrouter/free" not in c["json"]["model"] for c in _FakeClient.calls))
         self.assertEqual(log.call_args.kwargs["status"], "ok")
 
+    def test_complete_with_tools_retries_single_model_on_503(self):
+        _FakeClient.responses = [
+            _FakeResponse(503, {"error": "unavailable"}),
+            _FakeResponse(200, {
+                "choices": [{"message": {"role": "assistant", "content": "retry answer"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+            }),
+        ]
+        with mock.patch.dict(os.environ, {
+            "LLM_API_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "LLM_API_KEY": "unit-test-gemini-key",
+            "OPENROUTER_API_KEY": "",
+            "LLM_MODE": "free",
+            "LLM_FREE_MODEL": "gemini-3.5-flash-lite",
+            "LLM_PROFILES_JSON": json.dumps({"tier_bot_agent": ["gemini-3.5-flash-lite"]}),
+        }, clear=False), \
+             mock.patch.object(llm_orchestrator.httpx, "Client", _FakeClient), \
+             mock.patch.object(llm_orchestrator, "_get_site_llm_governance", return_value=("free", None, 0)), \
+             mock.patch.object(llm_orchestrator, "_log_usage"):
+            result = llm_orchestrator.complete_with_tools(
+                task="tier_bot_agent",
+                messages=[{"role": "user", "content": "q"}],
+                tools=[{"type": "function", "function": {"name": "get_command_catalog", "parameters": {"type": "object"}}}],
+            )
+        self.assertEqual(result["content"], "retry answer")
+        self.assertEqual(len(_FakeClient.calls), 2)
+
     def test_complete_still_returns_legacy_shape(self):
         _FakeClient.responses = [_FakeResponse(200, {
             "choices": [{"message": {"role": "assistant", "content": "legacy"}, "finish_reason": "stop"}],

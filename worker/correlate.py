@@ -498,6 +498,8 @@ def _classify_surface_problem(text: str) -> tuple[str, str, str]:
         return "geo_discovery", "low", "problem_llms_full"
     if "llms" in low:
         return "geo_discovery", "medium", "problem_llms_txt"
+    if any(k in low for k in ("raw html", "characters of text", "almost empty", "javascript shell", "js shell", "spa")):
+        return "content_availability", "critical", "problem_raw_content"
     if any(k in low for k in ("crawler", "gptbot", "cdn", "firewall", "challenge", "block")):
         critical = any(k in low for k in ("block", "challenge", "403", "401", "406"))
         return "geo_discovery", ("critical" if critical else "high"), "problem_crawler"
@@ -507,8 +509,6 @@ def _classify_surface_problem(text: str) -> tuple[str, str, str]:
         return "canonical_indexability", "medium", "problem_sitemap"
     if any(k in low for k in ("robots", "noindex", "redirect")):
         return "canonical_indexability", "high", "problem_indexability"
-    if any(k in low for k in ("raw html", "characters of text", "almost empty", "javascript shell", "js shell", "spa")):
-        return "content_availability", "critical", "problem_raw_content"
     if any(k in low for k in ("prices", "pricing")):
         return "content_availability", "medium", "problem_pricing_content"
     if any(k in low for k in ("h1", "title", "meta description", "thin content")):
