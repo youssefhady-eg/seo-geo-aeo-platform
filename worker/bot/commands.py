@@ -370,6 +370,9 @@ def _cmd_health(ctx: CommandContext, args: str) -> BotResponse:
     result["backlink_summary"] = repo.get_site_backlink_summary(
         site["site_id"], tenant_id=site.get("tenant_id"), conn=ctx.conn
     )
+    result["visibility_summary"] = repo.get_site_visibility_summary(
+        site["site_id"], tenant_id=site.get("tenant_id"), conn=ctx.conn
+    )
     _touch(ctx, site)
     return make_response(ctx.request_id, composer.format_health_report(result))
 

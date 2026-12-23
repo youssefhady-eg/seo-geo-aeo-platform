@@ -40,6 +40,9 @@ SOURCE_RELIABILITY_DEFAULTS: dict[str, str] = {
     "first_party_backlinks": "proxy",
     "common_crawl_backlinks": "proxy",
     "focused_backlink_crawler": "proxy",
+    "gsc_query_analytics": "authoritative",
+    "searxng_visibility": "proxy",
+    "openserp": "proxy",
 }
 
 _SENSITIVE_QUERY_KEYS = frozenset({
@@ -532,7 +535,7 @@ def reserve_quota_slot(
             opened.close()
     except Exception as exc:
         log.warning("reserve_quota_slot(%s) failed: %s", src, type(exc).__name__)
-        if src == "psi_lighthouse":
+        if src in ("psi_lighthouse", "gsc_query_analytics", "searxng_visibility"):
             return {
                 "allowed": False,
                 "reason": "quota_check_failed",
@@ -1154,6 +1157,43 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       WHERE status IN ('completed', 'partial', 'failed')
                         AND completed_at IS NOT NULL
                         AND completed_at < NOW() - INTERVAL '365 days'
+                      LIMIT %s
+                 )
+                """,
+            ),
+            (
+                "gsc_positions_deleted",
+                """
+                DELETE FROM gsc_query_positions
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM gsc_query_positions
+                      WHERE metric_date < CURRENT_DATE - 180
+                      LIMIT %s
+                 )
+                """,
+            ),
+            (
+                "visibility_snapshots_deleted",
+                """
+                DELETE FROM geo_visibility_snapshots
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM geo_visibility_snapshots
+                      WHERE observed_at < NOW() - INTERVAL '90 days'
+                      LIMIT %s
+                 )
+                """,
+            ),
+            (
+                "visibility_targets_deleted",
+                """
+                DELETE FROM visibility_targets
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM visibility_targets
+                      WHERE is_active = FALSE
+                        AND updated_at < NOW() - INTERVAL '180 days'
                       LIMIT %s
                  )
                 """,

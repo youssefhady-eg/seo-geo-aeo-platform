@@ -227,6 +227,25 @@ def format_health_report(
                 lines.append(f"موثوقية Boost&amp;Rank [proxy]: <b>{escape_html(bl_score)}/100</b> ({bl_status}، {bl_refs} نطاق محيل)")
             else:
                 lines.append(f"Boost&amp;Rank Authority [proxy]: <b>{escape_html(bl_score)}/100</b> ({bl_status}, {bl_refs} ref domains)")
+    vis = r.get("visibility_summary") if isinstance(r.get("visibility_summary"), dict) else {}
+    vg = vis.get("gsc") if isinstance(vis.get("gsc"), dict) else {}
+    vs = vis.get("searxng_proxy") if isinstance(vis.get("searxng_proxy"), dict) else {}
+    if int(vg.get("queries_count") or 0) > 0:
+        q_cnt = int(vg.get("queries_count") or 0)
+        avg_pos = escape_html(vg.get("weighted_position")) if vg.get("weighted_position") is not None else unv
+        top10 = int(vg.get("top_10_count") or 0)
+        if ar:
+            lines.append(f"ظهور GSC [authoritative]: <b>{q_cnt}</b> كلمة · متوسط ترتيب <b>{avg_pos}</b> · {top10} ضمن أول 10")
+        else:
+            lines.append(f"GSC Visibility [authoritative]: <b>{q_cnt}</b> queries · avg pos <b>{avg_pos}</b> · {top10} top-10 (lag ~2d)")
+    if int(vs.get("proxy_snapshots") or 0) > 0:
+        vis_pct = escape_html(vs.get("visibility_rate_pct")) if vs.get("visibility_rate_pct") is not None else unv
+        found_c = int(vs.get("site_found_count") or 0)
+        chk_c = int(vs.get("proxy_snapshots") or 0)
+        if ar:
+            lines.append(f"ظهور SearXNG [proxy، ليس ترتيب جوجل]: <b>{vis_pct}%</b> ({found_c}/{chk_c} كلمة)")
+        else:
+            lines.append(f"SearXNG Visibility [proxy, not Google rank]: <b>{vis_pct}%</b> ({found_c}/{chk_c} queries)")
     return "\n".join(lines)
 
 
@@ -1027,11 +1046,15 @@ def render_site_fact_card(
             merged_h = dict(health_data)
             if not merged_h.get("backlink_summary") and isinstance(context.get("backlink_summary"), dict):
                 merged_h["backlink_summary"] = context["backlink_summary"]
+            if not merged_h.get("visibility_summary") and isinstance(context.get("visibility_summary"), dict):
+                merged_h["visibility_summary"] = context["visibility_summary"]
             lines.append(format_health_report(merged_h, lang=reply_language, include_header=False))
         else:
             fallback_h: dict[str, Any] = {"domain": dom, "health": {}}
             if isinstance(context.get("backlink_summary"), dict) and context["backlink_summary"]:
                 fallback_h["backlink_summary"] = context["backlink_summary"]
+            if isinstance(context.get("visibility_summary"), dict) and context["visibility_summary"]:
+                fallback_h["visibility_summary"] = context["visibility_summary"]
             lines.append(format_health_report(fallback_h, lang=reply_language, include_header=False))
     return "\n".join(lines)
 
@@ -1082,6 +1105,9 @@ def site_fact_summary(
     bl_sum = context.get("backlink_summary") if isinstance(context.get("backlink_summary"), dict) else {}
     if bl_sum:
         summary["backlinks"] = dict(bl_sum)
+    vis_sum = context.get("visibility_summary") if isinstance(context.get("visibility_summary"), dict) else {}
+    if vis_sum:
+        summary["visibility"] = dict(vis_sum)
     if "prices" in requested:
         summary["prices"] = [
             {

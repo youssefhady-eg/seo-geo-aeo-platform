@@ -1209,3 +1209,224 @@ def backlinks_authority_recompute(req: BacklinkAuthorityRecomputeRequest) -> dic
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
     return authority.recompute_site_authority(site, edges_path=req.edges_path)
+
+
+# --- Phase B #3: Visibility & Rank Worker (excluded from Telegram ALLOWED_WORKER_PATHS) ---
+
+
+class VisibilityTargetsSeedRequest(BaseModel):
+    site_id: UUID
+    sources: list[str] = Field(default_factory=lambda: ["gsc", "content_calendar", "site_brain"])
+    extra_queries: list[str] = Field(default_factory=list, max_length=25)
+    locale: str | None = Field(default=None, max_length=16)
+    country: str | None = Field(default=None, min_length=2, max_length=3)
+
+
+class VisibilityGscSyncRequest(BaseModel):
+    site_id: UUID
+    days: int = Field(default=7, ge=1, le=90)
+    dimension_grain: Literal["full", "compact"] = "full"
+    search_type: Literal["web", "image", "video", "news"] = "web"
+
+
+class VisibilitySearxngRunRequest(BaseModel):
+    site_id: UUID
+    limit: int = Field(default=15, ge=1, le=25)
+    engines: list[str] | None = Field(default=None, max_length=5)
+    force_refresh: bool = False
+
+
+def _load_visibility_site(site_id: str) -> dict[str, Any]:
+    site = store.load_site(site_id)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    return site
+
+
+@app.get("/visibility/site/{site_id}/summary", dependencies=[Depends(require_token)])
+def visibility_site_summary(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+    dimension_grain: str = Query(default="full"),
+    search_type: str = Query(default="web"),
+) -> dict:
+    from worker.visibility import reporting
+
+    sid = str(site_id)
+    site = _load_visibility_site(sid)
+    try:
+        return reporting.get_visibility_summary(
+            sid, str(site["tenant_id"]), days=days, dimension_grain=dimension_grain, search_type=search_type
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/visibility/site/{site_id}/gsc-queries", dependencies=[Depends(require_token)])
+def visibility_site_gsc_queries(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+    dimension_grain: str = Query(default="full"),
+    bucket: str | None = None,
+    device: str | None = None,
+    country: str | None = None,
+    search_type: str | None = None,
+    sort: str = "impressions",
+    order: str = "desc",
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.visibility import reporting
+
+    sid = str(site_id)
+    site = _load_visibility_site(sid)
+    try:
+        return reporting.list_gsc_queries(
+            sid,
+            str(site["tenant_id"]),
+            days=days,
+            dimension_grain=dimension_grain,
+            bucket=bucket,
+            device=device,
+            country=country,
+            search_type=search_type,
+            sort=sort,
+            order=order,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/visibility/site/{site_id}/serp-snapshots", dependencies=[Depends(require_token)])
+def visibility_site_serp_snapshots(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+    status: str | None = None,
+    query_type: str | None = None,
+    include_rankings: bool = False,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.visibility import reporting
+
+    sid = str(site_id)
+    site = _load_visibility_site(sid)
+    try:
+        return reporting.list_serp_snapshots(
+            sid,
+            str(site["tenant_id"]),
+            days=days,
+            status=status,
+            query_type=query_type,
+            include_rankings=include_rankings,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/visibility/site/{site_id}/targets", dependencies=[Depends(require_token)])
+def visibility_site_targets(
+    site_id: UUID,
+    is_active: bool | None = None,
+    query_source: str | None = None,
+    query_type: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.visibility import reporting
+
+    sid = str(site_id)
+    site = _load_visibility_site(sid)
+    try:
+        return reporting.list_visibility_targets(
+            sid,
+            str(site["tenant_id"]),
+            is_active=is_active,
+            query_source=query_source,
+            query_type=query_type,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/visibility/targets/seed", dependencies=[Depends(require_token)])
+def visibility_targets_seed(req: VisibilityTargetsSeedRequest) -> dict:
+    from worker.visibility import targets
+
+    sid = str(req.site_id)
+    site = _load_visibility_site(sid)
+    try:
+        return targets.seed_visibility_targets(
+            sid,
+            site,
+            sources=req.sources,
+            extra_queries=req.extra_queries,
+            locale=req.locale,
+            country=req.country,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/visibility/gsc/sync", dependencies=[Depends(require_token)])
+def visibility_gsc_sync(req: VisibilityGscSyncRequest) -> dict:
+    from worker.visibility import VisibilityQuotaError, gsc_queries
+
+    sid = str(req.site_id)
+    site = _load_visibility_site(sid)
+    try:
+        return gsc_queries.sync_gsc_query_positions(
+            sid,
+            site,
+            days=req.days,
+            dimension_grain=req.dimension_grain,
+            search_type=req.search_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except VisibilityQuotaError as exc:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "status": "denied",
+                "reason": exc.reason,
+                "source_key": exc.source_key,
+                "backoff_until": exc.backoff_until,
+                "reliability": "unverified",
+            },
+        )
+
+
+@app.post("/visibility/searxng/run", dependencies=[Depends(require_token)])
+def visibility_searxng_run(req: VisibilitySearxngRunRequest) -> dict:
+    from worker.visibility import VisibilityQuotaError, searxng_runner
+
+    sid = str(req.site_id)
+    site = _load_visibility_site(sid)
+    try:
+        return searxng_runner.run_searxng_visibility(
+            sid,
+            site,
+            limit=req.limit,
+            engines=req.engines,
+            force_refresh=req.force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except VisibilityQuotaError as exc:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "status": "denied",
+                "reason": exc.reason,
+                "source_key": exc.source_key,
+                "backoff_until": exc.backoff_until,
+                "reliability": "unverified",
+            },
+        )

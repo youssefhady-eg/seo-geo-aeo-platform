@@ -460,6 +460,52 @@ def _latest_snapshot(site_id: str, conn=None) -> dict[str, Any] | None:
         return dict(row) if row else None
 
 
+def get_site_visibility_summary(site_id: str, *, tenant_id: str | None = None, conn=None) -> dict[str, Any]:
+    """Read-only compact visibility summary (GSC authoritative + SearXNG proxy). Returns {} if absent."""
+    sid = str(site_id or "").strip()
+    tid = str(tenant_id or "").strip()
+    if not sid:
+        return {}
+    try:
+        from uuid import UUID as _UUID
+
+        _UUID(sid)
+        if tid:
+            _UUID(tid)
+        from worker.visibility import reporting
+
+        if not tid:
+            with _cursor(conn) as cur:
+                cur.execute("SELECT tenant_id::text AS tenant_id FROM sites WHERE site_id = %s::uuid LIMIT 1", (sid,))
+                r = cur.fetchone()
+                tid = str(r["tenant_id"]) if r and r.get("tenant_id") else ""
+        if not tid:
+            return {}
+        data = reporting.get_visibility_summary(sid, tid, days=28, dimension_grain="full", conn=conn)
+        g = data.get("gsc") or {}
+        s = data.get("searxng_proxy") or {}
+        if not g.get("queries_count") and not s.get("proxy_snapshots"):
+            return {}
+        return {
+            "gsc": {
+                "queries_count": int(g.get("queries_count") or 0),
+                "weighted_position": g.get("weighted_position"),
+                "top_10_count": int((g.get("bucket_counts") or {}).get("top_3") or 0)
+                + int((g.get("bucket_counts") or {}).get("top_10") or 0),
+                "reliability": "authoritative",
+            },
+            "searxng_proxy": {
+                "proxy_snapshots": int(s.get("proxy_snapshots") or 0),
+                "unverified_snapshots": int(s.get("unverified_snapshots") or 0),
+                "site_found_count": int(s.get("site_found_count") or 0),
+                "visibility_rate_pct": s.get("visibility_rate_pct"),
+                "reliability": "proxy",
+            },
+        }
+    except Exception:
+        return {}
+
+
 def get_site_backlink_summary(site_id: str, *, tenant_id: str | None = None, conn=None) -> dict[str, Any]:
     """Read-only compact Boost&Rank Authority summary for one site (returns {} if absent)."""
     sid = str(site_id or "").strip()
@@ -655,6 +701,7 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
 
     ctx["provenance"] = provenance.get_site_provenance_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     ctx["backlink_summary"] = get_site_backlink_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
+    ctx["visibility_summary"] = get_site_visibility_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     snap = _latest_snapshot(sid, conn=conn)
     ctx["latest_snapshot"] = snap
     summary = (snap or {}).get("summary") or {}
@@ -970,6 +1017,7 @@ __all__ = [
     "get_site",
     "get_site_by_domain",
     "get_site_context",
+    "get_site_visibility_summary",
     "get_sites_overview",
     "get_status_summary",
     "get_user_by_telegram",
