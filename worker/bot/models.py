@@ -49,6 +49,14 @@ class TelegramChat(BaseModel):
     type: str = "private"
 
 
+class TelegramReplyMessage(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    message_id: int | None = None
+    text: str | None = None
+    caption: str | None = None
+
+
 class TelegramMessage(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -58,6 +66,7 @@ class TelegramMessage(BaseModel):
     date: int
     text: str | None = None
     caption: str | None = None
+    reply_to_message: TelegramReplyMessage | None = None
 
 
 class TelegramCallbackQuery(BaseModel):

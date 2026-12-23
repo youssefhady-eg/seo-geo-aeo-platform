@@ -79,10 +79,24 @@ _VIEWER_READ_ONLY_NOTICE = (
 )
 
 
-def _handle_natural_text(conn, ctx: CommandContext, permitted, text: str, active_last: str | None) -> BotResponse:
+def _extract_quoted_text(req: BotHandleRequest) -> str:
+    msg = req.message
+    if msg is None or msg.reply_to_message is None:
+        return ""
+    reply = msg.reply_to_message
+    return strip_invisible(reply.text or reply.caption or "").strip()[:2000]
+
+
+def _handle_natural_text(
+    conn, ctx: CommandContext, permitted, text: str, active_last: str | None,
+    quoted_text: str | None = None,
+) -> BotResponse:
     if repo.is_viewer(ctx.user):
         return make_response(ctx.request_id, _VIEWER_READ_ONLY_NOTICE, telemetry={"viewer_blocked": True})
-    return agent.run_agent(conn, ctx, permitted, strip_invisible(text or "").strip(), active_last=active_last)
+    return agent.run_agent(
+        conn, ctx, permitted, strip_invisible(text or "").strip(),
+        active_last=active_last, quoted_text=quoted_text,
+    )
 
 
 def _handle_site_pick(conn, request_id, user, permitted, ctx, chat_id, tg_uid, parts):
@@ -275,7 +289,10 @@ def _handle_update_dispatch(conn, req: BotHandleRequest, request_id: str) -> Bot
                 )
 
     active_last = state.get_active_last_site(conn, chat_id, tg_uid)
-    return _handle_natural_text(conn, ctx, permitted, text, active_last)
+    return _handle_natural_text(
+        conn, ctx, permitted, text, active_last,
+        quoted_text=_extract_quoted_text(req),
+    )
 
 
 def _handle_update_impl(conn, req: BotHandleRequest, request_id: str) -> BotResponse:

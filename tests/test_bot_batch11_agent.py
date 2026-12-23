@@ -450,18 +450,21 @@ class AgentTests(unittest.TestCase):
         cls._dedupe_keys.add(f"fx:{uid}")
         return uid
 
-    def _msg(self, text: str) -> dict:
+    def _msg(self, text: str, reply_to: str | None = None) -> dict:
         uid = self._next_update()
+        message = {
+            "message_id": uid % 1000000,
+            "from": {"id": self.tg, "first_name": "Fixture"},
+            "chat": {"id": self.chat, "type": "private"},
+            "date": int(time.time()),
+            "text": text,
+        }
+        if reply_to is not None:
+            message["reply_to_message"] = {"message_id": 42, "text": reply_to}
         return {
             "update_id": uid,
             "source": "fixture",
-            "message": {
-                "message_id": uid % 1000000,
-                "from": {"id": self.tg, "first_name": "Fixture"},
-                "chat": {"id": self.chat, "type": "private"},
-                "date": int(time.time()),
-                "text": text,
-            },
+            "message": message,
         }
 
     def _post(self, text: str) -> dict:
@@ -521,6 +524,27 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(state.get_session(self.conn, self.chat, self.tg)["mode"], "idle")
         self.assertEqual(resp["telemetry"].get("tool_calls"), [])
         self.assertTrue(any("تقدر تبدأ" in str(m.get("content") or "") for m in captured[0]["messages"]))
+
+    def test_02b_quoted_reply_is_forwarded_to_llm(self):
+        captured = []
+        def fake(**kwargs):
+            captured.append(kwargs)
+            return _final("الرسالة دي بتلخص صحة الموقع والمشاكل المقاسة.")
+        quoted = "Site Health — alpha.example\nUnified health: 47.0/100 (Grade F)"
+        resp = None
+        with mock.patch.object(llm_orchestrator, "complete_with_tools", side_effect=fake):
+            resp = self.client.post(
+                "/bot/handle", headers=self.headers,
+                json=self._msg("لا اشرحلي الماسدج دي", reply_to=quoted),
+            )
+        self.assertEqual(resp.status_code, 200, resp.text[:400])
+        body = resp.json()
+        self.assertIn("صحة الموقع", self._text(body))
+        self.assertEqual(body["telemetry"].get("tool_calls"), [])
+        user_msgs = [m for m in captured[0]["messages"] if m.get("role") == "user"]
+        self.assertTrue(any("<quoted_message>" in str(m.get("content") or "") and "Unified health" in str(m.get("content") or "") for m in user_msgs))
+        sys_msgs = [m for m in captured[0]["messages"] if m.get("role") == "system"]
+        self.assertTrue(any("<quoted_message>" in str(m.get("content") or "") for m in sys_msgs))
 
     def test_03_unnamed_brand_uses_picker_even_with_active_site(self):
         state.touch_last_site(self.conn, self.chat, self.tg, self.sparse_id)
