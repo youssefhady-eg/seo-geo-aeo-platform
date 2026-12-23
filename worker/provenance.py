@@ -37,6 +37,7 @@ SOURCE_RELIABILITY_DEFAULTS: dict[str, str] = {
     "axe_accessibility": "proxy",
     "searxng_serp": "proxy",
     "llm_api": "proxy",
+    "geo_llm_probe": "proxy",
     "clarity": "proxy",
     "first_party_rum": "authoritative",
     "first_party_backlinks": "proxy",
@@ -543,6 +544,7 @@ def reserve_quota_slot(
             "searxng_visibility",
             "crawl4ai_render",
             "axe_accessibility",
+            "geo_llm_probe",
         ):
             return {
                 "allowed": False,
@@ -1031,11 +1033,16 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
         "render_queue_deleted": 0,
         "accessibility_audits_deleted": 0,
         "rum_events_deleted": 0,
+        "geo_probes_deleted": 0,
     }
     try:
         rum_retention_days = max(7, min(365, int(os.environ.get("RUM_RETENTION_DAYS", "90"))))
     except (TypeError, ValueError):
         rum_retention_days = 90
+    try:
+        geo_retention_days = max(7, min(365, int(os.environ.get("GEO_PROBE_RETENTION_DAYS", "90"))))
+    except (TypeError, ValueError):
+        geo_retention_days = 90
     with _cursor(conn) as cur:
         cur.execute(
             """
@@ -1283,6 +1290,19 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                  )
                 """,
                 (rum_retention_days, lim),
+            ),
+            (
+                "geo_probes_deleted",
+                """
+                DELETE FROM geo_citation_probes
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM geo_citation_probes
+                      WHERE probed_at < NOW() - make_interval(days => %s)
+                      LIMIT %s
+                 )
+                """,
+                (geo_retention_days, lim),
             ),
         ]
         for key, sql, params in b2_ops:

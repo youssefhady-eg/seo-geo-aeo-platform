@@ -267,6 +267,15 @@ def format_health_report(
             lines.append(f"إتاحة الوصول [proxy، فحص آلي جزئي]: <b>{crit_n}</b> حرج · <b>{ser_n}</b> مهم")
         else:
             lines.append(f"Accessibility [proxy, partial axe-core]: <b>{crit_n}</b> critical · <b>{ser_n}</b> serious")
+    gp = r.get("geo_probe_summary") if isinstance(r.get("geo_probe_summary"), dict) else {}
+    if int(gp.get("valid_probes") or 0) > 0:
+        gp_n = int(gp.get("valid_probes") or 0)
+        gp_m = escape_html(gp.get("mention_rate_pct")) if gp.get("mention_rate_pct") is not None else unv
+        gp_c = escape_html(gp.get("citation_rate_pct")) if gp.get("citation_rate_pct") is not None else unv
+        if ar:
+            lines.append(f"فحص GEO [proxy، بمساعدة LLM]: <b>{gp_m}%</b> ذُكر · <b>{gp_c}%</b> استُشهد به ({gp_n} كلمة)")
+        else:
+            lines.append(f"GEO Probe [proxy, LLM-assisted]: <b>{gp_m}%</b> mentioned · <b>{gp_c}%</b> cited ({gp_n} queries)")
     return "\n".join(lines)
 
 
@@ -1071,6 +1080,8 @@ def render_site_fact_card(
                 merged_h["visibility_summary"] = context["visibility_summary"]
             if not merged_h.get("telemetry_summary") and isinstance(context.get("telemetry_summary"), dict):
                 merged_h["telemetry_summary"] = context["telemetry_summary"]
+            if not merged_h.get("geo_probe_summary") and isinstance(context.get("geo_probe_summary"), dict):
+                merged_h["geo_probe_summary"] = context["geo_probe_summary"]
             lines.append(format_health_report(merged_h, lang=reply_language, include_header=False))
         else:
             fallback_h: dict[str, Any] = {"domain": dom, "health": {}}
@@ -1080,6 +1091,8 @@ def render_site_fact_card(
                 fallback_h["visibility_summary"] = context["visibility_summary"]
             if isinstance(context.get("telemetry_summary"), dict) and context["telemetry_summary"]:
                 fallback_h["telemetry_summary"] = context["telemetry_summary"]
+            if isinstance(context.get("geo_probe_summary"), dict) and context["geo_probe_summary"]:
+                fallback_h["geo_probe_summary"] = context["geo_probe_summary"]
             lines.append(format_health_report(fallback_h, lang=reply_language, include_header=False))
     return "\n".join(lines)
 
@@ -1136,6 +1149,9 @@ def site_fact_summary(
     tel_sum = context.get("telemetry_summary") if isinstance(context.get("telemetry_summary"), dict) else {}
     if tel_sum:
         summary["telemetry"] = dict(tel_sum)
+    gp_sum = context.get("geo_probe_summary") if isinstance(context.get("geo_probe_summary"), dict) else {}
+    if gp_sum:
+        summary["geo_probes"] = dict(gp_sum)
     if "prices" in requested:
         summary["prices"] = [
             {

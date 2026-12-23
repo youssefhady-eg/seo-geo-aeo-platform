@@ -1739,3 +1739,111 @@ def rum_site_summary(
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+# --- Phase B #5: LLM-Assisted GEO Citation Probes (excluded from ALLOWED_WORKER_PATHS) ---
+
+
+class GeoProbeRunRequest(BaseModel):
+    site_id: UUID
+    limit: int = Field(default=5, ge=1, le=10)
+    query_type: Literal["branded", "non_branded"] | None = None
+    device_class: Literal["desktop", "mobile", "tablet"] = "desktop"
+    reuse_serp_snapshot: bool = True
+    force_refresh: bool = False
+
+
+@app.post("/geo/probes/run", dependencies=[Depends(require_token)])
+def geo_probes_run(req: GeoProbeRunRequest) -> dict:
+    from worker.geo import GeoProbeQuotaError, runner
+
+    sid = str(req.site_id)
+    site = _load_b4_site(sid)
+    try:
+        return runner.run_geo_probes(
+            sid,
+            site,
+            limit=req.limit,
+            query_type=req.query_type,
+            device_class=req.device_class,
+            reuse_serp_snapshot=req.reuse_serp_snapshot,
+            force_refresh=req.force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except GeoProbeQuotaError as exc:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "status": "denied",
+                "reason": exc.reason,
+                "source_key": exc.source_key,
+                "backoff_until": exc.backoff_until,
+                "reliability": "unverified",
+            },
+        )
+
+
+@app.get("/geo/probes/site/{site_id}/summary", dependencies=[Depends(require_token)])
+def geo_probes_site_summary(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+) -> dict:
+    from worker.geo import reporting
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    return reporting.get_geo_probe_summary(sid, str(site["tenant_id"]), days=days)
+
+
+@app.get("/geo/probes/site/{site_id}/runs", dependencies=[Depends(require_token)])
+def geo_probes_site_runs(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+    status: str | None = None,
+    query_type: Literal["branded", "non_branded"] | None = None,
+    include_citations: bool = False,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.geo import reporting
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    try:
+        return reporting.list_geo_probe_runs(
+            sid,
+            str(site["tenant_id"]),
+            days=days,
+            status=status,
+            query_type=query_type,
+            include_citations=include_citations,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/geo/probes/site/{site_id}/citations", dependencies=[Depends(require_token)])
+def geo_probes_site_citations(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+    target_only: bool = False,
+    domain: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.geo import reporting
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    return reporting.list_geo_citations(
+        sid,
+        str(site["tenant_id"]),
+        days=days,
+        target_only=target_only,
+        domain=domain,
+        limit=limit,
+        offset=offset,
+    )

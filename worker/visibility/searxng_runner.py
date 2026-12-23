@@ -742,4 +742,397 @@ def run_searxng_visibility(
     return stats
 
 
-__all__ = ["run_searxng_visibility"]
+def fetch_single_searxng_query(
+    site_id: str,
+    site: dict[str, Any],
+    target_row: dict[str, Any],
+    *,
+    run_id: str | None = None,
+    engines: list[str] | None = None,
+    force_refresh: bool = False,
+    http_get: Any = None,
+    conn: Any = None,
+) -> dict[str, Any]:
+    """Fetch, validate, and snapshot one SearXNG query for reuse by Phase B #5 GEO probes.
+
+    Never raises ``VisibilityQuotaError`` — on quota/backoff denial returns
+    ``status='rate_limited'`` with ``error_code=reason``.
+    """
+    cfg = visibility_config()
+    base = _validate_searxng_base(cfg["searxng_url"])
+    allowed_set = set(cfg["searxng_engines"]) & ALLOWED_ENGINES
+    if engines is not None:
+        engines_sorted = sorted({str(e).strip().lower() for e in engines if str(e).strip().lower() in allowed_set})
+        if not engines_sorted:
+            raise ValueError("No allowed SearXNG engines requested")
+    else:
+        engines_sorted = sorted(allowed_set)
+
+    sid = str(site_id)
+    tid = str(site["tenant_id"])
+    domain = str(site.get("domain") or "")
+    canonical_host = site.get("canonical_host") or None
+    site_host = normalize_domain(canonical_host or domain)
+    mj = site.get("market_json") if isinstance(site.get("market_json"), dict) else {}
+    eff_run_id = str(run_id or uuid.uuid4().hex[:16])[:64]
+    getter = http_get or (lambda u: safe_get(u, timeout=10.0, allow_private=True, follow_redirects=False))
+
+    target_id = str(target_row.get("target_id")) if target_row.get("target_id") else None
+    q_text = str(target_row["query_text"])
+    q_hash = str(target_row["query_hash"])
+    q_type = str(target_row.get("query_type") or "non_branded")
+    locale = str(target_row.get("locale") or "en")
+    country = str(target_row.get("country") or "ZZZ")
+
+    def _out(
+        status: str,
+        *,
+        snapshot_id: str | None = None,
+        error_code: str | None = None,
+        http_status: int | None = None,
+        latency_ms: int = 0,
+        fetch_id: str | None = None,
+        rankings: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "snapshot_id": snapshot_id,
+            "status": status,
+            "error_code": error_code,
+            "http_status": http_status,
+            "latency_ms": latency_ms,
+            "fetch_id": fetch_id,
+            "rankings": list(rankings or []),
+        }
+
+    cache_key = provenance.compute_cache_key(
+        tid,
+        sid,
+        SEARXNG_SOURCE_KEY,
+        f"/q/{q_hash}",
+        strategy=",".join(engines_sorted),
+        locale=locale,
+    )
+    if not force_refresh:
+        cached = provenance.get_cached_fetch(cache_key, conn=conn)
+        if cached and isinstance(cached.get("cached_payload"), dict):
+            cp = cached["cached_payload"]
+            raw_res = [r for r in (cp.get("results") or []) if isinstance(r, dict)]
+            unresp = list(cp.get("unresponsive_engines") or [])
+            eng_resp = list(cp.get("engines_responded") or [])
+            rankings, found, best_r, best_u, brand_m, comps = _extract_rankings(
+                raw_res, site_host=site_host, domain=domain, market_json=mj
+            )
+            with provenance._cursor(conn) as cur:
+                snap_id = _persist_snapshot(
+                    cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                    query_text=q_text, query_hash=q_hash, query_type=q_type,
+                    locale=locale, country=country,
+                    engines_requested=engines_sorted, engines_responded=eng_resp,
+                    unresponsive_engines=unresp, status="cached", reliability_label="proxy",
+                    total_results=len(raw_res), site_found=found, best_proxy_rank=best_r,
+                    best_proxy_url=best_u, brand_mentioned=brand_m, top_competitor_domains=comps,
+                    fetch_id=cached.get("fetch_id"), rankings=rankings,
+                )
+            return _out("cached", snapshot_id=snap_id, fetch_id=cached.get("fetch_id"), rankings=rankings)
+
+    quota = provenance.reserve_quota_slot(
+        SEARXNG_SOURCE_KEY,
+        tenant_id=tid,
+        site_id=sid,
+        global_daily_limit=cfg["searxng_global_daily_cap"],
+        site_daily_limit=cfg["searxng_site_daily_cap"],
+        conn=conn,
+    )
+    if not quota.get("allowed"):
+        q_reason = str(quota.get("reason") or "quota_check_failed")
+        gap_code = _quota_gap_code(q_reason)
+        provenance.upsert_data_gap(
+            tenant_id=tid, site_id=sid, source_key=SEARXNG_SOURCE_KEY,
+            gap_code=gap_code, severity="warning",
+            message=f"SearXNG single-query fetch denied ({q_reason}).", conn=conn,
+        )
+        return _out(
+            "rate_limited",
+            error_code=q_reason,
+            http_status=429 if q_reason == "quota_exceeded" else 503,
+        )
+
+    params = urllib.parse.urlencode({
+        "q": q_text,
+        "format": "json",
+        "language": locale,
+        "engines": ",".join(engines_sorted),
+    })
+    req_url = f"{base}/search?{params}"
+    t0 = time.monotonic()
+    try:
+        resp = getter(req_url)
+    except (UnsafeURLError, SafeHTTPError, Exception) as exc:
+        is_to = "timeout" in type(exc).__name__.lower() or "timeout" in str(exc).lower()
+        st = "timeout" if is_to else "error"
+        latency_ms = max(0, int((time.monotonic() - t0) * 1000))
+        provenance.record_quota_outcome(SEARXNG_SOURCE_KEY, status=st, tenant_id=tid, site_id=sid, error_code=type(exc).__name__, conn=conn)
+        fid = provenance.record_fetch(
+            source_key=SEARXNG_SOURCE_KEY, status=st, tenant_id=tid, site_id=sid,
+            target_key=provenance.sanitize_target_key(q_text, max_len=200),
+            reliability_label="unverified", error_code=type(exc).__name__,
+            error_detail=provenance.sanitize_error_detail(str(exc)), latency_ms=latency_ms, conn=conn,
+        )
+        provenance.upsert_data_gap(
+            tenant_id=tid, site_id=sid, source_key=SEARXNG_SOURCE_KEY,
+            gap_code="searxng_probe_failed", severity="warning",
+            message=f"SearXNG visibility probe failed ({type(exc).__name__}).", last_fetch_id=fid, conn=conn,
+        )
+        with provenance._cursor(conn) as cur:
+            snap_id = _persist_snapshot(
+                cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                query_text=q_text, query_hash=q_hash, query_type=q_type,
+                locale=locale, country=country,
+                engines_requested=engines_sorted, engines_responded=[], unresponsive_engines=[],
+                status=st, reliability_label="unverified", total_results=0,
+                site_found=False, best_proxy_rank=None, best_proxy_url=None,
+                brand_mentioned=False, top_competitor_domains=[], fetch_id=fid, rankings=[],
+            )
+        return _out(st, snapshot_id=snap_id, error_code=type(exc).__name__, latency_ms=latency_ms, fetch_id=fid)
+
+    latency_ms = max(0, int((time.monotonic() - t0) * 1000))
+    http_status = int(resp.status_code)
+    headers_dict = dict(resp.headers) if resp.headers else {}
+    body_text = resp.text or ""
+
+    if 300 <= http_status < 400:
+        provenance.record_quota_outcome(SEARXNG_SOURCE_KEY, status="error", tenant_id=tid, site_id=sid, error_code=f"http_{http_status}", conn=conn)
+        fid = provenance.record_fetch(
+            source_key=SEARXNG_SOURCE_KEY, status="error", tenant_id=tid, site_id=sid,
+            target_key=provenance.sanitize_target_key(q_text, max_len=200),
+            reliability_label="unverified", http_status=http_status,
+            error_code=f"unexpected_redirect_{http_status}", latency_ms=latency_ms, conn=conn,
+        )
+        provenance.upsert_data_gap(
+            tenant_id=tid, site_id=sid, source_key=SEARXNG_SOURCE_KEY,
+            gap_code="searxng_probe_failed", severity="warning",
+            message=f"SearXNG returned unexpected redirect HTTP {http_status}.", last_fetch_id=fid, conn=conn,
+        )
+        with provenance._cursor(conn) as cur:
+            snap_id = _persist_snapshot(
+                cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                query_text=q_text, query_hash=q_hash, query_type=q_type,
+                locale=locale, country=country,
+                engines_requested=engines_sorted, engines_responded=[], unresponsive_engines=[],
+                status="error", reliability_label="unverified", total_results=0,
+                site_found=False, best_proxy_rank=None, best_proxy_url=None,
+                brand_mentioned=False, top_competitor_domains=[], fetch_id=fid, rankings=[],
+            )
+        return _out("error", snapshot_id=snap_id, error_code=f"unexpected_redirect_{http_status}", http_status=http_status, latency_ms=latency_ms, fetch_id=fid)
+
+    if http_status in (401, 403, 429):
+        st = "rate_limited" if http_status == 429 else "blocked"
+        gap = "searxng_rate_limited" if http_status == 429 else "searxng_engines_blocked"
+        ra = _parse_retry_after(headers_dict) if http_status == 429 else None
+        provenance.record_quota_outcome(SEARXNG_SOURCE_KEY, status=st, tenant_id=tid, site_id=sid, error_code=f"http_{http_status}", retry_after_sec=ra, conn=conn)
+        fid = provenance.record_fetch(
+            source_key=SEARXNG_SOURCE_KEY, status=st, tenant_id=tid, site_id=sid,
+            target_key=provenance.sanitize_target_key(q_text, max_len=200),
+            reliability_label="unverified", http_status=http_status,
+            error_code=f"http_{http_status}", latency_ms=latency_ms, conn=conn,
+        )
+        provenance.upsert_data_gap(
+            tenant_id=tid, site_id=sid, source_key=SEARXNG_SOURCE_KEY,
+            gap_code=gap, severity="warning",
+            message=f"SearXNG returned HTTP {http_status}.", last_fetch_id=fid, conn=conn,
+        )
+        with provenance._cursor(conn) as cur:
+            snap_id = _persist_snapshot(
+                cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                query_text=q_text, query_hash=q_hash, query_type=q_type,
+                locale=locale, country=country,
+                engines_requested=engines_sorted, engines_responded=[], unresponsive_engines=[],
+                status=st, reliability_label="unverified", total_results=0,
+                site_found=False, best_proxy_rank=None, best_proxy_url=None,
+                brand_mentioned=False, top_competitor_domains=[], fetch_id=fid, rankings=[],
+            )
+        return _out(st, snapshot_id=snap_id, error_code=f"http_{http_status}", http_status=http_status, latency_ms=latency_ms, fetch_id=fid)
+
+    if http_status >= 400:
+        provenance.record_quota_outcome(SEARXNG_SOURCE_KEY, status="error", tenant_id=tid, site_id=sid, error_code=f"http_{http_status}", conn=conn)
+        fid = provenance.record_fetch(
+            source_key=SEARXNG_SOURCE_KEY, status="error", tenant_id=tid, site_id=sid,
+            target_key=provenance.sanitize_target_key(q_text, max_len=200),
+            reliability_label="unverified", http_status=http_status,
+            error_code=f"http_{http_status}", latency_ms=latency_ms, conn=conn,
+        )
+        with provenance._cursor(conn) as cur:
+            snap_id = _persist_snapshot(
+                cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                query_text=q_text, query_hash=q_hash, query_type=q_type,
+                locale=locale, country=country,
+                engines_requested=engines_sorted, engines_responded=[], unresponsive_engines=[],
+                status="error", reliability_label="unverified", total_results=0,
+                site_found=False, best_proxy_rank=None, best_proxy_url=None,
+                brand_mentioned=False, top_competitor_domains=[], fetch_id=fid, rankings=[],
+            )
+        return _out("error", snapshot_id=snap_id, error_code=f"http_{http_status}", http_status=http_status, latency_ms=latency_ms, fetch_id=fid)
+
+    if is_challenge_page(headers_dict, body_text):
+        provenance.record_quota_outcome(SEARXNG_SOURCE_KEY, status="captcha", tenant_id=tid, site_id=sid, error_code="challenge_page", conn=conn)
+        fid = provenance.record_fetch(
+            source_key=SEARXNG_SOURCE_KEY, status="captcha", tenant_id=tid, site_id=sid,
+            target_key=provenance.sanitize_target_key(q_text, max_len=200),
+            reliability_label="unverified", http_status=http_status,
+            error_code="challenge_page", latency_ms=latency_ms, conn=conn,
+        )
+        provenance.upsert_data_gap(
+            tenant_id=tid, site_id=sid, source_key=SEARXNG_SOURCE_KEY,
+            gap_code="searxng_engines_blocked", severity="warning",
+            message="SearXNG returned a CAPTCHA/challenge page.", last_fetch_id=fid, conn=conn,
+        )
+        with provenance._cursor(conn) as cur:
+            snap_id = _persist_snapshot(
+                cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                query_text=q_text, query_hash=q_hash, query_type=q_type,
+                locale=locale, country=country,
+                engines_requested=engines_sorted, engines_responded=[], unresponsive_engines=[],
+                status="captcha", reliability_label="unverified", total_results=0,
+                site_found=False, best_proxy_rank=None, best_proxy_url=None,
+                brand_mentioned=False, top_competitor_domains=[], fetch_id=fid, rankings=[],
+            )
+        return _out("captcha", snapshot_id=snap_id, error_code="challenge_page", http_status=http_status, latency_ms=latency_ms, fetch_id=fid)
+
+    try:
+        data = json.loads(body_text)
+        if not isinstance(data, dict):
+            raise ValueError("JSON root must be object")
+    except Exception as exc:
+        provenance.record_quota_outcome(SEARXNG_SOURCE_KEY, status="error", tenant_id=tid, site_id=sid, error_code="parse_error", conn=conn)
+        fid = provenance.record_fetch(
+            source_key=SEARXNG_SOURCE_KEY, status="error", tenant_id=tid, site_id=sid,
+            target_key=provenance.sanitize_target_key(q_text, max_len=200),
+            reliability_label="unverified", http_status=http_status,
+            error_code="parse_error", error_detail=provenance.sanitize_error_detail(str(exc)),
+            latency_ms=latency_ms, conn=conn,
+        )
+        with provenance._cursor(conn) as cur:
+            snap_id = _persist_snapshot(
+                cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                query_text=q_text, query_hash=q_hash, query_type=q_type,
+                locale=locale, country=country,
+                engines_requested=engines_sorted, engines_responded=[], unresponsive_engines=[],
+                status="error", reliability_label="unverified", total_results=0,
+                site_found=False, best_proxy_rank=None, best_proxy_url=None,
+                brand_mentioned=False, top_competitor_domains=[], fetch_id=fid, rankings=[],
+            )
+        return _out("error", snapshot_id=snap_id, error_code="parse_error", http_status=http_status, latency_ms=latency_ms, fetch_id=fid)
+
+    raw_results = [r for r in (data.get("results") or []) if isinstance(r, dict)]
+    unresponsive = list(data.get("unresponsive_engines") or [])
+    unresp_names = _unresponsive_engine_names(unresponsive)
+    engines_responded = [e for e in engines_sorted if e not in unresp_names]
+
+    if not raw_results and not unresponsive:
+        fid = provenance.record_fetch(
+            source_key=SEARXNG_SOURCE_KEY, status="unverified", tenant_id=tid, site_id=sid,
+            target_key=provenance.sanitize_target_key(q_text, max_len=200),
+            reliability_label="unverified", http_status=http_status,
+            error_code="empty_results", latency_ms=latency_ms, conn=conn,
+        )
+        with provenance._cursor(conn) as cur:
+            snap_id = _persist_snapshot(
+                cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                query_text=q_text, query_hash=q_hash, query_type=q_type,
+                locale=locale, country=country,
+                engines_requested=engines_sorted, engines_responded=engines_responded,
+                unresponsive_engines=[], status="unverified", reliability_label="unverified",
+                total_results=0, site_found=False, best_proxy_rank=None, best_proxy_url=None,
+                brand_mentioned=False, top_competitor_domains=[], fetch_id=fid, rankings=[],
+            )
+        return _out("unverified", snapshot_id=snap_id, error_code="empty_results", http_status=http_status, latency_ms=latency_ms, fetch_id=fid)
+
+    if not raw_results and unresponsive:
+        cls = _classify_unresponsive(unresponsive) or "error"
+        gap = "searxng_rate_limited" if cls == "rate_limited" else ("searxng_engines_blocked" if cls in ("captcha", "blocked") else "searxng_probe_failed")
+        provenance.record_quota_outcome(SEARXNG_SOURCE_KEY, status=cls, tenant_id=tid, site_id=sid, error_code=f"unresponsive_{cls}", conn=conn)
+        fid = provenance.record_fetch(
+            source_key=SEARXNG_SOURCE_KEY, status=cls, tenant_id=tid, site_id=sid,
+            target_key=provenance.sanitize_target_key(q_text, max_len=200),
+            reliability_label="unverified", http_status=http_status,
+            error_code=f"unresponsive_{cls}", latency_ms=latency_ms, conn=conn,
+        )
+        provenance.upsert_data_gap(
+            tenant_id=tid, site_id=sid, source_key=SEARXNG_SOURCE_KEY,
+            gap_code=gap, severity="warning",
+            message=f"All SearXNG engines failed ({cls}).", last_fetch_id=fid, conn=conn,
+        )
+        with provenance._cursor(conn) as cur:
+            snap_id = _persist_snapshot(
+                cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+                query_text=q_text, query_hash=q_hash, query_type=q_type,
+                locale=locale, country=country,
+                engines_requested=engines_sorted, engines_responded=[], unresponsive_engines=unresponsive,
+                status=cls, reliability_label="unverified", total_results=0,
+                site_found=False, best_proxy_rank=None, best_proxy_url=None,
+                brand_mentioned=False, top_competitor_domains=[], fetch_id=fid, rankings=[],
+            )
+        return _out(cls, snapshot_id=snap_id, error_code=f"unresponsive_{cls}", http_status=http_status, latency_ms=latency_ms, fetch_id=fid)
+
+    rankings, found, best_r, best_u, brand_m, comps = _extract_rankings(
+        raw_results, site_host=site_host, domain=domain, market_json=mj
+    )
+    is_partial = bool(raw_results and unresponsive)
+    snap_status = "partial" if is_partial else "ok"
+    provenance.record_quota_outcome(SEARXNG_SOURCE_KEY, status="ok", tenant_id=tid, site_id=sid, conn=conn)
+
+    compact_payload = None
+    if not is_partial:
+        compact_payload = {
+            "results": [
+                {
+                    "url": row["result_url"],
+                    "title": row["result_title"],
+                    "content": row["result_snippet"],
+                    "engine": row["engine"],
+                    "engines": row["engines_list"],
+                    "positions": (row["engine_positions"] or {}).get("positions") or [],
+                }
+                for row in rankings
+            ],
+            "unresponsive_engines": unresponsive,
+            "engines_responded": engines_responded,
+        }
+
+    fid = provenance.record_fetch(
+        source_key=SEARXNG_SOURCE_KEY, status="ok", tenant_id=tid, site_id=sid,
+        target_key=provenance.sanitize_target_key(q_text, max_len=200),
+        cache_key=(cache_key if not is_partial else None),
+        cached_payload=compact_payload,
+        ttl_seconds=(cfg["searxng_cache_ttl_seconds"] if not is_partial else None),
+        reliability_label="proxy", http_status=http_status, latency_ms=latency_ms,
+        rows_affected=len(rankings),
+        meta=({"partial": True, "unresponsive_engines": unresponsive} if is_partial else {}),
+        conn=conn,
+    )
+    if is_partial:
+        provenance.upsert_data_gap(
+            tenant_id=tid, site_id=sid, source_key=SEARXNG_SOURCE_KEY,
+            gap_code="searxng_partial_coverage", severity="info",
+            message="SearXNG returned partial results (one or more engines unresponsive).",
+            last_fetch_id=fid, conn=conn,
+        )
+    else:
+        for gc in _TRANSIENT_GAPS:
+            provenance.resolve_data_gap(site_id=sid, source_key=SEARXNG_SOURCE_KEY, gap_code=gc, conn=conn)
+
+    with provenance._cursor(conn) as cur:
+        snap_id = _persist_snapshot(
+            cur, tid=tid, sid=sid, target_id=target_id, run_id=eff_run_id,
+            query_text=q_text, query_hash=q_hash, query_type=q_type,
+            locale=locale, country=country,
+            engines_requested=engines_sorted, engines_responded=engines_responded,
+            unresponsive_engines=unresponsive, status=snap_status, reliability_label="proxy",
+            total_results=len(raw_results), site_found=found, best_proxy_rank=best_r,
+            best_proxy_url=best_u, brand_mentioned=brand_m, top_competitor_domains=comps,
+            fetch_id=fid, rankings=rankings,
+        )
+    return _out(snap_status, snapshot_id=snap_id, http_status=http_status, latency_ms=latency_ms, fetch_id=fid, rankings=rankings)
+
+
+__all__ = ["fetch_single_searxng_query", "run_searxng_visibility"]

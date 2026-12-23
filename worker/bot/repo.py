@@ -652,6 +652,69 @@ def get_site_telemetry_summary(site_id: str, tenant_id: str | None = None, conn=
     return out
 
 
+def get_site_geo_probe_summary(site_id: str, tenant_id: str | None = None, conn=None) -> dict[str, Any]:
+    """Fail-safe read-only Phase B #5 LLM-assisted GEO citation probe summary for Telegram /health."""
+    sid = str(site_id or "").strip()
+    if not sid:
+        return {}
+    try:
+        with _cursor(conn) as cur:
+            if conn is not None:
+                cur.execute("SAVEPOINT sp_geo_probe_summary")
+            if tenant_id:
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int AS valid_probes,
+                           COUNT(*) FILTER (WHERE brand_mentioned)::int AS mentioned_count,
+                           COUNT(*) FILTER (WHERE target_cited)::int AS cited_count
+                      FROM geo_citation_probes
+                     WHERE site_id = %s::uuid
+                       AND tenant_id = %s::uuid
+                       AND status IN ('ok', 'partial', 'cached')
+                       AND probed_at >= NOW() - INTERVAL '28 days'
+                    """,
+                    (sid, str(tenant_id)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int AS valid_probes,
+                           COUNT(*) FILTER (WHERE brand_mentioned)::int AS mentioned_count,
+                           COUNT(*) FILTER (WHERE target_cited)::int AS cited_count
+                      FROM geo_citation_probes
+                     WHERE site_id = %s::uuid
+                       AND status IN ('ok', 'partial', 'cached')
+                       AND probed_at >= NOW() - INTERVAL '28 days'
+                    """,
+                    (sid,),
+                )
+            row = cur.fetchone()
+            if conn is not None:
+                cur.execute("RELEASE SAVEPOINT sp_geo_probe_summary")
+            n = int(row.get("valid_probes") or 0) if row else 0
+            if n <= 0:
+                return {}
+            m = int(row.get("mentioned_count") or 0)
+            c = int(row.get("cited_count") or 0)
+            return {
+                "valid_probes": n,
+                "mentioned_count": m,
+                "cited_count": c,
+                "mention_rate_pct": round(100.0 * m / n, 1),
+                "citation_rate_pct": round(100.0 * c / n, 1),
+                "reliability": "proxy",
+            }
+    except Exception:
+        if conn is not None:
+            try:
+                with _cursor(conn) as sp_cur:
+                    sp_cur.execute("ROLLBACK TO SAVEPOINT sp_geo_probe_summary")
+                    sp_cur.execute("RELEASE SAVEPOINT sp_geo_probe_summary")
+            except Exception:
+                pass
+        return {}
+
+
 def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
     site = get_site(site_id, conn=conn)
     if site is None:
@@ -804,6 +867,7 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
     ctx["backlink_summary"] = get_site_backlink_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     ctx["visibility_summary"] = get_site_visibility_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     ctx["telemetry_summary"] = get_site_telemetry_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
+    ctx["geo_probe_summary"] = get_site_geo_probe_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     snap = _latest_snapshot(sid, conn=conn)
     ctx["latest_snapshot"] = snap
     summary = (snap or {}).get("summary") or {}
@@ -1119,6 +1183,7 @@ __all__ = [
     "get_site",
     "get_site_by_domain",
     "get_site_context",
+    "get_site_geo_probe_summary",
     "get_site_telemetry_summary",
     "get_site_visibility_summary",
     "get_sites_overview",
