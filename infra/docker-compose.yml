@@ -148,6 +148,27 @@
     networks:
       - seo_net
 
+  telegram_poller:
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    container_name: seo_telegram_poller
+    restart: unless-stopped
+    depends_on:
+      n8n:
+        condition: service_started
+    command: ["python", "-m", "worker.telegram_poller"]
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN}
+      TELEGRAM_UPDATE_FORWARD_URL: ${TELEGRAM_UPDATE_FORWARD_URL:-http://n8n:5678/webhook/260c772b-b3a3-4b72-947e-c5090cc75e69/webhook}
+      N8N_WEBHOOK_HEADER_NAME: ${N8N_WEBHOOK_HEADER_NAME:?set N8N_WEBHOOK_HEADER_NAME}
+      N8N_WEBHOOK_HEADER_VALUE: ${N8N_WEBHOOK_HEADER_VALUE:?set N8N_WEBHOOK_HEADER_VALUE}
+      TELEGRAM_POLL_TIMEOUT: ${TELEGRAM_POLL_TIMEOUT:-30}
+    extra_hosts:
+      - "api.telegram.org:149.154.167.220"
+    networks:
+      - seo_net
+
   extractor:
     build:
       context: ..

@@ -36,10 +36,12 @@ class ThinRelayStructureTests(unittest.TestCase):
         self.assertEqual(self.wf.get("id"), "OcIwli4L2eladdx5")
         self.assertEqual(self.wf.get("settings", {}).get("errorWorkflow"), "wX0cKTsouWMEVztS")
         trigger = self.nodes["Telegram Chat & Callback Trigger"]
-        self.assertEqual(trigger["type"], "n8n-nodes-base.telegramTrigger")
+        self.assertEqual(trigger["type"], "n8n-nodes-base.webhook")
         self.assertEqual(trigger["id"], "w09_tg_trigger")
         self.assertEqual(trigger["webhookId"], "260c772b-b3a3-4b72-947e-c5090cc75e69")
-        self.assertEqual(trigger["parameters"]["updates"], ["message", "callback_query"])
+        self.assertEqual(trigger["parameters"]["httpMethod"], "POST")
+        self.assertEqual(trigger["parameters"]["path"], "260c772b-b3a3-4b72-947e-c5090cc75e69/webhook")
+        self.assertEqual(trigger["parameters"]["authentication"], "headerAuth")
 
     def test_required_nodes_and_connections(self):
         required = {
@@ -97,11 +99,12 @@ class ThinRelayStructureTests(unittest.TestCase):
         self.assertNotIn("Authorization", raw)
         self.assertIn("Service temporarily unavailable", raw)
 
-    def test_telegram_retry_disabled_and_credentials_referenced(self):
+    def test_telegram_retry_enabled_and_credentials_referenced(self):
         telegram_nodes = [n for n in self.wf["nodes"] if n["type"] == "n8n-nodes-base.telegram"]
         self.assertGreaterEqual(len(telegram_nodes), 3)
         for n in telegram_nodes:
-            self.assertIs(n.get("retryOnFail"), False, n["name"])
+            self.assertIs(n.get("retryOnFail"), True, n["name"])
+            self.assertEqual(n.get("maxTries"), 3, n["name"])
             self.assertEqual(n["credentials"]["telegramApi"]["id"], "<TELEGRAM_CREDENTIAL_ID>")
         http_nodes = [n for n in self.wf["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"]
         self.assertGreaterEqual(len(http_nodes), 5)

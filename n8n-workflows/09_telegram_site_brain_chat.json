@@ -4,24 +4,25 @@
   "nodes": [
     {
       "parameters": {
-        "updates": [
-          "message",
-          "callback_query"
-        ]
+        "httpMethod": "POST",
+        "path": "260c772b-b3a3-4b72-947e-c5090cc75e69/webhook",
+        "responseMode": "onReceived",
+        "authentication": "headerAuth",
+        "options": {}
       },
       "id": "w09_tg_trigger",
       "name": "Telegram Chat & Callback Trigger",
-      "type": "n8n-nodes-base.telegramTrigger",
-      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
       "position": [
         200,
         320
       ],
       "webhookId": "260c772b-b3a3-4b72-947e-c5090cc75e69",
       "credentials": {
-        "telegramApi": {
-          "id": "<TELEGRAM_CREDENTIAL_ID>",
-          "name": "Telegram Bot"
+        "httpHeaderAuth": {
+          "id": "<WEBHOOK_AUTH_CREDENTIAL_ID>",
+          "name": "Webhook Header Auth"
         }
       }
     },
