@@ -715,6 +715,71 @@ def get_site_geo_probe_summary(site_id: str, tenant_id: str | None = None, conn=
         return {}
 
 
+def get_site_alerts_summary(site_id: str, tenant_id: str | None = None, conn=None) -> dict[str, Any]:
+    """Fail-safe read-only Phase B #6 active-alerts count for Telegram /health."""
+    sid = str(site_id or "").strip()
+    if not sid:
+        return {}
+    try:
+        with _cursor(conn) as cur:
+            if conn is not None:
+                cur.execute("SAVEPOINT sp_alerts_summary")
+            if tenant_id:
+                cur.execute(
+                    """
+                    SELECT COUNT(*) FILTER (WHERE status = 'open')::int AS open_count,
+                           COUNT(*) FILTER (WHERE status = 'open' AND severity = 'critical')::int AS critical_open_count,
+                           COUNT(*) FILTER (WHERE status = 'acknowledged')::int AS ack_count,
+                           COUNT(*) FILTER (WHERE status = 'snoozed')::int AS snoozed_count
+                      FROM alert_events
+                     WHERE site_id = %s::uuid
+                       AND tenant_id = %s::uuid
+                       AND status IN ('open', 'acknowledged', 'snoozed')
+                    """,
+                    (sid, str(tenant_id)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT COUNT(*) FILTER (WHERE status = 'open')::int AS open_count,
+                           COUNT(*) FILTER (WHERE status = 'open' AND severity = 'critical')::int AS critical_open_count,
+                           COUNT(*) FILTER (WHERE status = 'acknowledged')::int AS ack_count,
+                           COUNT(*) FILTER (WHERE status = 'snoozed')::int AS snoozed_count
+                      FROM alert_events
+                     WHERE site_id = %s::uuid
+                       AND status IN ('open', 'acknowledged', 'snoozed')
+                    """,
+                    (sid,),
+                )
+            row = cur.fetchone()
+            if conn is not None:
+                cur.execute("RELEASE SAVEPOINT sp_alerts_summary")
+            if not row:
+                return {}
+            open_n = int(row.get("open_count") or 0)
+            crit_n = int(row.get("critical_open_count") or 0)
+            ack_n = int(row.get("ack_count") or 0)
+            snz_n = int(row.get("snoozed_count") or 0)
+            if (open_n + ack_n + snz_n) <= 0:
+                return {}
+            return {
+                "open_count": open_n,
+                "critical_open_count": crit_n,
+                "acknowledged_count": ack_n,
+                "snoozed_count": snz_n,
+                "active_total": open_n + ack_n + snz_n,
+            }
+    except Exception:
+        if conn is not None:
+            try:
+                with _cursor(conn) as sp_cur:
+                    sp_cur.execute("ROLLBACK TO SAVEPOINT sp_alerts_summary")
+                    sp_cur.execute("RELEASE SAVEPOINT sp_alerts_summary")
+            except Exception:
+                pass
+        return {}
+
+
 def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
     site = get_site(site_id, conn=conn)
     if site is None:
@@ -868,6 +933,7 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
     ctx["visibility_summary"] = get_site_visibility_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     ctx["telemetry_summary"] = get_site_telemetry_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     ctx["geo_probe_summary"] = get_site_geo_probe_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
+    ctx["alerts_summary"] = get_site_alerts_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     snap = _latest_snapshot(sid, conn=conn)
     ctx["latest_snapshot"] = snap
     summary = (snap or {}).get("summary") or {}

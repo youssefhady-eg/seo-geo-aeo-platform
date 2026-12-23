@@ -1847,3 +1847,752 @@ def geo_probes_site_citations(
         limit=limit,
         offset=offset,
     )
+
+
+# --- Phase B #6: Unified Reporting, Internal Dashboard & Deterministic Alerts ---
+# Strictly internal (excluded from ALLOWED_WORKER_PATHS, Caddyfile, and unauthenticated GET /health).
+
+
+def _authorize_b6(
+    *,
+    target_tenant_id: str | None = None,
+    site_id: str | None = None,
+    x_tenant_id: str | None = None,
+    x_actor_user_id: str | None = None,
+    mutating: bool = False,
+    require_admin_scope: bool = False,
+    require_approved_queue_access: bool = False,
+) -> dict[str, Any]:
+    from worker.reporting import repo as b6_repo
+
+    try:
+        return b6_repo.authorize_b6_actor(
+            target_tenant_id=target_tenant_id,
+            site_id=site_id,
+            header_tenant_id=x_tenant_id,
+            actor_user_id=x_actor_user_id,
+            mutating=mutating,
+            require_admin_scope=require_admin_scope,
+            require_approved_queue_access=require_approved_queue_access,
+        )
+    except b6_repo.AuthorizationError as exc:
+        raise HTTPException(exc.http_status, exc.detail) from exc
+
+
+def _clean_tenant_header(x_tenant_id: str | None) -> str | None:
+    if x_tenant_id is None or str(x_tenant_id).strip() == "":
+        return None
+    from worker.reporting import repo as b6_repo
+
+    clean_tid = b6_repo.clean_uuid(x_tenant_id)
+    if not clean_tid:
+        raise HTTPException(422, "Invalid X-Tenant-Id header")
+    return clean_tid
+
+
+def _load_b6_site(site_id: str, x_tenant_id: str | None = None) -> dict[str, Any]:
+    from worker.reporting import repo as b6_repo
+
+    site = b6_repo.load_site_meta(site_id)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    clean_tid = _clean_tenant_header(x_tenant_id)
+    if clean_tid and clean_tid != str(site["tenant_id"]).lower():
+        raise HTTPException(404, "Unknown or inactive site")
+    return site
+
+
+class ReportSnapshotRequest(BaseModel):
+    snapshot_kind: Literal["daily", "weekly", "manual"] = "daily"
+    days: int = Field(default=28, ge=1, le=90)
+
+
+class ReportSubscriptionRequest(BaseModel):
+    enabled: bool = False
+    require_approval: bool = True
+    telegram_chat_id: int | None = None
+    cadence: Literal["daily", "weekly", "alerts_only"] = "weekly"
+    min_alert_severity: Literal["info", "warning", "critical"] = "warning"
+    quiet_hours_start: int | None = Field(default=None, ge=0, le=23)
+    quiet_hours_end: int | None = Field(default=None, ge=0, le=23)
+    max_alerts_per_day: int = Field(default=5, ge=1, le=50)
+    language: Literal["en", "ar"] = "en"
+
+
+class AlertRuleCreateRequest(BaseModel):
+    scope: Literal["site", "tenant"] = "site"
+    site_id: UUID | None = None
+    tenant_id: UUID | None = None
+    rule_code: str
+    name: str
+    metric_key: str
+    comparator: str
+    threshold: float
+    window_days: int = Field(default=7, ge=1, le=90)
+    severity: Literal["info", "warning", "critical"] = "warning"
+    cooldown_minutes: int = Field(default=1440, ge=15, le=43200)
+    allow_unverified: bool = False
+    enabled: bool = True
+    notify_telegram: bool = False
+
+
+class AlertRulePatchRequest(BaseModel):
+    name: str | None = None
+    comparator: str | None = None
+    threshold: float | None = None
+    window_days: int | None = Field(default=None, ge=1, le=90)
+    severity: Literal["info", "warning", "critical"] | None = None
+    cooldown_minutes: int | None = Field(default=None, ge=15, le=43200)
+    allow_unverified: bool | None = None
+    enabled: bool | None = None
+    notify_telegram: bool | None = None
+
+
+class AlertSeedDefaultsRequest(BaseModel):
+    site_id: UUID
+
+
+class AlertEvaluateRequest(BaseModel):
+    site_id: UUID
+    dry_run: bool = True
+    take_snapshot: bool = False
+
+
+class AlertEventNoteRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=300)
+
+
+class AlertEventSnoozeRequest(BaseModel):
+    minutes: int = Field(default=60, ge=15, le=10080)
+
+
+class AlertDeliveryMarkSentRequest(BaseModel):
+    status: Literal["sent", "failed"]
+    error_code: str | None = Field(default=None, max_length=100)
+
+
+@app.get("/reports/site/{site_id}/latest", dependencies=[Depends(require_token)])
+def reports_site_latest(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+    format: Literal["json", "telegram_preview"] = "json",
+    lang: Literal["en", "ar"] = "en",
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.reporting import aggregator, formatters
+
+    sid = str(site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+    )
+    try:
+        report = aggregator.build_site_report(sid, tenant_id=site["tenant_id"], days=days)
+    except ValueError as exc:
+        raise HTTPException(413, str(exc)) from exc
+    if not report:
+        raise HTTPException(404, "Unknown or inactive site")
+    if format == "telegram_preview":
+        chunks = formatters.format_unified_report_html(report, lang=lang)
+        return {
+            "site_id": sid,
+            "lang": lang,
+            "overall_status": report["overall_status"],
+            "chunk_count": len(chunks),
+            "chunks": chunks,
+        }
+    return report
+
+
+@app.get("/reports/site/{site_id}/history", dependencies=[Depends(require_token)])
+def reports_site_history(
+    site_id: UUID,
+    days: int = Query(default=90, ge=1, le=365),
+    metric_key: str | None = None,
+    snapshot_kind: Literal["daily", "weekly", "manual"] | None = None,
+    window_days: int = Query(default=7, ge=1, le=90),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.reporting import aggregator, repo as b6_repo
+
+    sid = str(site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+    )
+    try:
+        if metric_key:
+            series = b6_repo.list_trend_points(
+                sid, site["tenant_id"], metric_key, days=days, limit=limit, offset=offset
+            )
+            series["trend"] = aggregator.compute_trend_delta(
+                sid, site["tenant_id"], metric_key, window_days=window_days
+            )
+            return series
+        return b6_repo.list_report_snapshots(
+            sid, site["tenant_id"], days=days, snapshot_kind=snapshot_kind, limit=limit, offset=offset
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/reports/site/{site_id}/snapshot", dependencies=[Depends(require_token)])
+def reports_site_snapshot(
+    site_id: UUID,
+    req: ReportSnapshotRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.reporting import aggregator
+
+    sid = str(site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+    )
+    try:
+        return aggregator.create_site_snapshot(
+            sid, tenant_id=site["tenant_id"], snapshot_kind=req.snapshot_kind, days=req.days
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/reports/site/{site_id}/dashboard.html", dependencies=[Depends(require_token)])
+def reports_site_dashboard_html(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+    lang: Literal["en", "ar"] = "en",
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> Response:
+    from worker.alerts import evaluator
+    from worker.reporting import aggregator, formatters
+
+    sid = str(site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+    )
+    try:
+        report = aggregator.build_site_report(sid, tenant_id=site["tenant_id"], days=days)
+    except ValueError as exc:
+        raise HTTPException(413, str(exc)) from exc
+    if not report:
+        raise HTTPException(404, "Unknown or inactive site")
+    all_items = evaluator.list_site_alerts(sid, site["tenant_id"], limit=50).get("items") or []
+    active = [a for a in all_items if a.get("status") in ("open", "acknowledged", "snoozed")][:20]
+    html_body = formatters.render_dashboard_html(report, active_alerts=active, lang=lang)
+    return Response(
+        content=html_body,
+        media_type="text/html; charset=utf-8",
+        headers=dict(formatters.DASHBOARD_SECURITY_HEADERS),
+    )
+
+
+@app.get("/reports/site/{site_id}/subscription", dependencies=[Depends(require_token)])
+def reports_site_subscription_get(
+    site_id: UUID,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.reporting import repo as b6_repo
+
+    sid = str(site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+    )
+    return b6_repo.get_site_subscription(sid, site["tenant_id"])
+
+
+@app.put("/reports/site/{site_id}/subscription", dependencies=[Depends(require_token)])
+def reports_site_subscription_put(
+    site_id: UUID,
+    req: ReportSubscriptionRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.reporting import repo as b6_repo
+
+    sid = str(site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+    )
+    try:
+        return b6_repo.upsert_site_subscription(
+            sid,
+            site["tenant_id"],
+            enabled=req.enabled,
+            require_approval=req.require_approval,
+            telegram_chat_id=req.telegram_chat_id,
+            cadence=req.cadence,
+            min_alert_severity=req.min_alert_severity,
+            quiet_hours_start=req.quiet_hours_start,
+            quiet_hours_end=req.quiet_hours_end,
+            max_alerts_per_day=req.max_alerts_per_day,
+            language=req.language,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/alerts/site/{site_id}", dependencies=[Depends(require_token)])
+def alerts_site_list(
+    site_id: UUID,
+    status: str | None = None,
+    severity: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import evaluator
+
+    sid = str(site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+    )
+    try:
+        return evaluator.list_site_alerts(
+            sid, site["tenant_id"], status=status, severity=severity, limit=limit, offset=offset
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/alerts/rules", dependencies=[Depends(require_token)])
+def alerts_rules_list(
+    site_id: UUID | None = None,
+    tenant_id: UUID | None = None,
+    enabled: bool | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import rules
+
+    sid = str(site_id) if site_id else None
+    tid = str(tenant_id) if tenant_id else None
+    if not sid and not tid and not x_tenant_id:
+        raise HTTPException(422, "At least one of site_id, tenant_id, or X-Tenant-Id is required")
+    if sid:
+        site = _load_b6_site(sid, x_tenant_id)
+        if tid and tid.lower() != str(site["tenant_id"]).lower():
+            raise HTTPException(404, "Resource not found")
+        eff_tid = str(site["tenant_id"])
+    else:
+        eff_tid = tid or x_tenant_id
+    auth = _authorize_b6(
+        target_tenant_id=eff_tid,
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+    )
+    try:
+        return rules.list_alert_rules(
+            tenant_id=auth["tenant_id"], site_id=sid, enabled=enabled, limit=limit, offset=offset
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/alerts/rules", status_code=201, dependencies=[Depends(require_token)])
+def alerts_rules_create(
+    req: AlertRuleCreateRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import rules
+
+    sid = str(req.site_id) if req.site_id else None
+    body_tid = str(req.tenant_id) if req.tenant_id else None
+    if x_tenant_id and body_tid and x_tenant_id.strip().lower() != body_tid.strip().lower():
+        raise HTTPException(404, "Resource not found")
+    if req.scope == "site":
+        if not sid:
+            raise HTTPException(422, "site_id is required when scope='site'")
+        site = _load_b6_site(sid, x_tenant_id)
+        if body_tid and body_tid.lower() != str(site["tenant_id"]).lower():
+            raise HTTPException(404, "Resource not found")
+        eff_tid = str(site["tenant_id"])
+    else:
+        if sid:
+            raise HTTPException(422, "site_id must be null when scope='tenant'")
+        eff_tid = body_tid or x_tenant_id
+        if not eff_tid:
+            raise HTTPException(422, "tenant_id or X-Tenant-Id is required when scope='tenant'")
+
+    auth = _authorize_b6(
+        target_tenant_id=eff_tid,
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+        require_admin_scope=(req.scope == "tenant"),
+    )
+    try:
+        return rules.create_alert_rule(
+            tenant_id=auth["tenant_id"],
+            scope=req.scope,
+            site_id=sid,
+            rule_code=req.rule_code,
+            name=req.name,
+            metric_key=req.metric_key,
+            comparator=req.comparator,
+            threshold=req.threshold,
+            window_days=req.window_days,
+            severity=req.severity,
+            cooldown_minutes=req.cooldown_minutes,
+            allow_unverified=req.allow_unverified,
+            enabled=req.enabled,
+            notify_telegram=req.notify_telegram,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except rules.DuplicateRuleError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.patch("/alerts/rules/{rule_id}", dependencies=[Depends(require_token)])
+def alerts_rules_patch(
+    rule_id: UUID,
+    req: AlertRulePatchRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import rules
+
+    clean_tid = _clean_tenant_header(x_tenant_id)
+    existing = rules.get_alert_rule(str(rule_id), tenant_id=clean_tid)
+    if not existing:
+        raise HTTPException(404, "Alert rule not found")
+    _authorize_b6(
+        target_tenant_id=existing["tenant_id"],
+        site_id=existing.get("site_id"),
+        x_tenant_id=clean_tid,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+        require_admin_scope=(existing["scope"] == "tenant"),
+    )
+    try:
+        updated = rules.update_alert_rule(
+            str(rule_id),
+            tenant_id=existing["tenant_id"],
+            name=req.name,
+            comparator=req.comparator,
+            threshold=req.threshold,
+            window_days=req.window_days,
+            severity=req.severity,
+            cooldown_minutes=req.cooldown_minutes,
+            allow_unverified=req.allow_unverified,
+            enabled=req.enabled,
+            notify_telegram=req.notify_telegram,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not updated:
+        raise HTTPException(404, "Alert rule not found")
+    return updated
+
+
+@app.delete("/alerts/rules/{rule_id}", dependencies=[Depends(require_token)])
+def alerts_rules_delete(
+    rule_id: UUID,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import rules
+
+    clean_tid = _clean_tenant_header(x_tenant_id)
+    existing = rules.get_alert_rule(str(rule_id), tenant_id=clean_tid)
+    if not existing:
+        raise HTTPException(404, "Alert rule not found")
+    _authorize_b6(
+        target_tenant_id=existing["tenant_id"],
+        site_id=existing.get("site_id"),
+        x_tenant_id=clean_tid,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+        require_admin_scope=(existing["scope"] == "tenant"),
+    )
+    rules.delete_alert_rule(str(rule_id), tenant_id=existing["tenant_id"])
+    return {"deleted": True, "rule_id": str(rule_id)}
+
+
+@app.post("/alerts/rules/seed-defaults", dependencies=[Depends(require_token)])
+def alerts_rules_seed_defaults(
+    req: AlertSeedDefaultsRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import rules
+
+    sid = str(req.site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+    )
+    return rules.seed_default_rules(sid, site["tenant_id"])
+
+
+@app.post("/alerts/evaluate", dependencies=[Depends(require_token)])
+def alerts_evaluate(
+    req: AlertEvaluateRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import evaluator
+
+    sid = str(req.site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+    )
+    return evaluator.evaluate_site_alerts(
+        sid, tenant_id=site["tenant_id"], dry_run=req.dry_run, take_snapshot=req.take_snapshot
+    )
+
+
+@app.post("/alerts/events/{event_id}/ack", dependencies=[Depends(require_token)])
+def alerts_event_ack(
+    event_id: UUID,
+    req: AlertEventNoteRequest | None = None,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import evaluator
+
+    clean_tid = _clean_tenant_header(x_tenant_id)
+    ev = evaluator.get_alert_event(str(event_id), tenant_id=clean_tid)
+    if not ev:
+        raise HTTPException(404, "Alert event not found")
+    auth = _authorize_b6(
+        target_tenant_id=ev["tenant_id"],
+        site_id=ev["site_id"],
+        x_tenant_id=clean_tid,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+    )
+    try:
+        updated = evaluator.ack_alert_event(
+            str(event_id), tenant_id=ev["tenant_id"], actor_user_id=auth["user_id"]
+        )
+    except evaluator.ConflictStateError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not updated:
+        raise HTTPException(404, "Alert event not found")
+    return updated
+
+
+@app.post("/alerts/events/{event_id}/resolve", dependencies=[Depends(require_token)])
+def alerts_event_resolve(
+    event_id: UUID,
+    req: AlertEventNoteRequest | None = None,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import evaluator
+
+    clean_tid = _clean_tenant_header(x_tenant_id)
+    ev = evaluator.get_alert_event(str(event_id), tenant_id=clean_tid)
+    if not ev:
+        raise HTTPException(404, "Alert event not found")
+    _authorize_b6(
+        target_tenant_id=ev["tenant_id"],
+        site_id=ev["site_id"],
+        x_tenant_id=clean_tid,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+    )
+    try:
+        updated = evaluator.resolve_alert_event(
+            str(event_id), note=(req.note if req else None), tenant_id=ev["tenant_id"]
+        )
+    except evaluator.ConflictStateError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not updated:
+        raise HTTPException(404, "Alert event not found")
+    return updated
+
+
+@app.post("/alerts/events/{event_id}/snooze", dependencies=[Depends(require_token)])
+def alerts_event_snooze(
+    event_id: UUID,
+    req: AlertEventSnoozeRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import evaluator
+
+    clean_tid = _clean_tenant_header(x_tenant_id)
+    ev = evaluator.get_alert_event(str(event_id), tenant_id=clean_tid)
+    if not ev:
+        raise HTTPException(404, "Alert event not found")
+    _authorize_b6(
+        target_tenant_id=ev["tenant_id"],
+        site_id=ev["site_id"],
+        x_tenant_id=clean_tid,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+    )
+    try:
+        updated = evaluator.snooze_alert_event(
+            str(event_id), minutes=req.minutes, tenant_id=ev["tenant_id"]
+        )
+    except evaluator.ConflictStateError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not updated:
+        raise HTTPException(404, "Alert event not found")
+    return updated
+
+
+@app.get("/alerts/site/{site_id}/deliveries", dependencies=[Depends(require_token)])
+def alerts_site_deliveries(
+    site_id: UUID,
+    status: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import delivery
+
+    sid = str(site_id)
+    site = _load_b6_site(sid, x_tenant_id)
+    _authorize_b6(
+        target_tenant_id=site["tenant_id"],
+        site_id=sid,
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+    )
+    try:
+        return delivery.list_site_deliveries(
+            sid, site["tenant_id"], status=status, limit=limit, offset=offset
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/alerts/deliveries/{delivery_id}/approve", dependencies=[Depends(require_token)])
+def alerts_delivery_approve(
+    delivery_id: UUID,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import delivery
+
+    clean_tid = _clean_tenant_header(x_tenant_id)
+    existing = delivery.get_delivery(str(delivery_id), tenant_id=clean_tid)
+    if not existing:
+        raise HTTPException(404, "Delivery not found")
+    auth = _authorize_b6(
+        target_tenant_id=existing["tenant_id"],
+        site_id=existing["site_id"],
+        x_tenant_id=clean_tid,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+        require_admin_scope=True,
+    )
+    try:
+        updated = delivery.approve_delivery(
+            str(delivery_id), tenant_id=existing["tenant_id"], actor_user_id=auth["user_id"]
+        )
+    except delivery.DeliveryStateError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not updated:
+        raise HTTPException(404, "Delivery not found")
+    return updated
+
+
+@app.get("/alerts/deliveries/approved", dependencies=[Depends(require_token)])
+def alerts_deliveries_approved(
+    limit: int = Query(default=20, ge=1, le=100),
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import delivery
+
+    auth = _authorize_b6(
+        x_tenant_id=x_tenant_id,
+        x_actor_user_id=x_actor_user_id,
+        require_approved_queue_access=True,
+    )
+    return delivery.list_approved_deliveries(tenant_id=auth["tenant_id"], limit=limit)
+
+
+@app.post("/alerts/deliveries/{delivery_id}/mark-sent", dependencies=[Depends(require_token)])
+def alerts_delivery_mark_sent(
+    delivery_id: UUID,
+    req: AlertDeliveryMarkSentRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    x_actor_user_id: str | None = Header(default=None, alias="X-Actor-User-Id"),
+) -> dict:
+    from worker.alerts import delivery
+
+    clean_tid = _clean_tenant_header(x_tenant_id)
+    existing = delivery.get_delivery(str(delivery_id), tenant_id=clean_tid)
+    if not existing:
+        raise HTTPException(404, "Delivery not found")
+    _authorize_b6(
+        target_tenant_id=existing["tenant_id"],
+        site_id=existing["site_id"],
+        x_tenant_id=clean_tid,
+        x_actor_user_id=x_actor_user_id,
+        mutating=True,
+        require_admin_scope=True,
+    )
+    try:
+        updated = delivery.mark_delivery_sent(
+            str(delivery_id),
+            status=req.status,
+            error_code=req.error_code,
+            tenant_id=existing["tenant_id"],
+        )
+    except delivery.DeliveryStateError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not updated:
+        raise HTTPException(404, "Delivery not found")
+    return updated

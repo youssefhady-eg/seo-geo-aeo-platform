@@ -37,6 +37,7 @@
       - ../db/migrations/021_visibility_rank.sql:/docker-entrypoint-initdb.d/24_mig_021_visibility_rank.sql:ro
       - ../db/migrations/022_rum_metrics.sql:/docker-entrypoint-initdb.d/25_mig_022_rum_metrics.sql:ro
       - ../db/migrations/023_geo_citation_probes.sql:/docker-entrypoint-initdb.d/26_mig_023_geo_citation_probes.sql:ro
+      - ../db/migrations/024_reporting_alerts.sql:/docker-entrypoint-initdb.d/27_mig_024_reporting_alerts.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:

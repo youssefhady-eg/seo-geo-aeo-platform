@@ -1034,6 +1034,10 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
         "accessibility_audits_deleted": 0,
         "rum_events_deleted": 0,
         "geo_probes_deleted": 0,
+        "report_snapshots_deleted": 0,
+        "report_trend_points_deleted": 0,
+        "alert_events_deleted": 0,
+        "alert_deliveries_deleted": 0,
     }
     try:
         rum_retention_days = max(7, min(365, int(os.environ.get("RUM_RETENTION_DAYS", "90"))))
@@ -1043,6 +1047,17 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
         geo_retention_days = max(7, min(365, int(os.environ.get("GEO_PROBE_RETENTION_DAYS", "90"))))
     except (TypeError, ValueError):
         geo_retention_days = 90
+
+    def _clamp_days(env_name: str, default: int, lo: int = 7, hi: int = 730) -> int:
+        try:
+            return max(lo, min(hi, int(os.environ.get(env_name, str(default)))))
+        except (TypeError, ValueError):
+            return default
+
+    snap_retention_days = _clamp_days("REPORT_SNAPSHOT_RETENTION_DAYS", 365)
+    trend_retention_days = _clamp_days("REPORT_TREND_RETENTION_DAYS", 365)
+    alert_event_retention_days = _clamp_days("ALERT_EVENT_RETENTION_DAYS", 180)
+    alert_delivery_retention_days = _clamp_days("ALERT_DELIVERY_RETENTION_DAYS", 90)
     with _cursor(conn) as cur:
         cur.execute(
             """
@@ -1303,6 +1318,60 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                  )
                 """,
                 (geo_retention_days, lim),
+            ),
+            (
+                "report_snapshots_deleted",
+                """
+                DELETE FROM report_snapshots
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM report_snapshots
+                      WHERE generated_at < NOW() - make_interval(days => %s)
+                      LIMIT %s
+                 )
+                """,
+                (snap_retention_days, lim),
+            ),
+            (
+                "report_trend_points_deleted",
+                """
+                DELETE FROM report_trend_points
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM report_trend_points
+                      WHERE recorded_at < NOW() - make_interval(days => %s)
+                      LIMIT %s
+                 )
+                """,
+                (trend_retention_days, lim),
+            ),
+            (
+                "alert_events_deleted",
+                """
+                DELETE FROM alert_events
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM alert_events
+                      WHERE status = 'resolved'
+                        AND resolved_at IS NOT NULL
+                        AND resolved_at < NOW() - make_interval(days => %s)
+                      LIMIT %s
+                 )
+                """,
+                (alert_event_retention_days, lim),
+            ),
+            (
+                "alert_deliveries_deleted",
+                """
+                DELETE FROM alert_deliveries
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM alert_deliveries
+                      WHERE created_at < NOW() - make_interval(days => %s)
+                      LIMIT %s
+                 )
+                """,
+                (alert_delivery_retention_days, lim),
             ),
         ]
         for key, sql, params in b2_ops:

@@ -379,6 +379,9 @@ def _cmd_health(ctx: CommandContext, args: str) -> BotResponse:
     result["geo_probe_summary"] = repo.get_site_geo_probe_summary(
         site["site_id"], tenant_id=site.get("tenant_id"), conn=ctx.conn
     )
+    result["alerts_summary"] = repo.get_site_alerts_summary(
+        site["site_id"], tenant_id=site.get("tenant_id"), conn=ctx.conn
+    )
     _touch(ctx, site)
     return make_response(ctx.request_id, composer.format_health_report(result))
 
