@@ -508,6 +508,10 @@ def llm_complete_route(req: LLMCompleteRequest) -> Any:
 class CroUxAuditRequest(BaseModel):
     domain: str
     url: str | None = None
+    refresh: bool = False
+
+
+_CRO_AUDIT_CACHE_TTL_SECONDS = 1800
 
 
 def _cro_target_url(site: dict[str, Any], raw_url: str | None) -> str:
@@ -543,6 +547,16 @@ def audit_cro_ux_route(req: CroUxAuditRequest) -> dict:
         raise HTTPException(404, "Unknown or inactive site")
     canonical_host = normalize_domain(site.get("canonical_host") or site["domain"] or "", strip_www=False)
     target_url = _cro_target_url(site, req.url)
+    if not req.refresh:
+        cached = store.get_latest_cro_ux_audit(
+            str(site["site_id"]),
+            target_url,
+            max_age_seconds=_CRO_AUDIT_CACHE_TTL_SECONDS,
+        )
+        if cached is not None:
+            cached["site_id"] = str(site["site_id"])
+            cached["domain"] = site["domain"]
+            return cached
     lang = "ar" if (site.get("ar_enabled") and not site.get("en_enabled")) else "en"
     report = audit_cro_ux(
         target_url,
@@ -562,6 +576,7 @@ def audit_cro_ux_route(req: CroUxAuditRequest) -> dict:
         "audit_status": status,
         "site_id": str(site["site_id"]),
         "domain": site["domain"],
+        "cached": False,
         **report,
     }
 

@@ -520,3 +520,60 @@ def save_cro_ux_audit(site_id: str, audit: dict[str, Any]) -> str:
             params,
         )
         return str(cur.fetchone()["id"])
+
+
+def get_latest_cro_ux_audit(
+    site_id: str,
+    url_canonical: str,
+    *,
+    max_age_seconds: int = 1800,
+) -> dict[str, Any] | None:
+    """Returns the latest valid CRO audit within the cache window, or None."""
+    from worker.urls import canonical_url
+
+    canonical = canonical_url(url_canonical, trailing_slash="strip") or url_canonical
+    with transaction() as cur:
+        cur.execute(
+            """
+            SELECT id, url, url_canonical, overall_score, cta_score, ux_score,
+                   mobile_score, trust_score, dom_metrics, vision_findings,
+                   action_plan_md, created_at
+              FROM cro_ux_audits
+             WHERE site_id = %s
+               AND url_canonical = %s
+               AND audit_status = 'ok'
+               AND created_at >= NOW() - (%s * INTERVAL '1 second')
+             ORDER BY created_at DESC
+             LIMIT 1
+            """,
+            (site_id, canonical, max(0, int(max_age_seconds))),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    vision = row.get("vision_findings") if isinstance(row.get("vision_findings"), dict) else {}
+    vision_model = str(vision.get("vision_model") or "")
+    vision_mode = str(vision.get("vision_mode") or vision.get("mode") or "")
+    if not vision_mode:
+        vision_mode = f"multimodal ({vision_model})" if vision_model else "cached"
+    created_at = row.get("created_at")
+    return {
+        "audit_id": str(row["id"]),
+        "audit_status": "ok",
+        "url": str(row.get("url") or row.get("url_canonical") or canonical),
+        "overall_score": row.get("overall_score"),
+        "cta_score": row.get("cta_score"),
+        "ux_score": row.get("ux_score"),
+        "mobile_score": row.get("mobile_score"),
+        "trust_score": row.get("trust_score"),
+        "vision_mode": vision_mode,
+        "executive_summary": str(vision.get("executive_summary") or ""),
+        "p0_critical": vision.get("p0_critical") or [],
+        "p1_high": vision.get("p1_high") or [],
+        "p2_medium": vision.get("p2_medium") or [],
+        "dom_metrics": row.get("dom_metrics") if isinstance(row.get("dom_metrics"), dict) else {},
+        "vision_findings": vision,
+        "action_plan_md": str(row.get("action_plan_md") or ""),
+        "cached": True,
+        "cached_created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or ""),
+    }

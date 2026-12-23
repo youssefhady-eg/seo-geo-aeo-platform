@@ -393,7 +393,7 @@ def _run_vision_critique(
                 {"role": "system", "content": "You are a Principal CRO & Product Design Auditor. Return strict JSON only."},
                 {"role": "user", "content": content_parts},
             ],
-            temperature=0.2,
+            temperature=0.0,
             max_tokens=2600,
             json_mode=True,
         )

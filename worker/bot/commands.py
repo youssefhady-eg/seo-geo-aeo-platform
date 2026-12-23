@@ -439,8 +439,11 @@ def _cmd_cro(ctx: CommandContext, args: str) -> BotResponse:
     if err:
         return err
     body = {"domain": site["domain"]}
-    if len(parts) > 1:
-        body["url"] = " ".join(parts[1:])
+    extra = [p for p in parts[1:] if p.strip().lower() not in ("refresh", "fresh")]
+    if len(parts) > 1 and len(extra) < len(parts) - 1:
+        body["refresh"] = True
+    if extra:
+        body["url"] = " ".join(extra)
     action = _make_worker_action(ctx, "/audit/cro-ux", body, 90000, "audit_cro_ux", site)
     _touch(ctx, site)
     return make_response(ctx.request_id, f"⏳ Running CRO/UX audit for {code_chip(site['domain'])}…", actions=[action])
