@@ -33,6 +33,7 @@ _FOLLOWUP_EXPLANATION_RE = re.compile(
     r"why|how|explain|what\s+else|is\s+that\s+all|continue|go\s+on|كمل)\b",
     re.IGNORECASE,
 )
+_CLAIM_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _ALLOWED_SECTIONS = ("prices", "issues", "cwv", "telemetry", "health")
 _ALLOWED_COMMANDS = ("health", "audit", "sync", "report", "discover", "cro")
 _COMMAND_RE = re.compile(r"(?<![\w/.-])/([A-Za-z0-9_]+)(?![\w/.-])")
@@ -297,6 +298,18 @@ def _references_permitted_site(raw_text: str, permitted: list[dict[str, Any]]) -
     return False
 
 
+def _grounded_claims_allowed(text: str, context: str) -> bool:
+    """Allow score/price claims when they are visibly grounded in quoted or recent audit text."""
+    ctx = str(context or "")
+    if not ctx.strip():
+        return False
+    numbers = _CLAIM_NUMBER_RE.findall(str(text or ""))
+    if not numbers:
+        return False
+    context_numbers = set(_CLAIM_NUMBER_RE.findall(ctx))
+    return any(number in context_numbers for number in numbers)
+
+
 def _guard_agent_framing(
     raw_text: str,
     *,
@@ -305,6 +318,7 @@ def _guard_agent_framing(
     requested_sections: list[str],
     prices_found: bool,
     permitted: list[dict[str, Any]],
+    grounded_context: str = "",
 ) -> tuple[str, str | None]:
     text = str(raw_text or "").strip()
     if not text:
@@ -318,6 +332,8 @@ def _guard_agent_framing(
         or _SCORE_CLAIM_RE.search(text)
         or _PRIORITY_CLAIM_RE.search(text)
     ):
+        if _grounded_claims_allowed(text, grounded_context):
+            return text, None
         notice = (
             "لا أستطيع ذكر أسعار أو درجات أو أولويات لموقع قبل جلب بياناته المقاسة. اطلب السؤال مرة أخرى أو استخدم /health أو /audit."
             if language == "ar"
@@ -623,6 +639,9 @@ def run_agent(
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
     for item in history:
         messages.append({"role": item["role"], "content": item["content"]})
+    grounded_context = "\n".join(
+        part for part in ([quoted] + [str(item["content"]) for item in history if item["role"] == "assistant"]) if part
+    )
     user_content = clean
     if quoted:
         user_content = f"<quoted_message>\n{quoted}\n</quoted_message>\n\nUser message: {clean}"
@@ -674,6 +693,7 @@ def run_agent(
             requested_sections=requested_sections,
             prices_found=prices_found,
             permitted=permitted,
+            grounded_context=grounded_context,
         )
         if block_reason:
             framing_blocked = block_reason

@@ -571,6 +571,26 @@ class AgentTests(unittest.TestCase):
         turns = state.get_recent_turns(self.conn, self.chat, self.tg)
         self.assertTrue(any("CRO audit saved" in str(t.get("text") or "") for t in turns if t.get("role") == "assistant"))
 
+    def test_02e_grounded_audit_explanation_is_not_blocked(self):
+        state.safe_append_recent_turn(
+            self.conn, self.chat, self.tg, "user", "/audit alpha.example",
+            max_turns=10, max_chars=2000,
+        )
+        state.safe_append_recent_turn(
+            self.conn, self.chat, self.tg, "assistant",
+            "Surface AEO Audit — alpha.example Surface AEO: 68/100 (Grade D) Total deduction: 32",
+            max_turns=10, max_chars=2000,
+        )
+        captured = []
+        def fake(**kwargs):
+            captured.append(kwargs)
+            return _final("alpha.example جابت 68/100 لأن عندها 4 مشاكل مقاسة.")
+        with mock.patch.object(llm_orchestrator, "complete_with_tools", side_effect=fake):
+            resp = self.client.post("/bot/handle", headers=self.headers, json=self._msg("اشرحلي"))
+        self.assertEqual(resp.status_code, 200, resp.text[:400])
+        self.assertIn("68/100", self._text(resp.json()))
+        self.assertEqual(resp.json().get("telemetry", {}).get("tool_calls"), [])
+
     def test_03_unnamed_brand_uses_picker_even_with_active_site(self):
         state.touch_last_site(self.conn, self.chat, self.tg, self.sparse_id)
         calls = []
