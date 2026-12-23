@@ -282,9 +282,9 @@ class BotBatch102Tests(unittest.TestCase):
         }
         final = self._post_action(action=action, response=report)
         text = self._text(final)
-        self.assertIn("68.0/100", text)
-        self.assertIn("Grade D", text)
-        self.assertIn("penalty_applied=0", text)
+        self.assertIn("55.5/100", text)
+        self.assertIn("Grade F", text)
+        self.assertIn("penalty_applied=6", text)
         self.assertIn("JS shell suspected: <b>true</b>", text)
         self.assertNotIn("-20", text)
         self.assertNotIn("-15", text)

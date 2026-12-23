@@ -468,37 +468,232 @@ def _openaeo_llms_signal(report: dict[str, Any], key: str) -> dict[str, Any]:
     }
 
 
-def openaeo_surface_breakdown(report: dict[str, Any] | None) -> dict[str, Any]:
-    """Canonical, machine-readable AEO surface score breakdown (v1).
+_SURFACE_CATEGORY_WEIGHTS: dict[str, float] = {
+    "content_availability": 25.0,
+    "structured_data": 20.0,
+    "canonical_indexability": 15.0,
+    "geo_discovery": 15.0,
+    "rendering_fallback": 15.0,
+    "measurement_reliability": 10.0,
+}
+_SURFACE_SEVERITY_FRACTIONS: dict[str, float] = {
+    "critical": 1.0,
+    "high": 0.7,
+    "medium": 0.4,
+    "low": 0.2,
+}
 
-    Mirrors openaeo_surface_score() exactly: 8 per problem (cap 60), 3 per
-    unverified probe (cap 15), 4 per could-not-fetch (cap 12). Failed probes
-    return score None and grade "unverified" while preserving component counts.
-    Missing /llms.txt and /llms-full.txt are explicit signals with zero penalty.
+
+def _surface_problem_text(item: Any) -> str:
+    if isinstance(item, dict):
+        return str(item.get("message") or item.get("title") or item.get("error") or item)
+    return str(item or "")
+
+
+def _classify_surface_problem(text: str) -> tuple[str, str, str]:
+    low = str(text or "").lower()
+    if any(k in low for k in ("schema", "json-ld", "structured data")):
+        return "structured_data", "high", "problem_schema"
+    if "llms-full" in low or "llms full" in low:
+        return "geo_discovery", "low", "problem_llms_full"
+    if "llms" in low:
+        return "geo_discovery", "medium", "problem_llms_txt"
+    if any(k in low for k in ("crawler", "gptbot", "cdn", "firewall", "challenge", "block")):
+        critical = any(k in low for k in ("block", "challenge", "403", "401", "406"))
+        return "geo_discovery", ("critical" if critical else "high"), "problem_crawler"
+    if "canonical" in low:
+        return "canonical_indexability", "medium", "problem_canonical"
+    if "sitemap" in low:
+        return "canonical_indexability", "medium", "problem_sitemap"
+    if any(k in low for k in ("robots", "noindex", "redirect")):
+        return "canonical_indexability", "high", "problem_indexability"
+    if any(k in low for k in ("raw html", "characters of text", "almost empty", "javascript shell", "js shell", "spa")):
+        return "content_availability", "critical", "problem_raw_content"
+    if any(k in low for k in ("prices", "pricing")):
+        return "content_availability", "medium", "problem_pricing_content"
+    if any(k in low for k in ("h1", "title", "meta description", "thin content")):
+        return "content_availability", "medium", "problem_content_meta"
+    if any(k in low for k in ("unreachable", "timeout", "could not fetch")):
+        return "measurement_reliability", "high", "problem_fetch"
+    return "content_availability", "medium", "problem_generic"
+
+
+def openaeo_surface_breakdown(report: dict[str, Any] | None) -> dict[str, Any]:
+    """Weighted, category-based AEO surface score (v2).
+
+    Six categories own 100 points. Each measured finding deducts a fraction of
+    its category budget by severity (critical=1.0, high=0.7, medium=0.4,
+    low=0.2); deductions never push a category below zero. Unverified probes
+    and could-not-fetch events are reported explicitly as measurement
+    reliability findings instead of being silently treated as site defects.
     """
     r = report if isinstance(report, dict) else {}
     problems = list(r.get("problems") or [])
     unverified_probes = list(r.get("unverified_probes") or [])
     could_not_fetch = list(r.get("could_not_fetch") or [])
-    components = {
-        "problems": _openaeo_component(problems, 8, 60),
-        "unverified_probes": _openaeo_component(unverified_probes, 3, 15),
-        "could_not_fetch": _openaeo_component(could_not_fetch, 4, 12),
-    }
+
+    findings: list[dict[str, Any]] = []
+
+    def add_finding(category: str, severity: str, code: str, message: Any, status: str = "measured") -> None:
+        findings.append({
+            "category": category,
+            "severity": severity,
+            "fraction": _SURFACE_SEVERITY_FRACTIONS[severity],
+            "code": code,
+            "status": status,
+            "message": _surface_problem_text(message),
+        })
+
+    for item in problems:
+        text = _surface_problem_text(item)
+        if not text.strip():
+            continue
+        category, severity, code = _classify_surface_problem(text)
+        add_finding(category, severity, code, text)
+
+    homepage = r.get("homepage") if isinstance(r.get("homepage"), dict) else {}
+    if "raw_html_text_chars" in homepage and not any(
+        f["category"] == "content_availability" and f["code"] in ("problem_raw_content", "raw_html_thin")
+        for f in findings
+    ):
+        try:
+            raw_chars = int(homepage.get("raw_html_text_chars") or 0)
+        except (TypeError, ValueError):
+            raw_chars = 0
+        if raw_chars < 200:
+            add_finding(
+                "content_availability", "critical", "raw_html_thin",
+                f"Homepage raw HTML exposes only {raw_chars} characters of text; AI crawlers that do not execute JavaScript see an empty page.",
+            )
+    if "schema_types" in homepage and not any(f["category"] == "structured_data" for f in findings):
+        if not (homepage.get("schema_types") or []):
+            add_finding("structured_data", "high", "schema_missing", "No JSON-LD structured data on the homepage.")
+    if "canonical" in homepage and not any(f["code"].startswith("problem_canonical") for f in findings):
+        if not homepage.get("canonical"):
+            add_finding("canonical_indexability", "medium", "canonical_missing", "No canonical tag on the homepage.")
+    if r.get("js_shell_suspected") is True:
+        add_finding(
+            "rendering_fallback", "high", "js_shell_suspected",
+            "Homepage is a JavaScript shell; raw HTML does not expose rendered content to non-JS crawlers.",
+        )
+
+    llms_txt = r.get("llms_txt")
+    if isinstance(llms_txt, dict):
+        sig = _openaeo_llms_signal(r, "llms_txt")
+        if not sig["present"] and not sig["unverified"]:
+            add_finding("geo_discovery", "medium", "llms_txt_missing", "llms.txt is missing on the canonical origin.")
+    llms_full = r.get("llms_full_txt")
+    if isinstance(llms_full, dict):
+        sig = _openaeo_llms_signal(r, "llms_full_txt")
+        if not sig["present"] and not sig["unverified"]:
+            add_finding("geo_discovery", "low", "llms_full_missing", "llms-full.txt is missing on the canonical origin.")
+
+    crawler_fetch = r.get("crawler_fetch")
+    if isinstance(crawler_fetch, dict):
+        for name, data in crawler_fetch.items():
+            if not isinstance(data, dict):
+                continue
+            challenged = bool(data.get("challenged")) or bool(data.get("confirmed"))
+            if challenged and not data.get("unverified"):
+                if not any(
+                    f["category"] == "geo_discovery"
+                    and (str(name).lower() in f["message"].lower() or f["code"].startswith("problem_crawler"))
+                    for f in findings
+                ):
+                    add_finding(
+                        "geo_discovery", "critical" if data.get("confirmed") else "high", "crawler_challenged",
+                        f"AI crawler {name} is challenged or blocked (status {data.get('status')}).",
+                    )
+
+    sitemap = r.get("sitemap")
+    if isinstance(sitemap, dict) and not sitemap.get("unverified") and not sitemap.get("fetch_errors"):
+        try:
+            urls_counted = int(sitemap.get("urls_counted") or 0)
+        except (TypeError, ValueError):
+            urls_counted = 0
+        if urls_counted == 0 and not any("sitemap" in f["message"].lower() for f in findings):
+            add_finding("canonical_indexability", "medium", "sitemap_missing", "No sitemap found (checked robots.txt and /sitemap.xml).")
+
+    for item in unverified_probes:
+        add_finding(
+            "measurement_reliability", "low", "unverified_probe",
+            _surface_problem_text(item.get("probe") if isinstance(item, dict) else item) or "Probe unverified",
+            status="unverified",
+        )
+    for item in could_not_fetch:
+        add_finding(
+            "measurement_reliability", "medium", "could_not_fetch",
+            _surface_problem_text(item),
+            status="could_not_fetch",
+        )
+
+    categories: dict[str, dict[str, Any]] = {}
+    for category, weight in _SURFACE_CATEGORY_WEIGHTS.items():
+        remaining = float(weight)
+        category_findings = [f for f in findings if f["category"] == category]
+        ordered_findings = sorted(
+            category_findings,
+            key=lambda f: float(f.get("fraction") or 0.0),
+            reverse=True,
+        )
+        for finding in ordered_findings:
+            requested = round(float(weight) * float(finding["fraction"]), 1)
+            applied = round(min(max(remaining, 0.0), requested), 1)
+            finding["requested_deduction"] = requested
+            finding["deduction"] = applied
+            remaining = round(max(0.0, remaining - applied), 1)
+        categories[category] = {
+            "weight": float(weight),
+            "score": round(max(0.0, remaining), 1),
+            "deduction": round(float(weight) - max(0.0, remaining), 1),
+            "findings": category_findings,
+        }
+
     probe_ok = _openaeo_surface_probe_ok(r)
-    total_deduction = float(sum(c["deduction"] for c in components.values()))
+    total_deduction = round(sum(c["deduction"] for c in categories.values()), 1)
     score = round(max(0.0, 100.0 - total_deduction), 1) if probe_ok else None
+    signals = {
+        "llms_txt": _openaeo_llms_signal(r, "llms_txt"),
+        "llms_full_txt": _openaeo_llms_signal(r, "llms_full_txt"),
+    }
+    for key, code in (("llms_txt", "llms_txt_missing"), ("llms_full_txt", "llms_full_missing")):
+        signals[key]["penalty_applied"] = round(sum(f["deduction"] for f in findings if f["code"] == code), 1)
+        signals[key]["scored"] = True
+
+    components = {
+        "problems": {
+            "count": len(problems),
+            "items": [
+                {
+                    "index": idx,
+                    "item": _jsonable(item),
+                    "category": _classify_surface_problem(_surface_problem_text(item))[0],
+                    "severity": _classify_surface_problem(_surface_problem_text(item))[1],
+                }
+                for idx, item in enumerate(problems)
+            ],
+        },
+        "unverified_probes": {
+            "count": len(unverified_probes),
+            "items": [{"index": idx, "item": _jsonable(item)} for idx, item in enumerate(unverified_probes)],
+        },
+        "could_not_fetch": {
+            "count": len(could_not_fetch),
+            "items": [{"index": idx, "item": _jsonable(item)} for idx, item in enumerate(could_not_fetch)],
+        },
+    }
     return {
-        "formula_version": "openaeo_surface_v1",
+        "formula_version": "openaeo_surface_v2",
         "score": score,
         "grade": _grade(score),
         "unverified": not probe_ok,
         "total_deduction": total_deduction,
+        "category_weights": dict(_SURFACE_CATEGORY_WEIGHTS),
+        "severity_fractions": dict(_SURFACE_SEVERITY_FRACTIONS),
+        "categories": categories,
+        "findings": findings,
         "components": components,
-        "signals": {
-            "llms_txt": _openaeo_llms_signal(r, "llms_txt"),
-            "llms_full_txt": _openaeo_llms_signal(r, "llms_full_txt"),
-        },
+        "signals": signals,
     }
 
 

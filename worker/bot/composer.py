@@ -109,16 +109,48 @@ def format_audit_report(report: dict[str, Any] | None, domain: str | None = None
         total = breakdown.get("total_deduction")
         lines.append(
             f"Surface AEO: <b>{escape_html(score)}/100 (Grade {escape_html(grade)})</b> — "
-            f"formula <code>{escape_html(breakdown.get('formula_version') or 'openaeo_surface_v1')}</code>"
+            f"formula <code>{escape_html(breakdown.get('formula_version') or 'openaeo_surface_v2')}</code>"
         )
         lines.append(f"Total deduction: <b>{escape_html(total)}</b>")
-        comps = breakdown.get("components") or {}
-        for key, label in (("problems", "Problems"), ("unverified_probes", "Unverified probes"), ("could_not_fetch", "Could not fetch")):
-            comp = comps.get(key) or {}
-            lines.append(
-                f"• {label}: {int(comp.get('count') or 0)} × {int(comp.get('per_item') or 0)} "
-                f"= {escape_html(comp.get('deduction', 0))} (cap {int(comp.get('cap') or 0)})"
+        categories = breakdown.get("categories") or {}
+        if isinstance(categories, dict) and categories:
+            lines.append("<b>Weighted categories</b>")
+            category_labels = (
+                ("content_availability", "Content availability"),
+                ("structured_data", "Structured data"),
+                ("canonical_indexability", "Canonical / indexability"),
+                ("geo_discovery", "GEO discovery"),
+                ("rendering_fallback", "Rendering fallback"),
+                ("measurement_reliability", "Measurement reliability"),
             )
+            for key, label in category_labels:
+                cat = categories.get(key) or {}
+                if not cat:
+                    continue
+                lines.append(
+                    f"• {label}: {escape_html(cat.get('score', 0))}/{escape_html(cat.get('weight', 0))} "
+                    f"(deduction {escape_html(cat.get('deduction', 0))})"
+                )
+            all_findings = breakdown.get("findings") or []
+            if all_findings:
+                lines.append("<b>Weighted findings</b>")
+                for idx, finding in enumerate(all_findings[:12], 1):
+                    if not isinstance(finding, dict):
+                        continue
+                    msg = _neutralize_schema_text(str(finding.get("message") or ""))[:220]
+                    lines.append(
+                        f"{idx}. [{escape_html(str(finding.get('severity') or ''))}] {escape_html(msg)} "
+                        f"(-{escape_html(finding.get('deduction', 0))})"
+                    )
+        else:
+            comps = breakdown.get("components") or {}
+            for key, label in (("problems", "Problems"), ("unverified_probes", "Unverified probes"), ("could_not_fetch", "Could not fetch")):
+                comp = comps.get(key) or {}
+                lines.append(
+                    f"• {label}: {int(comp.get('count') or 0)} × {int(comp.get('per_item') or 0)} "
+                    f"= {escape_html(comp.get('deduction', 0))} (cap {int(comp.get('cap') or 0)})"
+                )
+        comps = breakdown.get("components") or {}
         problems = (comps.get("problems") or {}).get("items") or []
         if problems:
             lines.append("<b>Measured problems</b>")

@@ -110,8 +110,8 @@ class FailedProbeSurfaceScoreTests(unittest.TestCase):
             "crawler_fetch": {"GPTBot": {"status": 200, "challenged": False}},
             "problems": [], "unverified_probes": [], "could_not_fetch": [],
         }
-        self.assertEqual(correlate.openaeo_surface_score(raw0_crawlers), 100.0)
-        self.assertEqual(correlate.openaeo_surface_score({**good, "problems": ["a", "b"]}), 84.0)
+        self.assertEqual(correlate.openaeo_surface_score(raw0_crawlers), 75.0)
+        self.assertEqual(correlate.openaeo_surface_score({**good, "problems": ["a", "b"]}), 80.0)
 
     def test_failed_probe_snapshot_does_not_downgrade_live_crawl_score(self):
         src = inspect.getsource(correlate.score_health)

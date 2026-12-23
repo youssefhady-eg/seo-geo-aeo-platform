@@ -62,25 +62,30 @@ class SurfaceBreakdownTests(unittest.TestCase):
 
     def test_exact_math_and_llms_signals(self):
         report = self._report()
-        self.assertEqual(correlate.openaeo_surface_score(report), 68.0)
+        self.assertEqual(correlate.openaeo_surface_score(report), 55.5)
         b = correlate.openaeo_surface_breakdown(report)
-        self.assertEqual(b["formula_version"], "openaeo_surface_v1")
-        self.assertEqual(b["score"], 68.0)
-        self.assertEqual(b["grade"], "D")
+        self.assertEqual(b["formula_version"], "openaeo_surface_v2")
+        self.assertEqual(b["score"], 55.5)
+        self.assertEqual(b["grade"], "F")
         self.assertFalse(b["unverified"])
-        self.assertEqual(b["total_deduction"], 32.0)
-        p = b["components"]["problems"]
-        self.assertEqual((p["count"], p["per_item"], p["cap"], p["raw_deduction"], p["deduction"]),
-                         (4, 8, 60, 32, 32))
-        self.assertEqual(len(p["items"]), 4)
-        self.assertEqual(b["components"]["unverified_probes"]["deduction"], 0)
-        self.assertEqual(b["components"]["could_not_fetch"]["deduction"], 0)
+        self.assertEqual(b["total_deduction"], 44.5)
+        self.assertEqual(b["category_weights"]["content_availability"], 25.0)
+        self.assertEqual(b["categories"]["content_availability"]["score"], 0.0)
+        self.assertEqual(b["categories"]["structured_data"]["score"], 20.0)
+        self.assertEqual(b["categories"]["canonical_indexability"]["score"], 15.0)
+        self.assertEqual(b["categories"]["geo_discovery"]["score"], 6.0)
+        self.assertEqual(b["categories"]["rendering_fallback"]["score"], 4.5)
+        self.assertEqual(b["categories"]["measurement_reliability"]["score"], 10.0)
+        codes = [f["code"] for f in b["findings"]]
+        self.assertIn("js_shell_suspected", codes)
+        self.assertIn("llms_txt_missing", codes)
+        self.assertIn("llms_full_missing", codes)
         self.assertFalse(b["signals"]["llms_txt"]["present"])
         self.assertEqual(b["signals"]["llms_txt"]["status"], 404)
-        self.assertEqual(b["signals"]["llms_txt"]["penalty_applied"], 0)
-        self.assertEqual(b["signals"]["llms_full_txt"]["penalty_applied"], 0)
+        self.assertEqual(b["signals"]["llms_txt"]["penalty_applied"], 6.0)
+        self.assertEqual(b["signals"]["llms_full_txt"]["penalty_applied"], 3.0)
         summary = correlate.compact_openaeo_summary(report)
-        self.assertEqual(summary["aeo_surface_breakdown"]["score"], 68.0)
+        self.assertEqual(summary["aeo_surface_breakdown"]["score"], 55.5)
         self.assertTrue(summary["js_shell_suspected"])
         self.assertEqual(len(summary["js_shell_reasons"]), 2)
 
@@ -92,11 +97,11 @@ class SurfaceBreakdownTests(unittest.TestCase):
             "could_not_fetch": [f"c{i}" for i in range(10)],
         }
         b = correlate.openaeo_surface_breakdown(report)
-        self.assertEqual(b["components"]["problems"]["deduction"], 60)
-        self.assertEqual(b["components"]["unverified_probes"]["deduction"], 15)
-        self.assertEqual(b["components"]["could_not_fetch"]["deduction"], 12)
-        self.assertEqual(b["score"], 13.0)
-        self.assertEqual(correlate.openaeo_surface_score(report), 13.0)
+        self.assertEqual(b["categories"]["content_availability"]["score"], 0.0)
+        self.assertEqual(b["categories"]["measurement_reliability"]["score"], 0.0)
+        self.assertEqual(b["categories"]["structured_data"]["score"], 20.0)
+        self.assertEqual(b["score"], 65.0)
+        self.assertEqual(correlate.openaeo_surface_score(report), 65.0)
 
         failed = {"error": "boom"}
         self.assertIsNone(correlate.openaeo_surface_score(failed))
