@@ -551,6 +551,107 @@ def get_site_backlink_summary(site_id: str, *, tenant_id: str | None = None, con
         return {}
 
 
+def get_site_telemetry_summary(site_id: str, tenant_id: str | None = None, conn=None) -> dict[str, Any]:
+    """Fail-safe read-only Phase B #4 RUM + automated accessibility summary for Telegram /health."""
+    sid = str(site_id or "").strip()
+    if not sid:
+        return {}
+    out: dict[str, Any] = {}
+    try:
+        with _cursor(conn) as cur:
+            if tenant_id:
+                cur.execute(
+                    """
+                    SELECT metric_name,
+                           COUNT(*)::int AS cnt,
+                           PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY metric_value) AS p75
+                      FROM rum_web_vitals_events
+                     WHERE site_id = %s::uuid
+                       AND tenant_id = %s::uuid
+                       AND recorded_at >= NOW() - INTERVAL '28 days'
+                     GROUP BY metric_name
+                    """,
+                    (sid, str(tenant_id)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT metric_name,
+                           COUNT(*)::int AS cnt,
+                           PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY metric_value) AS p75
+                      FROM rum_web_vitals_events
+                     WHERE site_id = %s::uuid
+                       AND recorded_at >= NOW() - INTERVAL '28 days'
+                     GROUP BY metric_name
+                    """,
+                    (sid,),
+                )
+            rum_metrics: dict[str, dict[str, Any]] = {}
+            rum_total = 0
+            for r in cur.fetchall() or []:
+                m = str(r.get("metric_name") or "").upper()
+                cnt = int(r.get("cnt") or 0)
+                rum_total += cnt
+                rum_metrics[m] = {
+                    "count": cnt,
+                    "p75": round(float(r["p75"]), 3 if m == "CLS" else 1) if r.get("p75") is not None else None,
+                }
+            if rum_total > 0:
+                from worker.telemetry import telemetry_config
+
+                min_s = int(telemetry_config()["rum_min_samples_for_p75"])
+                out["rum"] = {
+                    "total_events": rum_total,
+                    "lcp_p75": (rum_metrics.get("LCP") or {}).get("p75"),
+                    "inp_p75": (rum_metrics.get("INP") or {}).get("p75"),
+                    "cls_p75": (rum_metrics.get("CLS") or {}).get("p75"),
+                    "sample_status": "sufficient" if rum_total >= min_s else "low_sample",
+                    "reliability": "authoritative",
+                }
+    except Exception:
+        pass
+    try:
+        with _cursor(conn) as cur:
+            if tenant_id:
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int AS ok_audits,
+                           COALESCE(SUM(critical_count), 0)::int AS critical_total,
+                           COALESCE(SUM(serious_count), 0)::int AS serious_total
+                      FROM accessibility_audits
+                     WHERE site_id = %s::uuid
+                       AND tenant_id = %s::uuid
+                       AND status = 'ok'
+                       AND audited_at >= NOW() - INTERVAL '30 days'
+                    """,
+                    (sid, str(tenant_id)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int AS ok_audits,
+                           COALESCE(SUM(critical_count), 0)::int AS critical_total,
+                           COALESCE(SUM(serious_count), 0)::int AS serious_total
+                      FROM accessibility_audits
+                     WHERE site_id = %s::uuid
+                       AND status = 'ok'
+                       AND audited_at >= NOW() - INTERVAL '30 days'
+                    """,
+                    (sid,),
+                )
+            row = cur.fetchone()
+            if row and int(row.get("ok_audits") or 0) > 0:
+                out["accessibility"] = {
+                    "ok_audits": int(row.get("ok_audits") or 0),
+                    "critical_total": int(row.get("critical_total") or 0),
+                    "serious_total": int(row.get("serious_total") or 0),
+                    "reliability": "proxy",
+                }
+    except Exception:
+        pass
+    return out
+
+
 def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
     site = get_site(site_id, conn=conn)
     if site is None:
@@ -702,6 +803,7 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
     ctx["provenance"] = provenance.get_site_provenance_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     ctx["backlink_summary"] = get_site_backlink_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     ctx["visibility_summary"] = get_site_visibility_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
+    ctx["telemetry_summary"] = get_site_telemetry_summary(sid, tenant_id=site.get("tenant_id"), conn=conn)
     snap = _latest_snapshot(sid, conn=conn)
     ctx["latest_snapshot"] = snap
     summary = (snap or {}).get("summary") or {}
@@ -1017,6 +1119,7 @@ __all__ = [
     "get_site",
     "get_site_by_domain",
     "get_site_context",
+    "get_site_telemetry_summary",
     "get_site_visibility_summary",
     "get_sites_overview",
     "get_status_summary",

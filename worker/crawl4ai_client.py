@@ -23,6 +23,21 @@ log = logging.getLogger("crawl4ai_client")
 MAX_CRAWL4AI_RESPONSE_BYTES = 12 * 1024 * 1024
 MAX_RENDERED_HTML_BYTES = 5 * 1024 * 1024
 MAX_RENDERED_TEXT_CHARS = 200_000
+MAX_JS_CODE_BYTES = 1 * 1024 * 1024
+MAX_JS_RESULT_BYTES = 512 * 1024
+_SCROLL_LAZY_JS = (
+    "(async () => {"
+    " const steps = 4;"
+    " const maxH = () => Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0);"
+    " for (let i = 1; i <= steps; i++) {"
+    "   const y = Math.floor(maxH() * (i / steps));"
+    "   window.scrollTo(0, y);"
+    "   await new Promise(r => setTimeout(r, 400));"
+    " }"
+    " window.scrollTo(0, 0);"
+    " return {scrolled: true, steps: steps};"
+    "})();"
+)
 _RETRYABLE_HTTP_STATUSES = {502, 503, 504}
 _CHALLENGE_TITLE_RE = re.compile(
     r"just a moment|attention required|verify you are (?:a )?human|"
@@ -98,6 +113,8 @@ def render_url_with_status(
     screenshot: bool = False,
     allowed_host: str | None = None,
     max_attempts: int = 1,
+    scroll_lazy: bool = False,
+    js_code: str | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Return ``(rendered_dict_or_none, status_meta)`` for one public URL.
 
@@ -139,6 +156,26 @@ def render_url_with_status(
     headroom = min(5.0, max(1.5, eff_timeout * 0.25))
     page_timeout_ms = max(1000, min(25000, int((eff_timeout - delay_s - headroom) * 1000)))
 
+    crawler_params: dict[str, Any] = {
+        "screenshot": bool(screenshot),
+        "cache_mode": "bypass",
+        "wait_until": "domcontentloaded",
+        "delay_before_return_html": delay_s,
+        "page_timeout": page_timeout_ms,
+    }
+    js_list: list[str] = []
+    if scroll_lazy:
+        js_list.append(_SCROLL_LAZY_JS)
+    if js_code:
+        js_str = str(js_code)
+        if len(js_str.encode("utf-8", errors="ignore")) > MAX_JS_CODE_BYTES:
+            return None, _meta("error", error_code="js_code_too_large")
+        js_list.append(js_str)
+    if len(js_list) == 1:
+        crawler_params["js_code"] = js_list[0]
+    elif len(js_list) > 1:
+        crawler_params["js_code"] = js_list
+
     payload = {
         "urls": [target],
         "browser_config": {
@@ -152,13 +189,7 @@ def render_url_with_status(
         },
         "crawler_config": {
             "type": "CrawlerRunConfig",
-            "params": {
-                "screenshot": bool(screenshot),
-                "cache_mode": "bypass",
-                "wait_until": "domcontentloaded",
-                "delay_before_return_html": delay_s,
-                "page_timeout": page_timeout_ms,
-            },
+            "params": crawler_params,
         },
     }
 
@@ -257,14 +288,37 @@ def render_url_with_status(
             log.warning("Crawl4AI rejected challenge/interstitial page")
             return None, _meta("captcha", http_status=status_code, error_code="challenge_page")
 
-        return {
+        js_exec_result: Any = None
+        js_result_err: str | None = None
+        if "js_execution_result" in result and result.get("js_execution_result") is not None:
+            import json as _json_res
+
+            raw_js_res = result.get("js_execution_result")
+            try:
+                serialized = (
+                    raw_js_res
+                    if isinstance(raw_js_res, str)
+                    else _json_res.dumps(raw_js_res, ensure_ascii=False)
+                )
+                if len(serialized.encode("utf-8", errors="ignore")) > MAX_JS_RESULT_BYTES:
+                    js_exec_result = None
+                    js_result_err = "js_result_too_large"
+                else:
+                    js_exec_result = raw_js_res
+            except Exception:
+                js_exec_result = None
+
+        rendered_out: dict[str, Any] = {
             "url": target,
             "final_url": final_url,
             "status_code": status_code,
             "success": True,
             "html": html,
             "text": html_to_text(html)[:MAX_RENDERED_TEXT_CHARS],
-        }, _meta("ok", http_status=status_code)
+        }
+        if js_list:
+            rendered_out["js_execution_result"] = js_exec_result
+        return rendered_out, _meta("ok", http_status=status_code, error_code=js_result_err)
     return None, _meta("unverified", error_code="exhausted")
 
 
@@ -278,6 +332,8 @@ def render_url(
     screenshot: bool = False,
     allowed_host: str | None = None,
     max_attempts: int = 1,
+    scroll_lazy: bool = False,
+    js_code: str | None = None,
 ) -> dict[str, Any] | None:
     """Return the Crawl4AI-rendered HTML for one public URL, or None on any failure/block."""
     rendered, _ = render_url_with_status(
@@ -289,12 +345,16 @@ def render_url(
         screenshot=screenshot,
         allowed_host=allowed_host,
         max_attempts=max_attempts,
+        scroll_lazy=scroll_lazy,
+        js_code=js_code,
     )
     return rendered
 
 
 __all__ = [
     "MAX_CRAWL4AI_RESPONSE_BYTES",
+    "MAX_JS_CODE_BYTES",
+    "MAX_JS_RESULT_BYTES",
     "MAX_RENDERED_HTML_BYTES",
     "MAX_RENDERED_TEXT_CHARS",
     "html_to_text",

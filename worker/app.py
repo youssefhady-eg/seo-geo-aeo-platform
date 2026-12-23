@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from typing import Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -1430,3 +1430,312 @@ def visibility_searxng_run(req: VisibilitySearxngRunRequest) -> dict:
                 "reliability": "unverified",
             },
         )
+
+
+# --- Phase B #4: JS Rendering Scale, Accessibility, Clarity & First-Party RUM ---
+# All internal routes below are excluded from worker/bot/models.py:ALLOWED_WORKER_PATHS.
+# Only POST/OPTIONS /rum/collect are public (keyed by rum_write_key + strict exact-origin CORS).
+
+
+def _load_b4_site(site_id: str) -> dict[str, Any]:
+    site = store.load_site(site_id)
+    if site is None:
+        raise HTTPException(404, "Unknown or inactive site")
+    site["site_id"] = site_id
+    return site
+
+
+class RenderQueueSeedRequest(BaseModel):
+    site_id: UUID
+    sources: list[str] = Field(default_factory=lambda: ["sync_thin"])
+    extra_urls: list[str] = Field(default_factory=list, max_length=50)
+
+
+class RenderQueueRunRequest(BaseModel):
+    site_id: UUID
+    limit: int = Field(default=10, ge=1, le=25)
+    scroll_lazy: bool = True
+
+
+class AccessibilityAuditRequest(BaseModel):
+    site_id: UUID
+    url: str
+
+
+class TelemetryConfigRequest(BaseModel):
+    clarity_enabled: bool | None = None
+    clarity_project_id: str | None = None
+    clarity_consent_required: bool | None = None
+    rum_enabled: bool | None = None
+    rum_sample_rate: float | None = Field(default=None, gt=0.0, le=1.0)
+    rum_allowed_origins: list[str] | None = Field(default=None, max_length=10)
+    rum_consent_required: bool | None = None
+    rotate_rum_key: bool = False
+
+
+@app.post("/rendering/queue/seed", dependencies=[Depends(require_token)])
+def rendering_queue_seed(req: RenderQueueSeedRequest) -> dict:
+    from worker.rendering import queue
+
+    sid = str(req.site_id)
+    site = _load_b4_site(sid)
+    try:
+        return queue.seed_render_queue(sid, site, sources=req.sources, extra_urls=req.extra_urls)
+    except ValueError as exc:
+        msg = str(exc)
+        code = 422 if "unsupported seed source" in msg or "extra_urls" in msg else 400
+        raise HTTPException(code, msg) from exc
+
+
+@app.post("/rendering/queue/run", dependencies=[Depends(require_token)])
+def rendering_queue_run(req: RenderQueueRunRequest) -> dict:
+    from worker.rendering import RenderingQuotaError, runner
+
+    sid = str(req.site_id)
+    site = _load_b4_site(sid)
+    try:
+        return runner.run_render_batch(sid, site, limit=req.limit, scroll_lazy=req.scroll_lazy)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RenderingQuotaError as exc:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "status": "denied",
+                "reason": exc.reason,
+                "source_key": exc.source_key,
+                "backoff_until": exc.backoff_until,
+                "reliability": "unverified",
+            },
+        )
+
+
+@app.get("/rendering/site/{site_id}/summary", dependencies=[Depends(require_token)])
+def rendering_site_summary(site_id: UUID) -> dict:
+    from worker.rendering import queue
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    return queue.get_render_summary(sid, str(site["tenant_id"]))
+
+
+@app.get("/rendering/site/{site_id}/queue", dependencies=[Depends(require_token)])
+def rendering_site_queue(
+    site_id: UUID,
+    status: str | None = None,
+    source_kind: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.rendering import queue
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    try:
+        return queue.list_render_queue(
+            sid,
+            str(site["tenant_id"]),
+            status=status,
+            source_kind=source_kind,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/accessibility/audit", dependencies=[Depends(require_token)])
+def accessibility_audit_route(req: AccessibilityAuditRequest) -> dict:
+    from worker.rendering import RenderingQuotaError, accessibility
+
+    sid = str(req.site_id)
+    site = _load_b4_site(sid)
+    try:
+        return accessibility.run_accessibility_audit(sid, site, req.url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RenderingQuotaError as exc:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "status": "denied",
+                "reason": exc.reason,
+                "source_key": exc.source_key,
+                "backoff_until": exc.backoff_until,
+                "reliability": "unverified",
+            },
+        )
+
+
+@app.get("/accessibility/site/{site_id}/summary", dependencies=[Depends(require_token)])
+def accessibility_site_summary(
+    site_id: UUID,
+    days: int = Query(default=30, ge=1, le=90),
+) -> dict:
+    from worker.rendering import accessibility
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    return accessibility.get_accessibility_summary(sid, str(site["tenant_id"]), days=days)
+
+
+@app.get("/accessibility/site/{site_id}/audits", dependencies=[Depends(require_token)])
+def accessibility_site_audits(
+    site_id: UUID,
+    status: str | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    from worker.rendering import accessibility
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    try:
+        return accessibility.list_accessibility_audits(
+            sid,
+            str(site["tenant_id"]),
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/telemetry/site/{site_id}/config", dependencies=[Depends(require_token)])
+def telemetry_site_config_upsert(site_id: UUID, req: TelemetryConfigRequest) -> dict:
+    from worker.telemetry import rum
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    try:
+        return rum.upsert_site_telemetry_config(
+            sid,
+            str(site["tenant_id"]),
+            clarity_enabled=req.clarity_enabled,
+            clarity_project_id=req.clarity_project_id,
+            clarity_consent_required=req.clarity_consent_required,
+            rum_enabled=req.rum_enabled,
+            rum_sample_rate=req.rum_sample_rate,
+            rum_allowed_origins=req.rum_allowed_origins,
+            rum_consent_required=req.rum_consent_required,
+            rotate_rum_key=req.rotate_rum_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/telemetry/site/{site_id}/config", dependencies=[Depends(require_token)])
+def telemetry_site_config_get(site_id: UUID) -> dict:
+    from worker.telemetry import rum
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    return rum.get_site_telemetry_config(sid, str(site["tenant_id"]))
+
+
+@app.get("/telemetry/site/{site_id}/snippets", dependencies=[Depends(require_token)])
+def telemetry_site_snippets(site_id: UUID) -> dict:
+    from worker.telemetry import clarity, rum
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    cfg = rum.get_site_telemetry_config(sid, str(site["tenant_id"]))
+    clarity_snippet = (
+        clarity.generate_clarity_snippet(
+            cfg["clarity_project_id"],
+            consent_required=bool(cfg.get("clarity_consent_required", True)),
+        )
+        if cfg.get("clarity_project_id")
+        else None
+    )
+    collect_base = os.environ.get("RUM_COLLECT_URL", "").strip()
+    if not collect_base:
+        pub_host = os.environ.get("N8N_HOST", "").strip()
+        collect_base = f"https://{pub_host}/rum/collect" if pub_host else "/rum/collect"
+    rum_snippet = (
+        rum.generate_rum_snippet(
+            cfg["rum_write_key"],
+            collect_url=collect_base,
+            sample_rate=float(cfg.get("rum_sample_rate") or 1.0),
+            consent_required=bool(cfg.get("rum_consent_required", False)),
+        )
+        if cfg.get("rum_write_key")
+        else None
+    )
+    return {
+        "site_id": sid,
+        "clarity": {
+            "enabled": bool(cfg.get("clarity_enabled")),
+            "install_status": cfg.get("clarity_install_status"),
+            "consent_required": bool(cfg.get("clarity_consent_required", True)),
+            "snippet": clarity_snippet,
+            "caveats": clarity.CLARITY_CAVEATS,
+        },
+        "rum": {
+            "enabled": bool(cfg.get("rum_enabled")),
+            "sample_rate": float(cfg.get("rum_sample_rate") or 1.0),
+            "consent_required": bool(cfg.get("rum_consent_required", False)),
+            "collect_url": collect_base,
+            "snippet": rum_snippet,
+            "caveats": rum.RUM_LEGAL_CAVEAT,
+        },
+    }
+
+
+@app.options("/rum/collect")
+def rum_collect_options(request: Request) -> Response:
+    from worker.telemetry import rum
+
+    origin = request.headers.get("origin")
+    hdrs = {k: v for k, v in request.headers.items()}
+    peer = request.client.host if request.client else ""
+    status_code, cors_headers = rum.check_preflight_origin(origin, client_ip=peer, headers=hdrs)
+    return Response(status_code=status_code, headers=cors_headers)
+
+
+@app.post("/rum/collect")
+async def rum_collect_post(request: Request) -> Response:
+    from starlette.concurrency import run_in_threadpool
+
+    from worker.telemetry import rum
+
+    # Streaming body cap: never trust Content-Length alone (chunked bypass).
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > rum.MAX_RUM_BODY_BYTES:
+            return JSONResponse(status_code=413, content={"detail": "payload too large"})
+
+    hdrs = {k: v for k, v in request.headers.items()}
+    peer = request.client.host if request.client else ""
+    status_code, resp_headers, err_body = await run_in_threadpool(
+        rum.ingest_rum_beacon,
+        bytes(buf),
+        headers=hdrs,
+        client_ip=peer,
+    )
+    if err_body is not None:
+        return JSONResponse(status_code=status_code, content=err_body, headers=resp_headers)
+    return Response(status_code=status_code, headers=resp_headers)
+
+
+@app.get("/rum/site/{site_id}/summary", dependencies=[Depends(require_token)])
+def rum_site_summary(
+    site_id: UUID,
+    days: int = Query(default=28, ge=1, le=90),
+    device_class: str | None = None,
+) -> dict:
+    from worker.telemetry import rum
+
+    sid = str(site_id)
+    site = _load_b4_site(sid)
+    try:
+        return rum.get_rum_summary(
+            sid,
+            str(site["tenant_id"]),
+            days=days,
+            device_class=device_class,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

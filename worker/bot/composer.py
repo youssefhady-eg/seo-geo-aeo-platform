@@ -246,6 +246,27 @@ def format_health_report(
             lines.append(f"ظهور SearXNG [proxy، ليس ترتيب جوجل]: <b>{vis_pct}%</b> ({found_c}/{chk_c} كلمة)")
         else:
             lines.append(f"SearXNG Visibility [proxy, not Google rank]: <b>{vis_pct}%</b> ({found_c}/{chk_c} queries)")
+    tel = r.get("telemetry_summary") if isinstance(r.get("telemetry_summary"), dict) else {}
+    tr = tel.get("rum") if isinstance(tel.get("rum"), dict) else {}
+    if int(tr.get("total_events") or 0) > 0:
+        lcp_s = f"{escape_html(tr.get('lcp_p75'))}ms" if tr.get("lcp_p75") is not None else unv
+        inp_s = f"{escape_html(tr.get('inp_p75'))}ms" if tr.get("inp_p75") is not None else unv
+        cls_s = escape_html(tr.get("cls_p75")) if tr.get("cls_p75") is not None else unv
+        n_ev = int(tr.get("total_events") or 0)
+        low_note_en = ", low sample" if tr.get("sample_status") == "low_sample" else ""
+        low_note_ar = "، عينة محدودة" if tr.get("sample_status") == "low_sample" else ""
+        if ar:
+            lines.append(f"RUM [authoritative، قياس مباشر]: LCP p75 <b>{lcp_s}</b> · INP p75 <b>{inp_s}</b> · CLS p75 <b>{cls_s}</b> ({n_ev} عينة{low_note_ar})")
+        else:
+            lines.append(f"RUM [authoritative, first-party]: LCP p75 <b>{lcp_s}</b> · INP p75 <b>{inp_s}</b> · CLS p75 <b>{cls_s}</b> ({n_ev} samples{low_note_en})")
+    ta = tel.get("accessibility") if isinstance(tel.get("accessibility"), dict) else {}
+    if int(ta.get("ok_audits") or 0) > 0:
+        crit_n = int(ta.get("critical_total") or 0)
+        ser_n = int(ta.get("serious_total") or 0)
+        if ar:
+            lines.append(f"إتاحة الوصول [proxy، فحص آلي جزئي]: <b>{crit_n}</b> حرج · <b>{ser_n}</b> مهم")
+        else:
+            lines.append(f"Accessibility [proxy, partial axe-core]: <b>{crit_n}</b> critical · <b>{ser_n}</b> serious")
     return "\n".join(lines)
 
 
@@ -1048,6 +1069,8 @@ def render_site_fact_card(
                 merged_h["backlink_summary"] = context["backlink_summary"]
             if not merged_h.get("visibility_summary") and isinstance(context.get("visibility_summary"), dict):
                 merged_h["visibility_summary"] = context["visibility_summary"]
+            if not merged_h.get("telemetry_summary") and isinstance(context.get("telemetry_summary"), dict):
+                merged_h["telemetry_summary"] = context["telemetry_summary"]
             lines.append(format_health_report(merged_h, lang=reply_language, include_header=False))
         else:
             fallback_h: dict[str, Any] = {"domain": dom, "health": {}}
@@ -1055,6 +1078,8 @@ def render_site_fact_card(
                 fallback_h["backlink_summary"] = context["backlink_summary"]
             if isinstance(context.get("visibility_summary"), dict) and context["visibility_summary"]:
                 fallback_h["visibility_summary"] = context["visibility_summary"]
+            if isinstance(context.get("telemetry_summary"), dict) and context["telemetry_summary"]:
+                fallback_h["telemetry_summary"] = context["telemetry_summary"]
             lines.append(format_health_report(fallback_h, lang=reply_language, include_header=False))
     return "\n".join(lines)
 
@@ -1108,6 +1133,9 @@ def site_fact_summary(
     vis_sum = context.get("visibility_summary") if isinstance(context.get("visibility_summary"), dict) else {}
     if vis_sum:
         summary["visibility"] = dict(vis_sum)
+    tel_sum = context.get("telemetry_summary") if isinstance(context.get("telemetry_summary"), dict) else {}
+    if tel_sum:
+        summary["telemetry"] = dict(tel_sum)
     if "prices" in requested:
         summary["prices"] = [
             {

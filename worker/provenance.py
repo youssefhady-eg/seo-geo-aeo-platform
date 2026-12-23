@@ -10,6 +10,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import os
 import re
 from contextlib import contextmanager
 from typing import Any, Iterator
@@ -33,6 +34,7 @@ SOURCE_RELIABILITY_DEFAULTS: dict[str, str] = {
     "cms_api": "authoritative",
     "raw_html_probe": "authoritative",
     "crawl4ai_render": "proxy",
+    "axe_accessibility": "proxy",
     "searxng_serp": "proxy",
     "llm_api": "proxy",
     "clarity": "proxy",
@@ -535,7 +537,13 @@ def reserve_quota_slot(
             opened.close()
     except Exception as exc:
         log.warning("reserve_quota_slot(%s) failed: %s", src, type(exc).__name__)
-        if src in ("psi_lighthouse", "gsc_query_analytics", "searxng_visibility"):
+        if src in (
+            "psi_lighthouse",
+            "gsc_query_analytics",
+            "searxng_visibility",
+            "crawl4ai_render",
+            "axe_accessibility",
+        ):
             return {
                 "allowed": False,
                 "reason": "quota_check_failed",
@@ -1019,7 +1027,15 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
         "frontier_deleted": 0,
         "edges_deleted": 0,
         "link_sources_deleted": 0,
+        "render_leases_recovered": 0,
+        "render_queue_deleted": 0,
+        "accessibility_audits_deleted": 0,
+        "rum_events_deleted": 0,
     }
+    try:
+        rum_retention_days = max(7, min(365, int(os.environ.get("RUM_RETENTION_DAYS", "90"))))
+    except (TypeError, ValueError):
+        rum_retention_days = 90
     with _cursor(conn) as cur:
         cur.execute(
             """
@@ -1084,9 +1100,9 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
         )
         counts["quotas_deleted"] = int(cur.rowcount or 0)
 
-        # Phase B #2 statements use unconditional SAVEPOINTs so a failure (e.g. before
-        # migration 020 is applied) never aborts the outer transaction or rolls back Phase B #1.
-        b2_ops: list[tuple[str, str]] = [
+        # Phase B #2 / #3 / #4 statements use unconditional SAVEPOINTs so a failure (e.g. before
+        # a migration is applied) never aborts the outer transaction or rolls back earlier ops.
+        b2_ops: list[tuple[str, str, tuple[Any, ...]]] = [
             (
                 "frontier_leases_recovered",
                 """
@@ -1105,6 +1121,7 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       LIMIT %s
                  )
                 """,
+                (lim,),
             ),
             (
                 "verifications_deleted",
@@ -1117,6 +1134,7 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       LIMIT %s
                  )
                 """,
+                (lim,),
             ),
             (
                 "frontier_deleted",
@@ -1132,6 +1150,7 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       LIMIT %s
                  )
                 """,
+                (lim,),
             ),
             (
                 "edges_deleted",
@@ -1146,6 +1165,7 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       LIMIT %s
                  )
                 """,
+                (lim,),
             ),
             (
                 "link_sources_deleted",
@@ -1160,6 +1180,7 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       LIMIT %s
                  )
                 """,
+                (lim,),
             ),
             (
                 "gsc_positions_deleted",
@@ -1172,6 +1193,7 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       LIMIT %s
                  )
                 """,
+                (lim,),
             ),
             (
                 "visibility_snapshots_deleted",
@@ -1184,6 +1206,7 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       LIMIT %s
                  )
                 """,
+                (lim,),
             ),
             (
                 "visibility_targets_deleted",
@@ -1197,13 +1220,76 @@ def prune_expired_records(*, batch_limit: int = 5000, conn: Any = None) -> dict[
                       LIMIT %s
                  )
                 """,
+                (lim,),
+            ),
+            (
+                "render_leases_recovered",
+                """
+                UPDATE render_queue
+                   SET status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
+                       error_code = CASE WHEN attempts < max_attempts THEN error_code ELSE 'lease_expired' END,
+                       leased_by = NULL,
+                       leased_until = NULL,
+                       next_fetch_at = CASE WHEN attempts < max_attempts THEN NOW() ELSE next_fetch_at END,
+                       updated_at = NOW()
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM render_queue
+                      WHERE status = 'leased'
+                        AND leased_until < NOW()
+                      LIMIT %s
+                 )
+                """,
+                (lim,),
+            ),
+            (
+                "render_queue_deleted",
+                """
+                DELETE FROM render_queue
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM render_queue
+                      WHERE (status IN ('done', 'failed', 'skipped')
+                             AND updated_at < NOW() - INTERVAL '30 days')
+                         OR (status = 'blocked'
+                             AND updated_at < NOW() - INTERVAL '90 days')
+                      LIMIT %s
+                 )
+                """,
+                (lim,),
+            ),
+            (
+                "accessibility_audits_deleted",
+                """
+                DELETE FROM accessibility_audits
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM accessibility_audits
+                      WHERE audited_at < NOW() - INTERVAL '90 days'
+                      LIMIT %s
+                 )
+                """,
+                (lim,),
+            ),
+            (
+                "rum_events_deleted",
+                """
+                DELETE FROM rum_web_vitals_events
+                 WHERE ctid IN (
+                     SELECT ctid
+                       FROM rum_web_vitals_events
+                      WHERE recorded_at < NOW() - make_interval(days => %s)
+                      LIMIT %s
+                 )
+                """,
+                (rum_retention_days, lim),
             ),
         ]
-        for key, sql in b2_ops:
+        for key, sql, params in b2_ops:
             sp = f"prune_b2_{key}"
             try:
                 cur.execute(f"SAVEPOINT {sp}")
-                cur.execute(sql, (lim,))
+                cur.execute(sql, params)
                 counts[key] = int(cur.rowcount or 0)
                 cur.execute(f"RELEASE SAVEPOINT {sp}")
             except Exception as exc:

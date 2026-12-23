@@ -17,6 +17,18 @@
         reverse_proxy n8n:5678
     }
 
+    # Public first-party RUM beacon endpoint only (no other worker routes exposed)
+    @rum {
+        path /rum/collect
+        method POST OPTIONS
+    }
+    handle @rum {
+        request_body {
+            max_size 8KB
+        }
+        reverse_proxy worker:8000
+    }
+
     handle {
         respond "Forbidden" 403
     }

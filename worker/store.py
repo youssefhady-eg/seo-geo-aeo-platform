@@ -205,6 +205,7 @@ def save_rendered_fields(
     rendered_title: str | None = None,
     rendered_meta_description: str | None = None,
     rendered_json_ld: Any = None,
+    conn: Any = None,
 ) -> bool:
     """UPDATE-only persistence of JS-rendered DOM evidence on an existing ``site_brain_items`` row.
 
@@ -237,18 +238,23 @@ def save_rendered_fields(
         ")"
         "))"
     )
+    sql = (
+        f"UPDATE site_brain_items "
+        f"SET rendered_body_text = %s, "
+        f"    rendered_title = %s, "
+        f"    rendered_meta_description = %s, "
+        f"    rendered_json_ld = %s::jsonb, "
+        f"    rendered_at = NOW(), "
+        f"    content_source = CASE WHEN content_source = 'cms_api' THEN 'cms_api' ELSE 'raw_and_rendered' END "
+        f"WHERE site_id = %s::uuid AND {sql_norm} = %s"
+    )
+    params = (body_val, title_val, meta_val, json_ld_val, str(site_id), norm_key)
+    if conn is not None:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.rowcount > 0
     with transaction() as cur:
-        cur.execute(
-            f"UPDATE site_brain_items "
-            f"SET rendered_body_text = %s, "
-            f"    rendered_title = %s, "
-            f"    rendered_meta_description = %s, "
-            f"    rendered_json_ld = %s::jsonb, "
-            f"    rendered_at = NOW(), "
-            f"    content_source = CASE WHEN content_source = 'cms_api' THEN 'cms_api' ELSE 'raw_and_rendered' END "
-            f"WHERE site_id = %s::uuid AND {sql_norm} = %s",
-            (body_val, title_val, meta_val, json_ld_val, str(site_id), norm_key),
-        )
+        cur.execute(sql, params)
         return cur.rowcount > 0
 
 
