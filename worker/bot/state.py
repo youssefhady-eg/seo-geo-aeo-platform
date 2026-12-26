@@ -15,6 +15,14 @@ from psycopg2.extras import Json, RealDictCursor
 
 BOT_MODES = ("idle", "await_arg", "site_picker")
 _CONTINUATION_DOMAIN = b"seo-worker-bot-continuation-v1"
+RECENT_TURNS_TTL_MINUTES = 1440
+RECENT_TURNS_MAX = 20
+SUMMARY_KEEP_RECENT = 8
+SUMMARY_MAX_CHARS = 1500
+MEMORY_LIMIT = 20
+MEMORY_KEY_MAX = 80
+MEMORY_VALUE_MAX = 500
+_MEMORY_UUID_ZERO = "00000000-0000-0000-0000-000000000000"
 
 
 def _cursor(conn):
@@ -105,6 +113,16 @@ def set_session_mode(
                            WHEN NOT (EXCLUDED.payload ? 'recent_turns') AND bot_sessions.payload ? 'recent_turns'
                                THEN jsonb_build_object('recent_turns', bot_sessions.payload->'recent_turns')
                            ELSE '{}'::jsonb
+                       END
+                       || CASE
+                           WHEN NOT (EXCLUDED.payload ? 'conversation_summary') AND bot_sessions.payload ? 'conversation_summary'
+                               THEN jsonb_build_object('conversation_summary', bot_sessions.payload->'conversation_summary')
+                           ELSE '{}'::jsonb
+                       END
+                       || CASE
+                           WHEN NOT (EXCLUDED.payload ? 'conversation_summary_updated_at') AND bot_sessions.payload ? 'conversation_summary_updated_at'
+                               THEN jsonb_build_object('conversation_summary_updated_at', bot_sessions.payload->'conversation_summary_updated_at')
+                           ELSE '{}'::jsonb
                        END,
                    updated_at = NOW()
              WHERE (%s::text IS NULL OR bot_sessions.mode = %s)
@@ -131,6 +149,12 @@ def clear_session_mode(conn, chat_id: int, telegram_user_id: int) -> bool:
                                   ELSE '{}'::jsonb END)
                             || (CASE WHEN payload ? 'recent_turns'
                                      THEN jsonb_build_object('recent_turns', payload->'recent_turns')
+                                     ELSE '{}'::jsonb END)
+                            || (CASE WHEN payload ? 'conversation_summary'
+                                     THEN jsonb_build_object('conversation_summary', payload->'conversation_summary')
+                                     ELSE '{}'::jsonb END)
+                            || (CASE WHEN payload ? 'conversation_summary_updated_at'
+                                     THEN jsonb_build_object('conversation_summary_updated_at', payload->'conversation_summary_updated_at')
                                      ELSE '{}'::jsonb END)
                    END,
                    updated_at = NOW()
@@ -250,7 +274,7 @@ def _clean_recent_text(text, max_chars: int) -> str:
     return value
 
 
-def _filter_recent_turns(turns, ttl_minutes: int = 15, max_turns: int = 10) -> list[dict]:
+def _filter_recent_turns(turns, ttl_minutes: int = RECENT_TURNS_TTL_MINUTES, max_turns: int = RECENT_TURNS_MAX) -> list[dict]:
     if not isinstance(turns, list):
         return []
     now = datetime.now(timezone.utc)
@@ -283,7 +307,13 @@ def _filter_recent_turns(turns, ttl_minutes: int = 15, max_turns: int = 10) -> l
     return fresh[-cap:] if cap else []
 
 
-def get_recent_turns(conn, chat_id: int, user_id: int, ttl_minutes: int = 15) -> list[dict]:
+def get_recent_turns(
+    conn,
+    chat_id: int,
+    user_id: int,
+    ttl_minutes: int = RECENT_TURNS_TTL_MINUTES,
+    max_turns: int = RECENT_TURNS_MAX,
+) -> list[dict]:
     """Return fresh recent conversational turns stored in bot_sessions.payload."""
     with _cursor(conn) as cur:
         cur.execute(
@@ -294,7 +324,7 @@ def get_recent_turns(conn, chat_id: int, user_id: int, ttl_minutes: int = 15) ->
     payload = row.get("payload") if row else None
     if not isinstance(payload, dict):
         return []
-    return _filter_recent_turns(payload.get("recent_turns"), ttl_minutes=ttl_minutes, max_turns=10)
+    return _filter_recent_turns(payload.get("recent_turns"), ttl_minutes=ttl_minutes, max_turns=max_turns)
 
 
 def append_recent_turn(
@@ -304,9 +334,9 @@ def append_recent_turn(
     role: str,
     text: str,
     intent: str | None = None,
-    max_turns: int = 10,
-    max_chars: int = 600,
-    ttl_minutes: int = 15,
+    max_turns: int = RECENT_TURNS_MAX,
+    max_chars: int = 1200,
+    ttl_minutes: int = RECENT_TURNS_TTL_MINUTES,
 ) -> bool:
     """Append one sanitized conversational turn while preserving all other payload keys/state."""
     role = str(role or "").strip().lower()
@@ -377,6 +407,391 @@ def safe_append_recent_turn(conn, chat_id: int, user_id: int, role: str, text: s
             except Exception:
                 pass
         return False
+
+
+def _merge_summary_lines(prev_lines: list[str], older_lines: list[str]) -> list[str]:
+    if not prev_lines:
+        return list(older_lines)
+    if not older_lines:
+        return list(prev_lines)
+    max_overlap = min(len(prev_lines), len(older_lines))
+    for k in range(max_overlap, 0, -1):
+        if prev_lines[-k:] == older_lines[:k]:
+            return prev_lines + older_lines[k:]
+    # If prev_lines was left-trimmed by max_chars while older_lines still spans it, avoid duplication.
+    plen = len(prev_lines)
+    if plen <= len(older_lines):
+        for idx in range(len(older_lines) - plen, -1, -1):
+            if older_lines[idx:idx + plen] == prev_lines:
+                return list(older_lines)
+    return prev_lines + older_lines
+
+
+def _cap_summary_lines(lines: list[str], max_chars: int) -> str:
+    limit = max(0, int(max_chars or 0))
+    if not lines or limit <= 0:
+        return ""
+    kept: list[str] = []
+    total = 0
+    for raw_line in reversed(lines):
+        line = str(raw_line or "").strip()
+        if not line:
+            continue
+        if not kept and len(line) > limit:
+            kept.append(line[:limit].rstrip())
+            break
+        needed = len(line) + (1 if kept else 0)
+        if total + needed > limit:
+            break
+        kept.append(line)
+        total += needed
+    kept.reverse()
+    return "\n".join(kept)
+
+
+def refresh_conversation_summary(
+    conn,
+    chat_id: int,
+    user_id: int,
+    keep_recent: int = SUMMARY_KEEP_RECENT,
+    max_chars: int = SUMMARY_MAX_CHARS,
+) -> bool:
+    """Deterministically refresh rolling conversation_summary from turns older than keep_recent."""
+    with _cursor(conn) as cur:
+        cur.execute(
+            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s FOR UPDATE",
+            (int(chat_id), int(user_id)),
+        )
+        row = cur.fetchone()
+        existing_payload = row.get("payload") if row and isinstance(row.get("payload"), dict) else {}
+        turns = _filter_recent_turns(
+            existing_payload.get("recent_turns"),
+            ttl_minutes=RECENT_TURNS_TTL_MINUTES,
+            max_turns=RECENT_TURNS_MAX,
+        )
+        keep = max(0, int(keep_recent))
+        older = turns[:-keep] if keep else list(turns)
+        if not older:
+            return False
+        older_lines: list[str] = []
+        for item in older:
+            role = str(item.get("role") or "").strip()
+            turn_text = " ".join(str(item.get("text") or "").split())
+            if role in ("user", "assistant") and turn_text:
+                older_lines.append(f"{role}: {turn_text}")
+        if not older_lines:
+            return False
+        prev_raw = existing_payload.get("conversation_summary")
+        prev_lines = [ln.strip() for ln in prev_raw.splitlines() if ln.strip()] if isinstance(prev_raw, str) else []
+        merged = _merge_summary_lines(prev_lines, older_lines)
+        summary = _cap_summary_lines(merged, max_chars)
+        if not summary:
+            return False
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if row:
+            cur.execute(
+                """
+                UPDATE bot_sessions
+                   SET payload = CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END
+                                 || jsonb_build_object(
+                                     'conversation_summary', to_jsonb(%s::text),
+                                     'conversation_summary_updated_at', to_jsonb(%s::text)
+                                 )
+                 WHERE chat_id = %s AND telegram_user_id = %s
+                """,
+                (summary, now_iso, int(chat_id), int(user_id)),
+            )
+        else:
+            new_payload = dict(existing_payload)
+            new_payload["conversation_summary"] = summary
+            new_payload["conversation_summary_updated_at"] = now_iso
+            cur.execute(
+                """
+                INSERT INTO bot_sessions (chat_id, telegram_user_id, payload)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (chat_id, telegram_user_id) DO UPDATE
+                   SET payload = CASE WHEN jsonb_typeof(bot_sessions.payload) = 'object'
+                                      THEN bot_sessions.payload ELSE '{}'::jsonb END
+                                 || jsonb_build_object(
+                                     'conversation_summary', EXCLUDED.payload->'conversation_summary',
+                                     'conversation_summary_updated_at', EXCLUDED.payload->'conversation_summary_updated_at'
+                                 )
+                """,
+                (int(chat_id), int(user_id), Json(new_payload)),
+            )
+    return True
+
+
+def safe_refresh_conversation_summary(conn, chat_id: int, user_id: int, **kwargs) -> bool:
+    """Savepoint-guarded wrapper around refresh_conversation_summary so failures never abort outer tx."""
+    use_sp = not bool(getattr(conn, "autocommit", False))
+    try:
+        if use_sp:
+            with _cursor(conn) as cur:
+                cur.execute("SAVEPOINT sp_conv_summary")
+        ok = refresh_conversation_summary(conn, chat_id, user_id, **kwargs)
+        if use_sp:
+            with _cursor(conn) as cur:
+                cur.execute("RELEASE SAVEPOINT sp_conv_summary")
+        return bool(ok)
+    except Exception:
+        if use_sp:
+            try:
+                with _cursor(conn) as cur:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_conv_summary")
+                    cur.execute("RELEASE SAVEPOINT sp_conv_summary")
+            except Exception:
+                pass
+        return False
+
+
+def get_conversation_summary(conn, chat_id: int, user_id: int) -> str:
+    """Return stored rolling conversation summary from bot_sessions.payload, or empty string."""
+    with _cursor(conn) as cur:
+        cur.execute(
+            "SELECT payload->>'conversation_summary' AS summary FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s",
+            (int(chat_id), int(user_id)),
+        )
+        row = cur.fetchone()
+    summary = row.get("summary") if row else None
+    return summary.strip() if isinstance(summary, str) else ""
+
+
+_MEMORY_KEY_SEP_RE = re.compile(r"[^\w]+|_+", re.UNICODE)
+_SECRET_KEY_RE = re.compile(
+    r"(?:^|_)(?:password|passwd|pwd|secret|api_?key|access_?token|refresh_?token|"
+    r"auth_?token|bearer_?token|bot_?token|oauth_?token|private_?key|client_?secret|"
+    r"app_?password|vault_?key|encryption_?key|webhook_?secret|credentials?)(?:$|_)",
+    re.I,
+)
+_SECRET_VALUE_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"\bsk-(?:or-v1-|ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"),
+    re.compile(r"\bshp(?:at|ss|ca|pa)_[A-Fa-f0-9]{20,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I),
+    re.compile(
+        r"\b(?:password|passwd|api_?key|access_?token|refresh_?token|client_?secret|"
+        r"app_?password|private_?key|secret_?key)\s*[:=]\s*\S{4,}",
+        re.I,
+    ),
+    re.compile(r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|https?)://[^/\s:@]+:[^/\s@]+@", re.I),
+)
+
+
+def _normalize_memory_key(value: str) -> str:
+    from worker.bot.sanitize import strip_invisible
+    cleaned = strip_invisible("" if value is None else str(value)).lower()
+    cleaned = _MEMORY_KEY_SEP_RE.sub("_", cleaned).strip("_")
+    if len(cleaned) > MEMORY_KEY_MAX:
+        cleaned = cleaned[:MEMORY_KEY_MAX].strip("_")
+    if not cleaned:
+        raise ValueError("memory key cannot be empty")
+    return cleaned
+
+
+def _looks_like_secret(key: str, value: str) -> bool:
+    if key and _SECRET_KEY_RE.search(key):
+        return True
+    for pat in _SECRET_VALUE_PATTERNS:
+        if pat.search(value):
+            return True
+    return False
+
+
+def _normalize_memory_value(value: str, *, key: str = "") -> str:
+    from worker.bot.sanitize import strip_invisible
+    cleaned = strip_invisible("" if value is None else str(value))
+    cleaned = " ".join(cleaned.split()).strip()
+    if len(cleaned) > MEMORY_VALUE_MAX:
+        cleaned = cleaned[:MEMORY_VALUE_MAX].rstrip()
+    if not cleaned:
+        raise ValueError("memory value cannot be empty")
+    if _looks_like_secret(key, cleaned):
+        raise ValueError("cannot store secrets, tokens, or passwords in memory")
+    return cleaned
+
+
+def remember_bot_memory(
+    conn,
+    tenant_id: str,
+    user_id: str,
+    key: str,
+    value: str,
+    site_id: str | None = None,
+    source: str = "user",
+) -> dict:
+    """Upsert a tenant+user-scoped durable memory fact (user-level or site-scoped)."""
+    tid = str(tenant_id or "").strip()
+    uid = str(user_id or "").strip()
+    if not tid or not uid:
+        raise ValueError("tenant_id and user_id are required")
+    src = str(source or "user").strip().lower()
+    if src not in ("user", "agent"):
+        raise ValueError(f"invalid memory source: {source!r}")
+    norm_key = _normalize_memory_key(key)
+    norm_val = _normalize_memory_value(value, key=norm_key)
+    sid = str(site_id or "").strip() or None
+    sql = f"""
+        INSERT INTO bot_memories (tenant_id, user_id, site_id, memory_key, memory_value, source, created_at, updated_at)
+        VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, NOW(), NOW())
+        ON CONFLICT (tenant_id, user_id, COALESCE(site_id, '{_MEMORY_UUID_ZERO}'::uuid), memory_key)
+        DO UPDATE
+           SET memory_value = EXCLUDED.memory_value,
+               source = EXCLUDED.source,
+               updated_at = NOW()
+        RETURNING id::text AS id, memory_key AS key, memory_value AS value,
+                  site_id::text AS site_id, source, updated_at
+    """
+    with _cursor(conn) as cur:
+        cur.execute(sql, (tid, uid, sid, norm_key, norm_val, src))
+        row = cur.fetchone()
+    updated = row.get("updated_at") if row else None
+    return {
+        "id": str(row.get("id") or "") if row else "",
+        "key": str(row.get("key") or norm_key) if row else norm_key,
+        "value": str(row.get("value") or norm_val) if row else norm_val,
+        "site_id": row.get("site_id") if row else sid,
+        "source": str(row.get("source") or src) if row else src,
+        "updated_at": updated.isoformat() if hasattr(updated, "isoformat") else str(updated or ""),
+    }
+
+
+def get_bot_memories(
+    conn,
+    tenant_id: str,
+    user_id: str,
+    site_id: str | None = None,
+    limit: int = MEMORY_LIMIT,
+    *,
+    include_all_sites: bool = False,
+) -> list[dict]:
+    """Return durable tenant+user-scoped memory facts ordered by updated_at DESC."""
+    tid = str(tenant_id or "").strip()
+    uid = str(user_id or "").strip()
+    if not tid or not uid:
+        return []
+    sid = str(site_id or "").strip() or None
+    cap = max(1, min(int(limit or MEMORY_LIMIT), 100))
+    with _cursor(conn) as cur:
+        if include_all_sites:
+            cur.execute(
+                """
+                SELECT memory_key AS key, memory_value AS value,
+                       site_id::text AS site_id, updated_at
+                  FROM bot_memories
+                 WHERE tenant_id = %s::uuid
+                   AND user_id = %s::uuid
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT %s
+                """,
+                (tid, uid, cap),
+            )
+        elif sid is not None:
+            cur.execute(
+                """
+                SELECT memory_key AS key, memory_value AS value,
+                       site_id::text AS site_id, updated_at
+                  FROM bot_memories
+                 WHERE tenant_id = %s::uuid
+                   AND user_id = %s::uuid
+                   AND (site_id IS NULL OR site_id = %s::uuid)
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT %s
+                """,
+                (tid, uid, sid, cap),
+            )
+        else:
+            cur.execute(
+                """
+                SELECT memory_key AS key, memory_value AS value,
+                       site_id::text AS site_id, updated_at
+                  FROM bot_memories
+                 WHERE tenant_id = %s::uuid
+                   AND user_id = %s::uuid
+                   AND site_id IS NULL
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT %s
+                """,
+                (tid, uid, cap),
+            )
+        rows = cur.fetchall() or []
+    out: list[dict] = []
+    for row in rows:
+        updated = row.get("updated_at")
+        out.append({
+            "key": str(row.get("key") or ""),
+            "value": str(row.get("value") or ""),
+            "site_id": row.get("site_id"),
+            "updated_at": updated.isoformat() if hasattr(updated, "isoformat") else str(updated or ""),
+        })
+    return out
+
+
+def forget_bot_memory(
+    conn,
+    tenant_id: str,
+    user_id: str,
+    key: str,
+    site_id: str | None = None,
+) -> bool:
+    """Delete a tenant+user-scoped memory key (user-level or site-scoped); return True if deleted."""
+    tid = str(tenant_id or "").strip()
+    uid = str(user_id or "").strip()
+    if not tid or not uid:
+        return False
+    try:
+        norm_key = _normalize_memory_key(key)
+    except ValueError:
+        return False
+    sid = str(site_id or "").strip() or None
+    with _cursor(conn) as cur:
+        if sid is not None:
+            cur.execute(
+                """
+                DELETE FROM bot_memories
+                 WHERE tenant_id = %s::uuid
+                   AND user_id = %s::uuid
+                   AND site_id = %s::uuid
+                   AND memory_key = %s
+                """,
+                (tid, uid, sid, norm_key),
+            )
+        else:
+            cur.execute(
+                """
+                DELETE FROM bot_memories
+                 WHERE tenant_id = %s::uuid
+                   AND user_id = %s::uuid
+                   AND site_id IS NULL
+                   AND memory_key = %s
+                """,
+                (tid, uid, norm_key),
+            )
+        return cur.rowcount > 0
+
+
+def clear_bot_memories(conn, tenant_id: str, user_id: str) -> int:
+    """Delete all durable memory rows for this tenant+user; return count deleted."""
+    tid = str(tenant_id or "").strip()
+    uid = str(user_id or "").strip()
+    if not tid or not uid:
+        return 0
+    with _cursor(conn) as cur:
+        cur.execute(
+            """
+            DELETE FROM bot_memories
+             WHERE tenant_id = %s::uuid
+               AND user_id = %s::uuid
+            """,
+            (tid, uid),
+        )
+        return int(cur.rowcount or 0)
 
 
 def get_active_last_site(
@@ -476,17 +891,32 @@ def verify_continuation(token: str) -> dict | None:
 
 __all__ = [
     "BOT_MODES",
+    "MEMORY_KEY_MAX",
+    "MEMORY_LIMIT",
+    "MEMORY_VALUE_MAX",
+    "RECENT_TURNS_MAX",
+    "RECENT_TURNS_TTL_MINUTES",
+    "SUMMARY_KEEP_RECENT",
+    "SUMMARY_MAX_CHARS",
     "append_recent_turn",
     "claim_dedupe",
+    "clear_bot_memories",
     "clear_session_mode",
+    "forget_bot_memory",
     "get_active_last_site",
+    "get_bot_memories",
+    "get_conversation_summary",
     "get_last_context_meta",
     "get_recent_turns",
     "get_session",
     "has_active_onboarding",
     "mark_dedupe_done",
     "record_site_context",
+    "refresh_conversation_summary",
     "release_dedupe",
+    "remember_bot_memory",
+    "safe_append_recent_turn",
+    "safe_refresh_conversation_summary",
     "set_session_mode",
     "sign_continuation",
     "touch_last_site",

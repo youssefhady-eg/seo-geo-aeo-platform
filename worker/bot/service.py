@@ -75,7 +75,7 @@ def _pick_site(permitted, site_id):
 _VIEWER_READ_ONLY_NOTICE = (
     "⛔ Read-only viewer accounts cannot use free-text AI or mutating actions. "
     "Allowed commands: <code>/help</code>, <code>/sites</code>, <code>/health</code>, "
-    "<code>/status</code>, <code>/queue</code>, <code>/pending</code>."
+    "<code>/status</code>, <code>/queue</code>, <code>/pending</code>, <code>/memory</code>."
 )
 
 
@@ -328,6 +328,7 @@ def _handle_update_impl(conn, req: BotHandleRequest, request_id: str) -> BotResp
                 )
                 if assistant_text.strip():
                     state.safe_append_recent_turn(conn, int(chat_id), int(tg_uid), "assistant", assistant_text)
+                state.safe_refresh_conversation_summary(conn, int(chat_id), int(tg_uid))
     except Exception:
         pass
     return resp
@@ -384,8 +385,9 @@ def _record_action_result_turn(conn, token: dict, resp: BotResponse) -> None:
         return
     state.safe_append_recent_turn(
         conn, int(chat_id), int(tg_uid), "assistant", text,
-        max_turns=10, max_chars=2000,
+        max_turns=state.RECENT_TURNS_MAX, max_chars=4000,
     )
+    state.safe_refresh_conversation_summary(conn, int(chat_id), int(tg_uid))
 
 
 def handle_action_result(req: BotActionResultRequest, conn=None) -> BotResponse:

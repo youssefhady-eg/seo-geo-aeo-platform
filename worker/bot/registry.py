@@ -39,6 +39,7 @@ COMMAND_ORDER: tuple[str, ...] = (
     "help", "sites", "addsite", "editsite", "cancel", "discover", "cro",
     "health", "report", "audit", "queue", "pending", "approve", "reject",
     "draft", "optimize", "sync", "research", "status", "undo",
+    "memory", "remember", "forget",
 )
 
 _SPECS: tuple[CommandSpec, ...] = (
@@ -104,6 +105,17 @@ _SPECS: tuple[CommandSpec, ...] = (
         "undo", "Roll back a published post by snapshot or site.",
         "/undo example.com", required_args=("snapshot_id | domain",), optional_args=("slug",),
     ),
+    CommandSpec("memory", "Show or clear saved memories.", "/memory [clear]", optional_args=("action",)),
+    CommandSpec(
+        "remember", "Save a user or site memory.",
+        "/remember <key>: <value>  |  /remember <domain> <key>: <value>",
+        optional_args=("domain_or_key", "value"),
+    ),
+    CommandSpec(
+        "forget", "Delete a saved memory.",
+        "/forget <key>  |  /forget <domain> <key>",
+        optional_args=("domain_or_key", "key"),
+    ),
 )
 
 COMMANDS: dict[str, CommandSpec] = {spec.name: spec for spec in _SPECS}
@@ -142,6 +154,7 @@ _CAPABILITY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Sync & Research", ("sync", "research")),
     ("Drafting & Publishing", ("queue", "pending", "draft", "optimize", "approve", "reject")),
     ("Undo & Status", ("undo", "status")),
+    ("Memory", ("memory", "remember", "forget")),
 )
 _CONVERSATIONAL_CAPABILITIES: tuple[dict[str, str], ...] = (
     {
@@ -161,11 +174,12 @@ _AR_GROUP_TITLES = {
     "Sync & Research": "المزامنة والبحث",
     "Drafting & Publishing": "الصياغة والنشر",
     "Undo & Status": "التراجع والحالة",
+    "Memory": "الذاكرة",
 }
 
 
 def capability_catalog() -> list[dict]:
-    """Grouped capability catalog sourced only from the 20-command registry."""
+    """Grouped capability catalog sourced only from the 23-command registry."""
     groups: list[dict] = []
     seen: set[str] = set()
     for title, names in _CAPABILITY_GROUPS:

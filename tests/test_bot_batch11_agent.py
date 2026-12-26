@@ -767,8 +767,8 @@ class AgentTests(unittest.TestCase):
         tool_msgs = [m for m in captured[-1]["messages"] if m.get("role") == "tool"]
         self.assertTrue(tool_msgs)
         payload = json.loads(tool_msgs[0]["content"])
-        self.assertEqual(payload.get("command_count"), 20)
-        self.assertEqual(len(registry.command_names()), 20)
+        self.assertEqual(payload.get("command_count"), 23)
+        self.assertEqual(len(registry.command_names()), 23)
         self.assertTrue(registry.capability_summary("ar").strip())
         self.assertTrue(registry.capability_summary("en").strip())
 
@@ -1039,12 +1039,12 @@ class AgentTests(unittest.TestCase):
                 cur.execute("DELETE FROM users WHERE user_id=%s::uuid", (viewer_uid,))
 
     def test_20_recent_turns_ring_buffer_ttl_and_savepoint_isolation(self):
-        for i in range(12):
-            state.append_recent_turn(self.conn, self.chat, self.tg, "user" if i % 2 == 0 else "assistant", f"<b>turn-{i}</b> " + ("x" * 700))
+        for i in range(22):
+            state.append_recent_turn(self.conn, self.chat, self.tg, "user" if i % 2 == 0 else "assistant", f"<b>turn-{i}</b> " + ("x" * 1300))
         turns = state.get_recent_turns(self.conn, self.chat, self.tg)
-        self.assertEqual(len(turns), 10)
+        self.assertEqual(len(turns), state.RECENT_TURNS_MAX)
         self.assertNotIn("<b>", turns[-1]["text"])
-        self.assertLessEqual(len(turns[-1]["text"]), 600)
+        self.assertLessEqual(len(turns[-1]["text"]), 1200)
         # Real non-autocommit SAVEPOINT rollback keeps outer transaction usable.
         tx_conn = psycopg2.connect("")
         tx_conn.autocommit = False

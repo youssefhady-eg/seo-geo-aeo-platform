@@ -1,6 +1,7 @@
-"""All 20 bot commands, RBAC checks, in-process worker calls and action dispatch."""
+"""All 23 bot commands, RBAC checks, in-process worker calls and action dispatch."""
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -20,7 +21,7 @@ from worker.bot.telegram_fmt import code_chip, escape_html
 
 UUID_RE = __import__("re").compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", __import__("re").I)
 # Batch 11.1: viewer is strictly read-only (/cancel mutates onboarding/session state).
-VIEWER_ALLOWED_COMMANDS = frozenset({"help", "sites", "health", "status", "queue", "pending"})
+VIEWER_ALLOWED_COMMANDS = frozenset({"help", "sites", "health", "status", "queue", "pending", "memory"})
 VIEWER_DENY_HTML = "⛔ Read-only viewer accounts cannot run this action."
 
 
@@ -554,6 +555,135 @@ def _cmd_cancel(ctx: CommandContext, args: str) -> BotResponse:
     return onboarding.cancel(ctx.conn, ctx.chat_id, ctx.telegram_user_id, ctx.request_id, user=ctx.user)
 
 
+def _parse_optional_site_prefix(
+    ctx: CommandContext,
+    raw: str,
+    *,
+    require_colon_in_rest: bool,
+) -> tuple[dict[str, Any] | None, str, BotResponse | None]:
+    parts = raw.split(None, 1)
+    if len(parts) < 2:
+        return None, raw, None
+    head, rest = parts[0], parts[1].strip()
+    if require_colon_in_rest:
+        head_no_scheme = re.sub(r"^https?://", "", head, flags=re.I)
+        if ":" in head_no_scheme or ":" not in rest:
+            return None, raw, None
+    res = site_resolver.resolve_site(ctx.permitted_sites, head, last_site_id=None)
+    if res.kind == "resolved" and res.site_id:
+        site = _site_by_id(ctx.permitted_sites, res.site_id)
+        if site:
+            return site, rest, None
+    if res.kind == "unpermitted_domain":
+        return None, raw, make_response(ctx.request_id, "⛔ Not authorized for that site.")
+    return None, raw, None
+
+
+def _cmd_memory(ctx: CommandContext, args: str) -> BotResponse:
+    tenant_id = str(ctx.user.get("tenant_id") or "")
+    user_id = str(ctx.user.get("user_id") or "")
+    cleaned = strip_invisible(args or "").strip()
+    if cleaned.lower() == "clear":
+        if repo.is_viewer(ctx.user):
+            return make_response(ctx.request_id, VIEWER_DENY_HTML, telemetry={"viewer_blocked": True})
+        deleted = state.clear_bot_memories(ctx.conn, tenant_id, user_id)
+        noun = "memory" if deleted == 1 else "memories"
+        return make_response(ctx.request_id, f"✅ Cleared <b>{deleted}</b> saved {noun}.")
+    rows = state.get_bot_memories(
+        ctx.conn, tenant_id, user_id, limit=state.MEMORY_LIMIT, include_all_sites=True,
+    )
+    site_domains = {
+        str(s.get("site_id")): str(s.get("domain") or "")
+        for s in (ctx.permitted_sites or [])
+        if isinstance(s, dict) and s.get("site_id")
+    }
+    lines: list[str] = []
+    for row in rows:
+        sid = row.get("site_id")
+        if sid:
+            domain = site_domains.get(str(sid))
+            if not domain:
+                continue
+            lines.append(f"• {code_chip(domain)} {code_chip(row['key'])}: {escape_html(row['value'])}")
+        else:
+            lines.append(f"• {code_chip(row['key'])}: {escape_html(row['value'])}")
+    if not lines:
+        return make_response(ctx.request_id, "No saved memories.")
+    return make_response(ctx.request_id, "\n".join([f"<b>Saved Memories ({len(lines)})</b>", *lines]))
+
+
+def _cmd_remember(ctx: CommandContext, args: str) -> BotResponse:
+    cleaned = strip_invisible(args or "").strip()
+    if not cleaned:
+        return _usage(ctx, "remember")
+    site, body, err = _parse_optional_site_prefix(ctx, cleaned, require_colon_in_rest=True)
+    if err is not None:
+        return err
+    if ":" not in body:
+        return _usage(ctx, "remember")
+    raw_key, raw_val = body.split(":", 1)
+    raw_key = raw_key.strip()
+    raw_val = raw_val.strip()
+    if not raw_key or not raw_val:
+        return _usage(ctx, "remember")
+    tenant_id = str(ctx.user.get("tenant_id") or "")
+    user_id = str(ctx.user.get("user_id") or "")
+    try:
+        saved = state.remember_bot_memory(
+            ctx.conn,
+            tenant_id,
+            user_id,
+            raw_key,
+            raw_val,
+            site_id=site["site_id"] if site else None,
+            source="user",
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "secret" in msg.lower():
+            return make_response(
+                ctx.request_id,
+                "⛔ Cannot store secrets, tokens, or passwords in memory.",
+                telemetry={"sensitive": True},
+            )
+        return _usage(ctx, "remember", f"⚠️ {escape_html(msg)}")
+    if site:
+        _touch(ctx, site)
+        scope = code_chip(site["domain"])
+    else:
+        scope = "<b>user</b>"
+    return make_response(
+        ctx.request_id,
+        f"✅ Saved memory {code_chip(saved['key'])} (scope: {scope}): {escape_html(saved['value'])}",
+    )
+
+
+def _cmd_forget(ctx: CommandContext, args: str) -> BotResponse:
+    cleaned = strip_invisible(args or "").strip()
+    if not cleaned:
+        return _usage(ctx, "forget")
+    site, key_raw, err = _parse_optional_site_prefix(ctx, cleaned, require_colon_in_rest=False)
+    if err is not None:
+        return err
+    try:
+        norm_key = state._normalize_memory_key(key_raw)
+    except ValueError:
+        return _usage(ctx, "forget")
+    tenant_id = str(ctx.user.get("tenant_id") or "")
+    user_id = str(ctx.user.get("user_id") or "")
+    deleted = state.forget_bot_memory(
+        ctx.conn,
+        tenant_id,
+        user_id,
+        norm_key,
+        site_id=site["site_id"] if site else None,
+    )
+    scope = code_chip(site["domain"]) if site else "<b>user</b>"
+    if deleted:
+        return make_response(ctx.request_id, f"✅ Forgot memory {code_chip(norm_key)} (scope: {scope}).")
+    return make_response(ctx.request_id, f"Memory {code_chip(norm_key)} (scope: {scope}) was not found.")
+
+
 _HANDLERS = {
     "help": _cmd_help,
     "sites": _cmd_sites,
@@ -575,6 +705,9 @@ _HANDLERS = {
     "research": _cmd_research,
     "status": _cmd_status,
     "undo": _cmd_undo,
+    "memory": _cmd_memory,
+    "remember": _cmd_remember,
+    "forget": _cmd_forget,
 }
 
 

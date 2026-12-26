@@ -289,7 +289,7 @@ class ModelsTests(unittest.TestCase):
 
 class RegistryTests(unittest.TestCase):
     def test_catalog_and_usage(self):
-        self.assertEqual(len(registry.COMMAND_ORDER), 20)
+        self.assertEqual(len(registry.COMMAND_ORDER), 23)
         self.assertEqual(set(registry.COMMAND_ORDER), set(registry.COMMANDS))
         expected_pending = {"discover", "cro", "health", "report", "audit", "sync"}
         pending = {name for name, spec in registry.COMMANDS.items() if spec.pending_single_domain}
