@@ -618,6 +618,20 @@ class AgentTests(unittest.TestCase):
         self.assertIn("68/100", self._text(resp.json()))
         self.assertEqual(resp.json().get("telemetry", {}).get("tool_calls"), [])
 
+    def test_02f_long_form_request_uses_high_token_budget(self):
+        captured = []
+        def fake(**kwargs):
+            captured.append(kwargs)
+            return _final("1. عنوان\n2. عنوان")
+        with mock.patch.object(llm_orchestrator, "complete_with_tools", side_effect=fake):
+            resp = self.client.post(
+                "/bot/handle", headers=self.headers,
+                json=self._msg("اكتبلي 50 عنوان مقال لمتجر"),
+            )
+        self.assertEqual(resp.status_code, 200, resp.text[:400])
+        self.assertGreaterEqual(captured[0].get("max_tokens"), 3000)
+        self.assertIn("عنوان", self._text(resp.json()))
+
     def test_03_unnamed_brand_uses_picker_even_with_active_site(self):
         state.touch_last_site(self.conn, self.chat, self.tg, self.sparse_id)
         calls = []
