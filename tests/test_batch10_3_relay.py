@@ -99,13 +99,16 @@ class ThinRelayStructureTests(unittest.TestCase):
         self.assertNotIn("Authorization", raw)
         self.assertIn("Service temporarily unavailable", raw)
 
-    def test_telegram_retry_enabled_and_credentials_referenced(self):
-        telegram_nodes = [n for n in self.wf["nodes"] if n["type"] == "n8n-nodes-base.telegram"]
-        self.assertGreaterEqual(len(telegram_nodes), 3)
-        for n in telegram_nodes:
+    def test_telegram_gateway_retry_enabled_and_credentials_referenced(self):
+        gateway_names = {"Answer Callback Query", "Send Reply Chunks", "Send Continuation Chunks"}
+        gateway_nodes = [n for n in self.wf["nodes"] if n["name"] in gateway_names]
+        self.assertEqual(len(gateway_nodes), 3)
+        for n in gateway_nodes:
+            self.assertEqual(n["type"], "n8n-nodes-base.httpRequest", n["name"])
+            self.assertTrue(str(n["parameters"]["url"]).startswith("http://telegram_gateway:8100/internal/"), n["name"])
             self.assertIs(n.get("retryOnFail"), True, n["name"])
             self.assertEqual(n.get("maxTries"), 3, n["name"])
-            self.assertEqual(n["credentials"]["telegramApi"]["id"], "<TELEGRAM_CREDENTIAL_ID>")
+            self.assertEqual(n["credentials"]["httpHeaderAuth"]["id"], "<WORKER_AUTH_CREDENTIAL_ID>")
         http_nodes = [n for n in self.wf["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"]
         self.assertGreaterEqual(len(http_nodes), 5)
         auth_ids = {n["credentials"]["httpHeaderAuth"]["id"] for n in http_nodes}

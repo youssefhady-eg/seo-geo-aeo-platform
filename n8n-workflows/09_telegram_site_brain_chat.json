@@ -120,31 +120,40 @@
     },
     {
       "parameters": {
-        "resource": "callback",
-        "operation": "answerQuery",
-        "queryId": "={{ $json.callback_query_id }}",
-        "additionalFields": {
-          "text": "={{ $json.response.answer_callback }}"
+        "method": "POST",
+        "url": "http://telegram_gateway:8100/internal/answer-callback",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ callback_query_id: $json.callback_query_id, text: $json.response && $json.response.answer_callback ? $json.response.answer_callback : '' }) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
         }
       },
       "id": "relay_06_answer",
       "name": "Answer Callback Query",
-      "type": "n8n-nodes-base.telegram",
-      "typeVersion": 1.2,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [
         1300,
         220
       ],
       "credentials": {
-        "telegramApi": {
-          "id": "<TELEGRAM_CREDENTIAL_ID>",
-          "name": "Telegram Bot"
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
         }
       },
-      "retryOnFail": true,
       "onError": "continueRegularOutput",
+      "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 1500
+      "waitBetweenTries": 1000
     },
     {
       "parameters": {
@@ -193,34 +202,40 @@
     },
     {
       "parameters": {
-        "chatId": "={{ $json.chat_id }}",
-        "text": "={{ $json.text }}",
-        "replyMarkup": "={{ $json.reply_markup ? 'inlineKeyboard' : 'none' }}",
-        "inlineKeyboard": "={{ $json.reply_markup && $json.reply_markup.inline_keyboard ? { rows: $json.reply_markup.inline_keyboard.map(row => ({ row: { buttons: (row || []).map(b => ({ text: b.text, additionalFields: b.callback_data ? { callback_data: b.callback_data } : (b.url ? { url: b.url } : {}) })) } })) } : {} }}",
-        "additionalFields": {
-          "parse_mode": "={{ $json.parse_mode || 'HTML' }}",
-          "appendAttribution": false,
-          "disable_web_page_preview": "={{ $json.disable_web_page_preview !== false }}"
+        "method": "POST",
+        "url": "http://telegram_gateway:8100/internal/send",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.text, parse_mode: $json.parse_mode || 'HTML', disable_web_page_preview: $json.disable_web_page_preview !== false, reply_markup: $json.reply_markup || null }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
         }
       },
       "id": "relay_09_send_chunks",
       "name": "Send Reply Chunks",
-      "type": "n8n-nodes-base.telegram",
-      "typeVersion": 1.2,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [
         1740,
         340
       ],
       "credentials": {
-        "telegramApi": {
-          "id": "<TELEGRAM_CREDENTIAL_ID>",
-          "name": "Telegram Bot"
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
         }
       },
-      "retryOnFail": true,
       "onError": "continueRegularOutput",
+      "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 1500
+      "waitBetweenTries": 1000
     },
     {
       "parameters": {
@@ -429,34 +444,40 @@
     },
     {
       "parameters": {
-        "chatId": "={{ $json.chat_id }}",
-        "text": "={{ $json.text }}",
-        "replyMarkup": "={{ $json.reply_markup ? 'inlineKeyboard' : 'none' }}",
-        "inlineKeyboard": "={{ $json.reply_markup && $json.reply_markup.inline_keyboard ? { rows: $json.reply_markup.inline_keyboard.map(row => ({ row: { buttons: (row || []).map(b => ({ text: b.text, additionalFields: b.callback_data ? { callback_data: b.callback_data } : (b.url ? { url: b.url } : {}) })) } })) } : {} }}",
-        "additionalFields": {
-          "parse_mode": "={{ $json.parse_mode || 'HTML' }}",
-          "appendAttribution": false,
-          "disable_web_page_preview": "={{ $json.disable_web_page_preview !== false }}"
+        "method": "POST",
+        "url": "http://telegram_gateway:8100/internal/send",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.text, parse_mode: $json.parse_mode || 'HTML', disable_web_page_preview: $json.disable_web_page_preview !== false, reply_markup: $json.reply_markup || null }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
         }
       },
       "id": "relay_18_send_continuation",
       "name": "Send Continuation Chunks",
-      "type": "n8n-nodes-base.telegram",
-      "typeVersion": 1.2,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [
         3280,
         440
       ],
       "credentials": {
-        "telegramApi": {
-          "id": "<TELEGRAM_CREDENTIAL_ID>",
-          "name": "Telegram Bot"
+        "httpHeaderAuth": {
+          "id": "<WORKER_AUTH_CREDENTIAL_ID>",
+          "name": "Worker Auth"
         }
       },
-      "retryOnFail": true,
       "onError": "continueRegularOutput",
+      "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 1500
+      "waitBetweenTries": 1000
     },
     {
       "parameters": {
