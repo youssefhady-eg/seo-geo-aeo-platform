@@ -78,8 +78,6 @@
       EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_DATA_MAX_AGE}
       NODE_OPTIONS: "--max-old-space-size=2560"
       PAGESPEED_API_KEY: ${PAGESPEED_API_KEY:-}
-    extra_hosts:
-      - "api.telegram.org:149.154.167.220"
     volumes:
       - n8n_data:/home/node/.n8n
       - ../skills:/opt/seo-platform/skills:ro
@@ -164,8 +162,6 @@
       N8N_WEBHOOK_HEADER_NAME: ${N8N_WEBHOOK_HEADER_NAME:?set N8N_WEBHOOK_HEADER_NAME}
       N8N_WEBHOOK_HEADER_VALUE: ${N8N_WEBHOOK_HEADER_VALUE:?set N8N_WEBHOOK_HEADER_VALUE}
       TELEGRAM_POLL_TIMEOUT: ${TELEGRAM_POLL_TIMEOUT:-30}
-    extra_hosts:
-      - "api.telegram.org:149.154.167.220"
     networks:
       - seo_net
 
