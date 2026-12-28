@@ -498,7 +498,12 @@ class PhaseB6DatabaseTests(unittest.TestCase):
     def test_rbac_viewer_editor_and_cross_tenant_isolation(self) -> None:
         # Cross-tenant X-Tenant-Id -> 404
         with self.assertRaises(b6_repo.AuthorizationError) as ctx:
-            b6_repo.authorize_b6_actor(target_tenant_id=self.tid_a, header_tenant_id=self.tid_b, conn=self.conn)
+            b6_repo.authorize_b6_actor(
+                target_tenant_id=self.tid_a,
+                header_tenant_id=self.tid_b,
+                actor_user_id=self.uid_editor,
+                conn=self.conn,
+            )
         self.assertEqual(ctx.exception.http_status, 404)
         # Viewer blocked on mutating & approved queue -> 403
         with self.assertRaises(b6_repo.AuthorizationError) as ctx:
@@ -517,6 +522,58 @@ class PhaseB6DatabaseTests(unittest.TestCase):
         # Admin allowed on own tenant without user_site_access
         auth = b6_repo.authorize_b6_actor(target_tenant_id=self.tid_a, site_id=self.sid_a, actor_user_id=self.uid_admin, mutating=True, require_approved_queue_access=True, conn=self.conn)
         self.assertEqual(auth["tenant_id"], self.tid_a)
+
+    def test_missing_actor_fails_closed_direct_and_over_http(self) -> None:
+        from fastapi.testclient import TestClient
+
+        for bad_actor in (None, "", "   "):
+            with self.subTest(actor=repr(bad_actor)):
+                with self.assertRaises(b6_repo.AuthorizationError) as ctx:
+                    b6_repo.authorize_b6_actor(
+                        target_tenant_id=self.tid_a,
+                        actor_user_id=bad_actor,
+                        conn=self.conn,
+                    )
+                self.assertEqual(ctx.exception.http_status, 403)
+
+        # Missing actor + mismatched tenant header must fail closed before probing the target.
+        with self.assertRaises(b6_repo.AuthorizationError) as ctx:
+            b6_repo.authorize_b6_actor(
+                target_tenant_id=self.tid_a,
+                header_tenant_id=self.tid_b,
+                conn=self.conn,
+            )
+        self.assertEqual(ctx.exception.http_status, 403)
+
+        token = "t" * 32
+        headers = {"Authorization": f"Bearer {token}"}
+        with mock.patch.dict(os.environ, {"WORKER_TOKEN": token}, clear=False):
+            client = TestClient(worker_app.app)
+
+            # Read route: no X-Actor-User-Id header -> 403.
+            with mock.patch.object(
+                worker_app,
+                "_load_b6_site",
+                return_value={"site_id": self.sid_a, "tenant_id": self.tid_a},
+            ):
+                read = client.get(f"/reports/site/{self.sid_a}/latest", headers=headers)
+            self.assertEqual(read.status_code, 403, read.text[:300])
+
+            # Mutating route: valid body, no X-Actor-User-Id header -> 403.
+            create = client.post(
+                "/alerts/rules",
+                headers=headers,
+                json={
+                    "scope": "tenant",
+                    "tenant_id": self.tid_a,
+                    "rule_code": "missing_actor_probe",
+                    "name": "Missing Actor Probe",
+                    "metric_key": "ops.source_blocked_24h",
+                    "comparator": "count_gte",
+                    "threshold": 1,
+                },
+            )
+            self.assertEqual(create.status_code, 403, create.text[:300])
 
 
 if __name__ == "__main__":

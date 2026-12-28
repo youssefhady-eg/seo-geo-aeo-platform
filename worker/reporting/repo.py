@@ -109,17 +109,12 @@ def authorize_b6_actor(
         if not hdr_tid:
             raise AuthorizationError(422, "Invalid X-Tenant-Id header")
 
+    if actor_user_id is None or str(actor_user_id).strip() == "":
+        raise AuthorizationError(403, "X-Actor-User-Id header is required")
+
     tgt_tid = clean_uuid(target_tenant_id) if target_tenant_id else None
     if hdr_tid and tgt_tid and hdr_tid != tgt_tid:
         raise AuthorizationError(404, "Resource not found")
-
-    if actor_user_id is None or str(actor_user_id).strip() == "":
-        return {
-            "tenant_id": tgt_tid or hdr_tid,
-            "user_id": None,
-            "role": "system",
-            "is_platform_admin": True,
-        }
 
     uid = clean_uuid(actor_user_id)
     if not uid:
