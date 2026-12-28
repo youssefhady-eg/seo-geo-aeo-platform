@@ -157,10 +157,10 @@ class PendingStateDbTests(unittest.TestCase):
 
     def test_apply_pending_sql_roundtrip_rollback(self):
         pg, params = _bind_pg(self.pquery, {
-            "1": TEST_CHAT, "2": True, "3": "health", "4": 6473789279, "5": True,
+            "1": TEST_CHAT, "2": True, "3": "health", "4": 100000001, "5": True,
         })
         pg_clear, params_clear = _bind_pg(self.pquery, {
-            "1": TEST_CHAT, "2": True, "3": "", "4": 6473789279, "5": False,
+            "1": TEST_CHAT, "2": True, "3": "", "4": 100000001, "5": False,
         })
         conn = psycopg2.connect("")
         try:
@@ -172,7 +172,7 @@ class PendingStateDbTests(unittest.TestCase):
                 self.assertIsNotNone(row)
                 self.assertEqual(row["mode"], "await_arg")
                 self.assertEqual(row["step"], "health")
-                self.assertEqual(int(row["payload"]["telegram_user_id"]), 6473789279)
+                self.assertEqual(int(row["payload"]["telegram_user_id"]), 100000001)
                 cur.execute(pg_clear, params_clear)
                 cur.execute("SELECT 1 FROM telegram_onboarding_state WHERE chat_id = %s", (TEST_CHAT,))
                 self.assertIsNone(cur.fetchone())
@@ -182,7 +182,7 @@ class PendingStateDbTests(unittest.TestCase):
 
     def test_live_owner_chat_state_is_clean(self):
         with store.transaction() as cur:
-            cur.execute("SELECT COUNT(*) AS n FROM telegram_onboarding_state WHERE chat_id = 6473789279")
+            cur.execute("SELECT COUNT(*) AS n FROM telegram_onboarding_state WHERE chat_id = 100000001")
             self.assertEqual(int(cur.fetchone()["n"]), 0)
 
 

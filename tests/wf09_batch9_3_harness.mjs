@@ -47,7 +47,7 @@ const RAW_LLM = `الأسعار
 يرجى ملاحظة أن نتائج الأداء الحالية تؤثر على تجربة المستخدم وترتيب الموقع في محركات البحث، ويجب التركيز على تحسينها بشكل مستمر.`;
 
 const builtQA = {
-  chat_id: 6473789279,
+  chat_id: 100000001,
   pricing: { sentence: '', url: 'https://www.vondera.app/pricing', numbers: [] },
   stale_audits: [],
   cwv_brief: {
@@ -111,14 +111,14 @@ test('Q&A formatter: block removal triggers from attached evidence/cause lines e
 // ---------------- Parse Action: bare commands set pending; follow-ups dispatch ----------------
 const baseOnb = {
   user_id: 'e88611fd-e48f-4017-87c5-585e2f3f0428', tenant_id: '095cba5f-1db0-4b7a-82d1-565da2af3be9',
-  telegram_user_id: 6473789279, onboarding_state: null,
+  telegram_user_id: 100000001, onboarding_state: null,
 };
 const runParse = (text, onboarding_state = null, extra = {}) => {
   const trigger = {
     update_id: 1,
     message: {
-      message_id: 1, from: { id: 6473789279, is_bot: false, first_name: 'Owner' },
-      chat: { id: 6473789279, type: 'private' }, date: 1, text,
+      message_id: 1, from: { id: 100000001, is_bot: false, first_name: 'Owner' },
+      chat: { id: 100000001, type: 'private' }, date: 1, text,
     },
   };
   const fn = new Function('$', '$json', parseJs);
@@ -126,8 +126,8 @@ const runParse = (text, onboarding_state = null, extra = {}) => {
   return fn($, { ...baseOnb, onboarding_state, ...extra })[0].json;
 };
 const pendingState = (step, opts = {}) => ({
-  chat_id: 6473789279, mode: 'await_arg', step,
-  payload: { telegram_user_id: opts.telegram_user_id ?? 6473789279 },
+  chat_id: 100000001, mode: 'await_arg', step,
+  payload: { telegram_user_id: opts.telegram_user_id ?? 100000001 },
   updated_at: opts.updated_at || new Date().toISOString(),
 });
 
@@ -203,7 +203,7 @@ test('invalid non-domain follow-up while pending clears state and re-prompts sam
 });
 
 test('addsite/editsite onboarding states take precedence and are untouched by pending logic', () => {
-  const addState = { chat_id: 6473789279, mode: 'add', step: 'domain', payload: {}, updated_at: new Date().toISOString() };
+  const addState = { chat_id: 100000001, mode: 'add', step: 'domain', payload: {}, updated_at: new Date().toISOString() };
   let p = runParse('69r7r7a.shop', addState);
   assert.equal(p.action, 'onboard');
   assert.equal(p.cmd, 'reply');
@@ -220,7 +220,7 @@ test('addsite/editsite onboarding states take precedence and are untouched by pe
 const runEval = (raw_text, cls) => {
   const ctx = {
     raw_text, permitted_domains: ['69r7r7a.shop', 'boostrank.net', 'vondera.app'],
-    chat_id: 6473789279, user_id: baseOnb.user_id, tenant_id: baseOnb.tenant_id,
+    chat_id: 100000001, user_id: baseOnb.user_id, tenant_id: baseOnb.tenant_id,
   };
   const $ = (name) => ({ first: () => ({ json: name === 'Build Intent Router Prompt' ? ctx : ctx }) });
   const fn = new Function('$', '$json', evalJs);

@@ -113,6 +113,18 @@ done
 
 The worker also logs a startup warning if `bot_sessions`, `bot_memories`, `telegram_outbox`, or `cro_ux_audits` is missing, so an un-upgraded database is visible in logs without crashing requests.
 
+### Platform admin bootstrap
+
+Migration `015` creates `users.is_platform_admin` with default `FALSE` and does **not** grant admin to any hardcoded Telegram ID. Grant or revoke platform-admin access explicitly with the operator CLI (it requires the target row to exist; `--grant` also requires an active user, while `--revoke` works for inactive users):
+
+```bash
+python scripts/set_platform_admin.py --telegram-user-id <TELEGRAM_USER_ID> --grant --dry-run
+python scripts/set_platform_admin.py --telegram-user-id <TELEGRAM_USER_ID> --grant
+python scripts/set_platform_admin.py --telegram-user-id <TELEGRAM_USER_ID> --revoke
+```
+
+The script uses `PG*` environment variables, updates `users.is_platform_admin` in one transaction with `RETURNING`, rolls back on `--dry-run`, exits non-zero when no row matches or when granting an inactive user, and prints only action/count/boolean fields (never emails or secrets).
+
 A database created before the role split has no `seo_worker` role, and the first-boot role script will not run again. Create it once, *before* running `005`:
 
 ```bash

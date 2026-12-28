@@ -37,8 +37,8 @@ const runParse = (text) => {
   const trigger = {
     update_id: 1,
     message: {
-      message_id: 1, from: { id: 6473789279, is_bot: false, first_name: 'Owner' },
-      chat: { id: 6473789279, type: 'private' }, date: 1, text,
+      message_id: 1, from: { id: 100000001, is_bot: false, first_name: 'Owner' },
+      chat: { id: 100000001, type: 'private' }, date: 1, text,
     },
   };
   const fn = new Function('$', '$json', parseJs);
@@ -57,7 +57,7 @@ const runRender = (prepared, payload = null) => {
 };
 const runOnboarding = (input) => {
   const fn = new Function('$input', onboardingJs);
-  return fn({ first: () => ({ json: { chat_id: 6473789279, tenant_id: baseCtx.tenant_id, user_id: baseCtx.user_id, telegram_approval_chat_id: 6473789279, ...input } }) })[0].json;
+  return fn({ first: () => ({ json: { chat_id: 100000001, tenant_id: baseCtx.tenant_id, user_id: baseCtx.user_id, telegram_approval_chat_id: 100000001, ...input } }) })[0].json;
 };
 const renderText = (prepared, payload = null) => runRender(prepared, payload).map((i) => i.json.text).join('\n');
 

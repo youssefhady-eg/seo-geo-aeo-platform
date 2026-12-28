@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,7 +21,7 @@ COMPOSE = ROOT / "infra" / "docker-compose.yml"
 MIG015 = ROOT / "db" / "migrations" / "015_platform_admin_geo_runs_search_norm.sql"
 SITE_VONDERA = "0a8b1f6c-8ec2-4c7f-8744-ad2f855f3de7"
 SITE_BOOSTRANK = "b8ffb7fe-38e9-41e4-9198-387ddc667123"
-ADMIN_CHAT = "6473789279"
+ADMIN_CHAT = "100000001"
 ADMIN_UID = "e88611fd-e48f-4017-87c5-585e2f3f0428"
 
 
@@ -85,22 +86,38 @@ class PlatformAdminScopeTests(unittest.TestCase):
 
         raw_q = _node("99_global_error_handler.json", "Resolve Admin Chat")["parameters"]["query"].rstrip(";")
         with psycopg2.connect("") as conn, conn.cursor() as cur:
-            # real lookup -> platform admin chat only
+            admin_tenant = str(uuid.uuid4())
+            admin_uid = str(uuid.uuid4())
+            external_tenant = str(uuid.uuid4())
+            external_uid = str(uuid.uuid4())
+            external_tg = 100000002
+            cur.execute(
+                "INSERT INTO tenants (tenant_id, name, plan_tier) VALUES (%s::uuid, 'Synthetic Platform Admin', 'agency')",
+                (admin_tenant,),
+            )
+            cur.execute(
+                "INSERT INTO users (user_id, tenant_id, telegram_user_id, telegram_chat_id, email, role, is_active, is_platform_admin, created_at) "
+                "VALUES (%s::uuid, %s::uuid, %s, %s, %s, 'admin', TRUE, TRUE, '1970-01-01')",
+                (admin_uid, admin_tenant, int(ADMIN_CHAT), int(ADMIN_CHAT), "admin-fixture@example.test"),
+            )
             cur.execute(raw_q)
             self.assertEqual(str(cur.fetchone()[0]), ADMIN_CHAT)
 
-            # simulate an external client tenant whose owner has a higher-priority row (older created_at)
-            cur.execute("INSERT INTO tenants (tenant_id, name, plan_tier) VALUES ('11111111-2222-4333-8444-555555555555', 'External Client', 'agency')")
+            cur.execute(
+                "INSERT INTO tenants (tenant_id, name, plan_tier) VALUES (%s::uuid, 'External Client', 'agency')",
+                (external_tenant,),
+            )
             cur.execute(
                 "INSERT INTO users (user_id, tenant_id, telegram_user_id, telegram_chat_id, email, role, is_active, is_platform_admin, created_at) "
-                "VALUES ('22222222-3333-4444-8555-666666666666', '11111111-2222-4333-8444-555555555555', 999888777, 111111111, 'ext@client.example', 'owner', TRUE, FALSE, '2020-01-01')"
+                "VALUES (%s::uuid, %s::uuid, %s, %s, %s, 'owner', TRUE, FALSE, '2020-01-01')",
+                (external_uid, external_tenant, external_tg, external_tg, "ext@client.example"),
             )
             cur.execute(raw_q)
             self.assertEqual(str(cur.fetchone()[0]), ADMIN_CHAT, "external tenant owner must never receive platform alerts")
-            # flag distribution: only the confirmed owner account is platform admin
             cur.execute("SELECT telegram_user_id::text FROM users WHERE is_platform_admin")
             admins = {r[0] for r in cur.fetchall()}
-            self.assertEqual(admins, {ADMIN_CHAT})
+            self.assertIn(ADMIN_CHAT, admins)
+            self.assertNotIn(str(external_tg), admins)
             conn.rollback()
 
 

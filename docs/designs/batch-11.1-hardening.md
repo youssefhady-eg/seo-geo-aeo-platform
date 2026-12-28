@@ -55,7 +55,7 @@ Batch 11.1 closes every blocking and critical major defect found in Phase A, res
 9. `viewer` RBAC accounts can invoke `/addsite`, `/editsite` (any tenant domain), `/sync`, `/cro`, `/report`, `add_sub`, and free-text LLM calls; `telegram_onboarding_state` lacks group-chat owner verification.
 10. `worker/bot/agent.py` has zero code-level grounding checks on LLM prose while `site_fact_summary` omits actual measured prices, finding titles/severities, and `health_data`; `composer.render_chunks` strips `LRI`/`PDI` isolates emitted by `code_chip()`.
 11. `n8n-workflows/03_weekly_audit_cwv_geo_aeo.json` still has `n/ams` on `psiStatus !== 'ok'`, `N/Ams` on null `m.lcp`, unescaped `lab & field`, unsafe newline chunking, fragile `$input.all()` loop in `Expand Telegram Chunks`, missing `chat_id` guard, unbatched `/audit/aeo`, and substring `LIKE` tenant-unscoped `Load Active Sites`.
-12. `tests/test_bot_batch10_2.py` hardcodes real client domains/aliases/live owner Telegram ID and executes `DELETE FROM bot_sessions` / `telegram_onboarding_state` for live `OWNER_CHAT=6473789279`. Deleting `test_bot_batch10_4/5/6.py` dropped all coverage of active `state.py` history, `site_pick` -> `run_agent`, `render_site_fact_card` (`health`/AR parity), and HTML/BiDi checks.
+12. `tests/test_bot_batch10_2.py` hardcodes real client domains/aliases/live owner Telegram ID and executes `DELETE FROM bot_sessions` / `telegram_onboarding_state` for live `OWNER_CHAT=100000001`. Deleting `test_bot_batch10_4/5/6.py` dropped all coverage of active `state.py` history, `site_pick` -> `run_agent`, `render_site_fact_card` (`health`/AR parity), and HTML/BiDi checks.
 
 ---
 
@@ -424,7 +424,7 @@ These decisions are authoritative for Batch 11.1 and recorded here for durabilit
 **Files:** `tests/test_bot_batch10_2.py`, `tests/test_bot_batch11_agent.py`, `tests/test_js_rendering.py`, `tests/wf03_batch3_harness.mjs`, `tests/wf03_batch5_harness.mjs`, `tests/test_batch2_integrity.py`
 
 #### 11.1 Synthetic Fixture Purge (`tests/test_bot_batch10_2.py`)
-- Remove `OWNER_TG = 6473789279`, `OWNER_CHAT = 6473789279`, `LIVE_DOMAIN = "69r7r7a.shop"`, `"vondera.app"`, `"رحرحة"`, `"r7r7a"`, and real UUIDs (`0a8b1f6c-...`, `1304bd7b-...`).
+- Remove `OWNER_TG = 100000001`, `OWNER_CHAT = 100000001`, `LIVE_DOMAIN = "69r7r7a.shop"`, `"vondera.app"`, `"رحرحة"`, `"r7r7a"`, and real UUIDs (`0a8b1f6c-...`, `1304bd7b-...`).
 - Create a synthetic `admin` fixture user/chat (e.g., `9901000000199` / `9901000000299`) and synthetic site/aliases in `setUpClass`, deleting only synthetic fixture IDs in `tearDown`/`tearDownClass`.
 - Update `test_16_weekly_cwv_fallback` to use synthetic UUID/domain and assert the new WS-6 Lab-vs-CrUX behavior (`cwv_crux_inp_ms == 360`, `cwv_lab_cls == 0.0248`, `cwv_psi_status == "ok"`).
 - Update `test_10_poisoned_llm_fallback` lines 468–469 to expect canonical `<b>P2</b> — INP 360 ms` (`assertRegex(..., r"<b>P2</b> — INP 360 ms")`) and NOT `P1` (`assertNotRegex(..., r"<b>P1</b> — INP 360 ms")`), aligned with WF03 per WS-6.

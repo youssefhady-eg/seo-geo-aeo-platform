@@ -30,8 +30,8 @@ const runParse = (text) => {
   const trigger = {
     update_id: 1,
     message: {
-      message_id: 1, from: { id: 6473789279, is_bot: false, first_name: 'Owner' },
-      chat: { id: 6473789279, type: 'private' }, date: 1, text,
+      message_id: 1, from: { id: 100000001, is_bot: false, first_name: 'Owner' },
+      chat: { id: 100000001, type: 'private' }, date: 1, text,
     },
   };
   const fn = new Function('$', '$json', parseJs);
@@ -66,14 +66,14 @@ const runOnboarding = (input) => {
   return fn({ first: () => ({ json: input }) })[0].json;
 };
 const baseOnb = {
-  chat_id: 6473789279, cmd: 'reply', tenant_id: '095cba5f-1db0-4b7a-82d1-565da2af3be9',
-  user_id: 'e88611fd-e48f-4017-87c5-585e2f3f0428', telegram_approval_chat_id: 6473789279,
+  chat_id: 100000001, cmd: 'reply', tenant_id: '095cba5f-1db0-4b7a-82d1-565da2af3be9',
+  user_id: 'e88611fd-e48f-4017-87c5-585e2f3f0428', telegram_approval_chat_id: 100000001,
 };
 
 test('Onboarding strips invisibles from domain and credential inputs', () => {
   const domState = {
     mode: 'add', step: 'domain', updated_at: '2026-12-21T00:00:00Z',
-    payload: { tenant_id: baseOnb.tenant_id, user_id: baseOnb.user_id, telegram_approval_chat_id: 6473789279 },
+    payload: { tenant_id: baseOnb.tenant_id, user_id: baseOnb.user_id, telegram_approval_chat_id: 100000001 },
   };
   const domOut = runOnboarding({ ...baseOnb, cmd_args: '\u206669r7r7a.shop\u200f\u2069', onboarding_state: domState });
   assert.equal(domOut.run_discover, true);
@@ -109,7 +109,7 @@ const runRender = (meta) => {
 
 test('/sites output has zero invisible chars inside <code> chips (and none on pure LTR lines)', () => {
   const items = runRender({
-    chat_id: 6473789279, cmd: 'sites',
+    chat_id: 100000001, cmd: 'sites',
     payload: {
       count: 2,
       sites: [
@@ -131,7 +131,7 @@ test('/sites output has zero invisible chars inside <code> chips (and none on pu
 const qaJs = codeOf('Format Site Brain Q&A Reply');
 const runQa = (content, lang = 'ar') => {
   const built = {
-    chat_id: 6473789279, pricing: { sentence: '', url: 'https://www.vondera.app/pricing', numbers: [] }, stale_audits: [],
+    chat_id: 100000001, pricing: { sentence: '', url: 'https://www.vondera.app/pricing', numbers: [] }, stale_audits: [],
     cwv_brief: { flagged: ['Lighthouse lab LCP 5193 ms (Poor > 4000 ms)'], healthy: [], missing: [] },
   };
   const ctx = { reply_language: lang, raw_text: 'test', qa_domain: 'vondera.app' };
@@ -170,7 +170,7 @@ test('Q&A chunking keeps <= 3900 chars, balanced tags/isolates, code chips never
   const chunks = text.split('\n'); // not actual chunk boundaries; run function returns joined; test handler separately
   // Re-run via raw array to get chunks
   const built = {
-    chat_id: 6473789279, pricing: { sentence: '', url: '', numbers: [] }, stale_audits: [],
+    chat_id: 100000001, pricing: { sentence: '', url: '', numbers: [] }, stale_audits: [],
     cwv_brief: { flagged: ['Lighthouse lab LCP 5193 ms'], healthy: [], missing: [] },
   };
   const ctx = { reply_language: 'ar', raw_text: 'test', qa_domain: 'vondera.app' };
@@ -191,7 +191,7 @@ test('Q&A chunking keeps <= 3900 chars, balanced tags/isolates, code chips never
 
 // ---------------- Format Audit Report failed probe ----------------
 const auditJs = codeOf('Format Audit Report');
-const metaAudit = { chat_id: 6473789279, audit_domain: '69r7r7a.shop' };
+const metaAudit = { chat_id: 100000001, audit_domain: '69r7r7a.shop' };
 const runAudit = (res, meta = metaAudit) => {
   const fn = new Function('$', '$input', auditJs);
   const $ = () => ({ first: () => ({ json: meta }) });
@@ -252,7 +252,7 @@ test('Format Audit Report: valid probe still renders score, deductions and signa
 
 // ---------------- /sync reply path ----------------
 test('/sync unknown domain renders clear error reply instead of silence', () => {
-  const meta = { chat_id: 6473789279, cmd: 'sync', payload: { domain: null }, webhookUrl: '', webhookBody: {}, directReply: '' };
+  const meta = { chat_id: 100000001, cmd: 'sync', payload: { domain: null }, webhookUrl: '', webhookBody: {}, directReply: '' };
   const empty = runRender(meta);
   const plainEmpty = stripTags(empty[0].json.text);
   assert.ok(plainEmpty.includes('Site not found or not linked to your account.'), plainEmpty);

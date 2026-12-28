@@ -18,7 +18,7 @@ const promptCode = codeOf('Build Site Brain Q&A Prompt');
 const ctx = {
   reply_language: 'ar',
   raw_text: 'ايه اسعار فونديرا ؟ وايه مشاكلهم في الـ SEO حاليا مع الاسباب وياريت كمان تديني SEO Plan',
-  chat_id: 6473789279,
+  chat_id: 100000001,
   qa_domain: 'vondera.app',
   resolved_site_id: '0a8b1f6c-8ec2-4c7f-8744-ad2f855f3de7',
 };
@@ -122,7 +122,7 @@ test('fresh audit date yields no stale note or /report hint in user prompt', () 
 test('formatter strips /report suggestion when audit is fresh (no stale_audits)', () => {
   const fmtCode = codeOf('Format Site Brain Q&A Reply');
   const built = {
-    chat_id: 6473789279,
+    chat_id: 100000001,
     pricing: { sentence: 'x', url: 'https://www.vondera.app/pricing', numbers: ['799', '999'] },
     stale_audits: [],
   };

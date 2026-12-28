@@ -33,7 +33,7 @@ const pricing = {
   numbers: ['799', '999', '1,499'],
 };
 const built = {
-  chat_id: 6473789279,
+  chat_id: 100000001,
   pricing,
   stale_audits: [{ domain: 'vondera.app', audit_date: '2026-12-15', sync_date: '2026-12-18' }],
 };

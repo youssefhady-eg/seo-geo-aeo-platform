@@ -5,9 +5,7 @@
 --    error alerts (WF 99) and stuck-item alerts (WF 10). External client-tenant
 --    owner/admin users are NOT platform admins by default.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE;
-UPDATE users
-SET is_platform_admin = TRUE
-WHERE telegram_user_id = 6473789279 AND is_platform_admin = FALSE;
+-- Platform-admin bootstrap is an explicit operator step: scripts/set_platform_admin.py.
 
 -- 2. GEO citation runs: tag rows with the n8n execution that wrote them so repeated
 --    same-day WF 03 runs can be de-duplicated to the latest run per site per day.

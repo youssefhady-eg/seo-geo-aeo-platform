@@ -21,8 +21,8 @@ function test(name, fn) {
 }
 
 const base = {
-  chat_id: 6473789279, cmd: 'reply', tenant_id: '095cba5f-1db0-4b7a-82d1-565da2af3be9',
-  user_id: 'e88611fd-e48f-4017-87c5-585e2f3f0428', telegram_approval_chat_id: 6473789279,
+  chat_id: 100000001, cmd: 'reply', tenant_id: '095cba5f-1db0-4b7a-82d1-565da2af3be9',
+  user_id: 'e88611fd-e48f-4017-87c5-585e2f3f0428', telegram_approval_chat_id: 100000001,
 };
 const credState = {
   mode: 'add', step: 'credentials', updated_at: '2026-12-21T00:00:00Z',

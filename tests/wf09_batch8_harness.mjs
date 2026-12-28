@@ -45,7 +45,7 @@ const auditPayload = {
     'no_owned_url_cited: category_checks=6, owned_url_citations=0',
   ],
 };
-const meta = { chat_id: 6473789279, audit_domain: 'vondera.app' };
+const meta = { chat_id: 100000001, audit_domain: 'vondera.app' };
 
 function runAudit(res) {
   const fn = new Function('$', '$input', auditCode);
@@ -88,7 +88,7 @@ test('Format Audit Report chunking keeps <= 4096 chars with balanced tags', () =
     const t = it.json.text;
     assert.ok(t.length <= 4096, `chunk too long ${t.length}`);
     assert.equal((t.match(/<b>/g) || []).length, (t.match(/<\/b>/g) || []).length, 'balanced <b>');
-    assert.equal(it.json.chat_id, 6473789279);
+    assert.equal(it.json.chat_id, 100000001);
   }
   assert.ok(strip(joinItems(items)).includes('Unified Health: 59/100 (Grade F)'));
 });
@@ -146,7 +146,7 @@ test('Format Health Report handles error payload gracefully', () => {
 test('Q&A formatter keeps trailing period outside LRI/PDI isolate (TBT.)', () => {
   const fn = new Function('$', '$json', qaCode);
   const built = {
-    chat_id: 6473789279, pricing: { sentence: '', url: 'https://www.vondera.app/pricing', numbers: [] }, stale_audits: [],
+    chat_id: 100000001, pricing: { sentence: '', url: 'https://www.vondera.app/pricing', numbers: [] }, stale_audits: [],
     cwv_brief: { flagged: ['Lighthouse lab LCP 5193 ms (Poor > 4000 ms)'], healthy: [], missing: [] },
   };
   const ctx = { reply_language: 'ar', raw_text: 'ما مشاكل الأداء؟', qa_domain: 'vondera.app' };

@@ -10,6 +10,7 @@ import json
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 from uuid import UUID
@@ -226,9 +227,20 @@ class ErrorHandlerTests(unittest.TestCase):
 
         q = _node("99_global_error_handler.json", "Resolve Admin Chat")["parameters"]["query"].rstrip(";")
         with psycopg2.connect("") as conn, conn.cursor() as cur:
+            tenant_id = str(uuid.uuid4())
+            cur.execute(
+                "INSERT INTO tenants (tenant_id, name, plan_tier) VALUES (%s::uuid, 'Synthetic Admin Lookup', 'agency')",
+                (tenant_id,),
+            )
+            cur.execute(
+                "INSERT INTO users (user_id, tenant_id, telegram_user_id, telegram_chat_id, email, role, is_active, is_platform_admin, created_at) "
+                "VALUES (%s::uuid, %s::uuid, 100000001, 100000001, 'admin-fixture@example.test', 'admin', TRUE, TRUE, '1970-01-01')",
+                (str(uuid.uuid4()), tenant_id),
+            )
             cur.execute(q)
             row = cur.fetchone()
-        self.assertEqual(str(row[0]), "6473789279")
+            self.assertEqual(str(row[0]), "100000001")
+            conn.rollback()
 
     def test_error_workflow_wired_on_01_to_10(self):
         seen = []

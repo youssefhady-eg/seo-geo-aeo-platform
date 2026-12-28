@@ -29,7 +29,7 @@ const SITES = [
 ];
 const ADMIN = {
   user_id: 'e88611fd-e48f-4017-87c5-585e2f3f0428', tenant_id: '095cba5f-1db0-4b7a-82d1-565da2af3be9',
-  chat_id: 6473789279, telegram_user_id: 6473789279,
+  chat_id: 100000001, telegram_user_id: 100000001,
   permitted_domains: SITES.map((s) => s.domain), permitted_sites: SITES,
 };
 const runEval = (raw_text, cls, sites = SITES) => {
@@ -131,7 +131,7 @@ test('generic multi-site question with no brand still routes site_brain_qa (not 
 // ---------------- sparse-site grounding (Build prompt + Format Q&A) ----------------
 const ctxSparse = {
   reply_language: 'ar', raw_text: 'ايه اسعار رحرحة ؟ وايه مشاكلهم في الـ SEO حاليا مع الاسباب',
-  chat_id: 6473789279, qa_domain: '69r7r7a.shop',
+  chat_id: 100000001, qa_domain: '69r7r7a.shop',
   permitted_domains: ['69r7r7a.shop', 'boostrank.net', 'vondera.app'], permitted_sites: SITES,
 };
 const sparseRows = [{

@@ -20,7 +20,7 @@ const RLM = '\u200F', LRI = '\u2066', PDI = '\u2069';
 const ctxAr = {
   reply_language: 'ar',
   raw_text: 'ايه اسعار فونديرا ؟ وايه مشاكلهم في الـ SEO حاليا مع الاسباب وياريت كمان تديني SEO Plan',
-  chat_id: 6473789279,
+  chat_id: 100000001,
   qa_domain: 'vondera.app',
 };
 const briefAr = {
@@ -39,7 +39,7 @@ const joinChunks = (items) => items.map((i) => i.json.text).join('\n');
 const stripMarks = (s) => String(s ?? '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '');
 
 const baseBuilt = {
-  chat_id: 6473789279,
+  chat_id: 100000001,
   pricing: { sentence: '', url: 'https://www.vondera.app/pricing', numbers: [] },
   stale_audits: [],
   cwv_brief: briefAr,
@@ -105,7 +105,7 @@ test('وCTA -> و CTA and بـCTA -> بـ CTA outside URLs', () => {
 });
 
 test('pure English reply has zero RLM/LRI/PDI marks', () => {
-  const ctxEn = { reply_language: 'en', raw_text: 'what are the SEO issues?', chat_id: 6473789279, qa_domain: 'shop.example' };
+  const ctxEn = { reply_language: 'en', raw_text: 'what are the SEO issues?', chat_id: 100000001, qa_domain: 'shop.example' };
   const answer = [
     'SEO issues',
     '- P0: Slow LCP 5193 ms on the homepage.',
@@ -170,7 +170,7 @@ test('prompt marks ttfb 6 ms and CLS 0.01/0.0248 healthy and lcp_element null as
   const ctx = {
     reply_language: 'ar',
     raw_text: 'ايه مشاكل الـ SEO؟',
-    chat_id: 6473789279,
+    chat_id: 100000001,
     qa_domain: 'vondera.app',
     resolved_site_id: '0a8b1f6c-8ec2-4c7f-8744-ad2f855f3de7',
   };
