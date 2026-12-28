@@ -632,6 +632,106 @@ class AgentTests(unittest.TestCase):
         self.assertGreaterEqual(captured[0].get("max_tokens"), 3000)
         self.assertIn("عنوان", self._text(resp.json()))
 
+    def test_02g_auto_continuation_merges_length_response(self):
+        def numbered(start, end):
+            return "\n".join(f"{i}. Title number {i}" for i in range(start, end + 1))
+
+        first_content = numbered(1, 22)
+        second_content = "22. Title number 22\n" + numbered(23, 50)
+        first = _final(first_content)
+        first["finish_reason"] = "length"
+        second = _final(second_content)
+        captured = []
+
+        def fake(**kwargs):
+            captured.append(kwargs)
+            return [first, second][len(captured) - 1]
+
+        resp = self._run("write 50 article titles", fake)
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[1].get("tool_choice"), "none")
+        self.assertEqual(captured[1].get("max_tokens"), 3200)
+        self.assertIn("timeout_sec", captured[1])
+        text = self._text(resp)
+        self.assertIn("1. Title number 1", text)
+        self.assertIn("50. Title number 50", text)
+        self.assertEqual(text.count("22. Title number 22"), 1)
+        self.assertIs(resp.telemetry.get("truncated"), False)
+        self.assertEqual(resp.telemetry.get("auto_continuations"), 1)
+
+    def test_02h_continuation_bounded_and_secret_redacted(self):
+        secret = "sk-" + ("A" * 24)
+        first_content = "1. First item\n2. Second item"
+        first = _final(first_content)
+        first["finish_reason"] = "length"
+        second_content = "2. Second item\n3. Third item " + secret
+        second = _final(second_content)
+        second["finish_reason"] = "length"
+        captured = []
+
+        def fake(**kwargs):
+            captured.append(kwargs)
+            return [first, second][len(captured) - 1]
+
+        resp = self._run("write 50 article titles", fake)
+        self.assertEqual(len(captured), 2)
+        text = self._text(resp)
+        self.assertNotIn(secret, text)
+        self.assertIn("continue", text.lower())
+        self.assertIs(resp.telemetry.get("truncated"), True)
+        self.assertEqual(resp.telemetry.get("auto_continuations"), 1)
+        turns = state.get_recent_turns(self.conn, self.chat, self.tg)
+        self.assertNotIn(secret, json.dumps(turns))
+
+        captured.clear()
+        first_for_budget = _final(first_content)
+        first_for_budget["finish_reason"] = "length"
+        with mock.patch.object(agent, "TOTAL_BUDGET_SECONDS", 3.0):
+            resp2 = self._run("write 50 article titles", lambda **kwargs: (captured.append(kwargs) or first_for_budget))
+        self.assertEqual(len(captured), 1)
+        self.assertIs(resp2.telemetry.get("truncated"), True)
+        self.assertEqual(resp2.telemetry.get("auto_continuations"), 0)
+        self.assertIn("continue", self._text(resp2).lower())
+
+    def test_02i_long_assistant_turn_history_and_prompt_budget(self):
+        ctx = self._ctx()
+        long_list = "\n".join(f"{i}. Item {i} " + ("x" * 40) for i in range(1, 51))
+        agent._record_turn(ctx.conn, ctx, "assistant", long_list)
+        turns = state.get_recent_turns(self.conn, self.chat, self.tg)
+        assistant = [t for t in turns if t["role"] == "assistant"][-1]
+        self.assertGreater(len(assistant["text"]), 1200)
+        self.assertIn("50. Item 50", assistant["text"])
+        agent._record_turn(ctx.conn, ctx, "user", "u" * 3000)
+        turns = state.get_recent_turns(self.conn, self.chat, self.tg)
+        user = [t for t in turns if t["role"] == "user"][-1]
+        self.assertLessEqual(len(user["text"]), 1200)
+
+        newest = "1. First item\n" + ("a" * 3400) + "\n50. Item 50"
+        history = []
+        for i in range(8):
+            history.append({"role": "user", "text": f"OLD_MARKER_{i} " + ("z" * 1500)})
+        history.append({"role": "assistant", "text": newest})
+        captured = []
+
+        def fake(**kwargs):
+            captured.append(kwargs)
+            return _final("ok")
+
+        self._run("continue", fake, recent_turns=history)
+        prompt_history = captured[0]["messages"][1:-1]
+        total_chars = sum(len(str(m.get("content") or "")) for m in prompt_history)
+        self.assertLessEqual(total_chars, agent.MAX_HISTORY_PROMPT_CHARS)
+        dumped = "\n".join(str(m.get("content") or "") for m in prompt_history)
+        self.assertIn("50. Item 50", dumped)
+        self.assertNotIn("OLD_MARKER_0", dumped)
+
+    def test_02j_append_recent_turn_default_1200_compatibility(self):
+        long_text = " ".join(["word"] * 800)
+        state.append_recent_turn(self.conn, self.chat, self.tg, "assistant", long_text)
+        turns = state.get_recent_turns(self.conn, self.chat, self.tg)
+        self.assertLessEqual(len(turns[-1]["text"]), 1200)
+        self.assertGreater(len(turns[-1]["text"]), 1000)
+
     def test_03_unnamed_brand_uses_picker_even_with_active_site(self):
         state.touch_last_site(self.conn, self.chat, self.tg, self.sparse_id)
         calls = []

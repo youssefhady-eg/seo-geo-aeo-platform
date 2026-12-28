@@ -26,6 +26,10 @@ MAX_INPUT_CHARS = 2000
 TOTAL_BUDGET_SECONDS = 35.0
 MAX_HISTORY_TURNS = 20
 MAX_TURN_CHARS = 1200
+ASSISTANT_TURN_MAX_CHARS = 6000
+MAX_HISTORY_PROMPT_CHARS = 10000
+MAX_AUTO_CONTINUATIONS = 1
+CONTINUATION_MIN_REMAINING_SECONDS = 5.0
 _TASK = "tier_bot_agent"
 _WORKFLOW = "wf09_bot_agent"
 _FOLLOWUP_EXPLANATION_RE = re.compile(
@@ -70,6 +74,54 @@ def _visible_text(value: Any, max_chars: int = MAX_TURN_CHARS) -> str:
     if len(text) > max_chars:
         text = text[:max_chars].rstrip()
     return text
+
+
+def _merge_continuation(prefix: str, suffix: str) -> str:
+    left = str(prefix or "").strip("\n")
+    right = str(suffix or "").strip("\n")
+    if not left:
+        return right
+    if not right:
+        return left
+    left_lines = left.splitlines()
+    right_lines = right.splitlines()
+    if not left_lines or not right_lines:
+        return "\n".join(left_lines + right_lines).strip()
+
+    def _norm(line: str) -> str:
+        return " ".join(line.split()).strip().lower()
+
+    overlap = 0
+    left_num = re.match(r"^\s*(\d+)[.)]\s+", left_lines[-1])
+    right_num = re.match(r"^\s*(\d+)[.)]\s+", right_lines[0])
+    if left_num and right_num and left_num.group(1) == right_num.group(1):
+        overlap = 1
+    else:
+        for k in range(min(len(left_lines), len(right_lines)), 0, -1):
+            if [_norm(x) for x in left_lines[-k:]] == [_norm(x) for x in right_lines[:k]]:
+                overlap = k
+                break
+    if overlap:
+        right_lines = right_lines[overlap:]
+    if not right_lines:
+        return left
+    return "\n".join(left_lines + right_lines).strip()
+
+
+def _fit_history_for_prompt(history: list[dict[str, Any]], max_chars: int = MAX_HISTORY_PROMPT_CHARS) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    total = 0
+    for item in reversed(history):
+        content = str(item.get("content") or "")
+        size = len(content)
+        if kept and total + size > max_chars:
+            break
+        kept.append(item)
+        total += size
+        if total >= max_chars:
+            break
+    kept.reverse()
+    return kept
 
 
 def _strip_markdown(text: str) -> str:
@@ -561,17 +613,24 @@ def _outage_text(language: str) -> str:
     )
 
 
+def _truncation_note(language: str) -> str:
+    if language == "ar":
+        return '⚠️ الرد اتقطع. رد بـ "كمّل" لو تحب أكمل الباقي.'
+    return '⚠️ The reply was cut off. Reply "continue" (or "كمّل") to get the rest.'
+
+
 def _response_text(resp: BotResponse) -> str:
     return "\n".join(str(chunk.text or "") for chunk in (resp.reply_chunks or []) if str(chunk.text or "").strip()).strip()
 
 
 def _record_turn(conn, ctx: CommandContext, role: str, text: str) -> None:
-    clean = _visible_text(text, MAX_TURN_CHARS)
+    max_chars = ASSISTANT_TURN_MAX_CHARS if role == "assistant" else MAX_TURN_CHARS
+    clean = _visible_text(text, max_chars)
     if not clean:
         return
     state.safe_append_recent_turn(
         conn, ctx.chat_id, ctx.telegram_user_id, role, clean,
-        max_turns=MAX_HISTORY_TURNS, max_chars=MAX_TURN_CHARS,
+        max_turns=MAX_HISTORY_TURNS, max_chars=max_chars,
     )
 
 
@@ -588,6 +647,8 @@ def _agent_telemetry(
     language: str,
     requested_sections: list[str],
     had_site_tool: bool,
+    auto_continuations: int = 0,
+    truncated: bool = False,
 ) -> dict[str, Any]:
     telemetry: dict[str, Any] = {
         "agent_mode": "tool_loop",
@@ -598,6 +659,8 @@ def _agent_telemetry(
         "fallback_used": bool(fallback_used),
         "recent_turns_count": int(history_count),
         "reply_language": language,
+        "auto_continuations": int(auto_continuations),
+        "truncated": bool(truncated),
     }
     if fallback_reason:
         telemetry["fallback_reason"] = fallback_reason
@@ -629,6 +692,8 @@ def _finish(
     requested_sections: list[str],
     had_site_tool: bool,
     assistant_history_text: str | None = None,
+    auto_continuations: int = 0,
+    truncated: bool = False,
 ) -> BotResponse:
     telemetry = _agent_telemetry(
         model_used=model_used, tool_names=tool_names, steps=steps,
@@ -636,6 +701,7 @@ def _finish(
         fallback_reason=fallback_reason, framing_blocked=framing_blocked,
         history_count=history_count, language=language,
         requested_sections=requested_sections, had_site_tool=had_site_tool,
+        auto_continuations=auto_continuations, truncated=truncated,
     )
     resp.telemetry = {**(resp.telemetry or {}), **telemetry}
     if record_user:
@@ -678,8 +744,9 @@ def run_agent(
         for item in history[-MAX_HISTORY_TURNS:]
         if isinstance(item, dict) and item.get("role") in ("user", "assistant") and str(item.get("text") or "").strip()
     ]
+    prompt_history = _fit_history_for_prompt(history)
     language = composer.detect_language(clean)
-    followup_explanation = bool(history) and bool(_FOLLOWUP_EXPLANATION_RE.match(clean))
+    followup_explanation = bool(prompt_history) and bool(_FOLLOWUP_EXPLANATION_RE.match(clean))
     allowed_commands = {str(name).lower() for name in registry.command_names()}
     domains = _permitted_domains(permitted)
     active_id = active_last or active_site_id or state.get_active_last_site(conn, ctx.chat_id, ctx.telegram_user_id)
@@ -713,12 +780,12 @@ def run_agent(
         memories={"user": user_mem, "site": site_mem},
     )
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
-    for item in history:
+    for item in prompt_history:
         messages.append({"role": item["role"], "content": item["content"]})
     grounded_context = "\n".join(
         part for part in (
             [quoted, conversation_summary]
-            + [str(item["content"]) for item in history if item["role"] == "assistant"]
+            + [str(item["content"]) for item in prompt_history if item["role"] == "assistant"]
         ) if part
     )
     user_content = clean
@@ -741,6 +808,8 @@ def run_agent(
     fallback_reason: str | None = None
     framing_blocked: str | None = None
     llm_errored = False
+    auto_continuations = 0
+    truncated = False
     deadline = time.monotonic() + TOTAL_BUDGET_SECONDS
 
     def _assistant_marker(raw_framing: str) -> str:
@@ -761,6 +830,7 @@ def run_agent(
             history_count=len(history), language=language,
             requested_sections=requested_sections, had_site_tool=had_site_tool,
             assistant_history_text=assistant_history_text,
+            auto_continuations=auto_continuations, truncated=truncated,
         )
 
     def _build_text_response(raw_content: str) -> BotResponse:
@@ -796,6 +866,54 @@ def run_agent(
         if active_site is not None and active_site.get("site_id"):
             return str(active_site["site_id"])
         return None
+
+    def _complete_length_response(prefix: str, finish_reason: Any) -> str:
+        nonlocal auto_continuations, truncated
+        merged = str(prefix or "")
+        if str(finish_reason or "").lower() != "length":
+            return merged
+        if time.monotonic() >= deadline - CONTINUATION_MIN_REMAINING_SECONDS:
+            truncated = True
+            return merged
+        if auto_continuations >= MAX_AUTO_CONTINUATIONS:
+            truncated = True
+            return merged
+        auto_continuations += 1
+        continuation_messages = list(messages) + [
+            {"role": "assistant", "content": redact_secrets(merged)},
+            {"role": "user", "content": (
+                "Continue the previous answer strictly from the last written item. "
+                "Do not repeat earlier items or the last line, and do not call any tools. "
+                "Keep the same language and format."
+            )},
+        ]
+        try:
+            cont = llm_orchestrator.complete_with_tools(
+                task=_TASK,
+                workflow=_WORKFLOW,
+                site_id=_current_budget_site_id(),
+                tenant_id=ctx.user.get("tenant_id"),
+                user_id=ctx.user.get("user_id"),
+                timeout_sec=max(1.0, deadline - time.monotonic()),
+                messages=continuation_messages,
+                tools=tools,
+                tool_choice="none",
+                temperature=0.3,
+                max_tokens=3200,
+                parallel_tool_calls=False,
+            )
+        except Exception:
+            truncated = True
+            return merged
+        if not isinstance(cont, dict):
+            truncated = True
+            return merged
+        suffix = str(cont.get("content") or "")
+        if suffix.strip():
+            merged = _merge_continuation(merged, suffix)
+        if str(cont.get("finish_reason") or "").lower() == "length" or not suffix.strip():
+            truncated = True
+        return merged
 
     while steps < MAX_STEPS and time.monotonic() < deadline:
         steps += 1
@@ -856,7 +974,11 @@ def run_agent(
                     llm_errored = True
                     fallback_reason = "empty_response"
                 break
-            return _build_text_response(content)
+            if not tool_calls:
+                content = _complete_length_response(content, result.get("finish_reason"))
+            if truncated:
+                content = content.rstrip() + "\n\n" + _truncation_note(language)
+            return _build_text_response(redact_secrets(content))
 
         capped_calls = list(tool_calls[:MAX_TOOL_CALLS_PER_STEP])
         redacted_calls = _redacted_tool_calls(capped_calls)
