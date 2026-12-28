@@ -1395,6 +1395,11 @@ def site_fact_summary(
             for it in (context.get("pricing_items") or [])[:6]
             if isinstance(it, dict)
         ]
+        if not summary["prices_found"]:
+            summary["prices_note"] = (
+                "No pricing page matched URL/slug/title/meta terms in indexed raw HTML; "
+                "prices may still exist in JS, images, or unmatched pages."
+            )
     if "issues" in requested:
         summary["findings"] = [
             {"severity": str(f.get("severity") or "P2"), "title": str(f.get("title") or "")[:140]}

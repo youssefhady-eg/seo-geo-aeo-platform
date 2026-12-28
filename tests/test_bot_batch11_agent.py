@@ -1435,13 +1435,18 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(reason, "ungrounded_site_claim")
 
     def test_29_system_prompt_requires_not_measured_for_unmeasured_technical_properties(self):
-        prompt = agent._system_prompt([], None, language="en")
-        low = prompt.lower()
-        self.assertIn("not measured", low)
-        self.assertIn("مش مقاس", prompt)
-        self.assertIn('dir="rtl"', prompt)
-        self.assertIn("lang", prompt)
-        self.assertIn("<bdi>", prompt)
+        prompt_en = agent._system_prompt([], None, language="en")
+        self.assertIn("not measured", prompt_en.lower())
+        self.assertNotIn("مش مقاس", prompt_en)
+        self.assertIn('dir="rtl"', prompt_en)
+        self.assertIn("lang", prompt_en)
+        self.assertIn("<bdi>", prompt_en)
+        prompt_ar = agent._system_prompt([], None, language="ar")
+        self.assertIn("مش مقاس", prompt_ar)
+        self.assertNotIn("not measured", prompt_ar.lower())
+        self.assertIn('dir="rtl"', prompt_ar)
+        self.assertIn("lang", prompt_ar)
+        self.assertIn("<bdi>", prompt_ar)
 
     def test_30_cross_turn_card_dedupe_reshow_and_hash_change(self):
         def tool_then_final(final_text: str):

@@ -107,12 +107,16 @@ class CroFormatterPolishTests(unittest.TestCase):
     def test_system_prompt_language_only_unmeasured_and_no_hedging_or_self_echo(self):
         prompt = agent._system_prompt([], None, language="en")
         low = prompt.lower()
-        for needle in ("not measured", "مش مقاس", "no english parenthetical", "no arabic parenthetical"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle.lower(), low)
+        self.assertIn("not measured", low)
+        self.assertNotIn("مش مقاس", prompt)
+        prompt_ar = agent._system_prompt([], None, language="ar")
+        low_ar = prompt_ar.lower()
+        self.assertIn("مش مقاس", prompt_ar)
+        self.assertNotIn("not measured", low_ar)
         for needle in ("لكن غالباً", "probably", "زي ما وضحنا سابقاً", "probably a test price"):
             with self.subTest(needle=needle):
                 self.assertIn(needle.lower(), low)
+                self.assertIn(needle.lower(), low_ar)
         # Keep every existing prompt assertion green.
         for needle in (
             'dir="rtl"', "lang", "<bdi>",
@@ -122,6 +126,7 @@ class CroFormatterPolishTests(unittest.TestCase):
         ):
             with self.subTest(existing=needle):
                 self.assertIn(needle.lower(), low)
+                self.assertIn(needle.lower(), low_ar)
 
     def test_card_reshow_regex_matches_explicit_commands_only(self):
         for command in (
