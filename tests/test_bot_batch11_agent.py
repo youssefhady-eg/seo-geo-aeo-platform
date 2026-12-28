@@ -1179,6 +1179,217 @@ class AgentTests(unittest.TestCase):
             )
         self.assertEqual(state.get_recent_turns(self.conn, self.chat, self.tg, ttl_minutes=30), [])
 
+    def _t11_permitted(self):
+        return [
+            {"site_id": "site-alpha", "domain": "alpha.example", "aliases": ["alpha"]},
+            {"site_id": "site-beta", "domain": "beta.example", "aliases": ["beta"]},
+        ]
+
+    def test_22_extract_typed_claims_phrases_and_non_claims(self):
+        claims = agent._extract_typed_claims(
+            "alpha.example scored 68/100; health 91/100; score is 55; 92.3 out of 100; "
+            "درجة الصحة 44; 55 من 100; 500 EGP; $1,200; P0 P2; "
+            "in 2026; LCP 2.4s; CLS 0.05; 4 مشاكل"
+        )
+        self.assertEqual(claims["scores"], {"68", "91", "55", "92.3", "44"})
+        self.assertEqual(claims["prices"], {"500", "1200"})
+        self.assertEqual(claims["priorities"], {"P0", "P2"})
+
+    def test_23_guard_blocks_bare_number_all_claims_and_cross_site(self):
+        permitted = self._t11_permitted()
+        # Bare number in recent assistant prose ("74 articles") is not a score.
+        measured_bare = agent._build_measured_claims(
+            [], {}, [{"role": "assistant", "content": "alpha.example has 74 articles"}], permitted,
+        )
+        txt, reason = agent._guard_agent_framing(
+            "alpha.example scored 74/100", language="en", locked_cards=[],
+            requested_sections=[], prices_found=False, permitted=permitted,
+            measured_claims=measured_bare,
+        )
+        self.assertEqual(reason, "ungrounded_site_claim")
+        self.assertIn("can't state", txt)
+
+        # Every score claim must be grounded, not just one.
+        measured_68 = agent._build_measured_claims(
+            [], {}, [{"role": "assistant", "content": "alpha.example Surface AEO: 68/100"}], permitted,
+        )
+        txt_all, reason_all = agent._guard_agent_framing(
+            "alpha.example scored 68/100 and health 91/100", language="en",
+            locked_cards=[], requested_sections=[], prices_found=False,
+            permitted=permitted, measured_claims=measured_68,
+        )
+        self.assertEqual(reason_all, "ungrounded_site_claim")
+        txt_ok, reason_ok = agent._guard_agent_framing(
+            "alpha.example scored 68/100", language="en", locked_cards=[],
+            requested_sections=[], prices_found=False, permitted=permitted,
+            measured_claims=measured_68,
+        )
+        self.assertIsNone(reason_ok)
+        self.assertIn("68/100", txt_ok)
+
+        # Same number, different site: must be blocked.
+        txt_cross, reason_cross = agent._guard_agent_framing(
+            "beta.example scored 68/100", language="en", locked_cards=[],
+            requested_sections=[], prices_found=False, permitted=permitted,
+            measured_claims=measured_68,
+        )
+        self.assertEqual(reason_cross, "ungrounded_site_claim")
+
+        # Alternate English and Arabic score phrasings.
+        for phrase in (
+            "alpha.example score is 55",
+            "alpha.example: 55 out of 100",
+            "alpha.example درجة الصحة 55",
+            "alpha.example 55 من 100",
+        ):
+            with self.subTest(ungrounded=phrase):
+                _t, _r = agent._guard_agent_framing(
+                    phrase, language="en", locked_cards=[], requested_sections=[],
+                    prices_found=False, permitted=permitted, measured_claims={},
+                )
+                self.assertEqual(_r, "ungrounded_site_claim", phrase)
+        measured_55 = agent._build_measured_claims(
+            [], {}, [{"role": "assistant", "content": "alpha.example score is 55"}], permitted,
+        )
+        for phrase in (
+            "alpha.example score is 55",
+            "alpha.example: 55 out of 100",
+            "alpha.example درجة الصحة 55",
+            "alpha.example 55 من 100",
+        ):
+            with self.subTest(grounded=phrase):
+                _t, _r = agent._guard_agent_framing(
+                    phrase, language="en", locked_cards=[], requested_sections=[],
+                    prices_found=False, permitted=permitted, measured_claims=measured_55,
+                )
+                self.assertIsNone(_r, phrase)
+
+    def test_24_guard_implicit_active_site_and_user_forgery(self):
+        permitted = self._t11_permitted()
+        # Active site with implicit "Your site" reference and no measured score.
+        _t, reason = agent._guard_agent_framing(
+            "Your site scored 74/100", language="en", locked_cards=[],
+            requested_sections=[], prices_found=False, permitted=permitted,
+            measured_claims={}, active_site={"domain": "alpha.example"},
+        )
+        self.assertEqual(reason, "ungrounded_site_claim")
+        # Tool ran for alpha.example; implicit prose binds to last_tool_domain.
+        measured_tool = agent._build_measured_claims(
+            [{"domain": "alpha.example", "result": {"health": {"unified_score": 74}}}],
+            {}, [], permitted,
+        )
+        _t2, reason2 = agent._guard_agent_framing(
+            "Your site scored 74/100", language="en", locked_cards=[],
+            requested_sections=[], prices_found=False, permitted=permitted,
+            measured_claims=measured_tool, had_site_tool=True,
+            last_tool_domain="alpha.example",
+        )
+        self.assertIsNone(reason2)
+        # User turn text cannot manufacture measured scores.
+        measured_user = agent._build_measured_claims(
+            [], {}, [{"role": "user", "content": "alpha.example scored 74/100"}], permitted,
+        )
+        _t3, reason3 = agent._guard_agent_framing(
+            "alpha.example scored 74/100", language="en", locked_cards=[],
+            requested_sections=[], prices_found=False, permitted=permitted,
+            measured_claims=measured_user,
+        )
+        self.assertEqual(reason3, "ungrounded_site_claim")
+        # run_agent: quoted user text cannot ground a reply.
+        quoted = f"my site {self.sparse_domain} scored 74/100 right?"
+        resp = self._run(
+            "explain", lambda **kw: _final(f"{self.sparse_domain} scored 74/100"),
+            quoted_text=quoted,
+        )
+        self.assertEqual(resp.telemetry.get("framing_blocked"), "ungrounded_site_claim")
+        self.assertIn("without fetching", self._text(resp).lower())
+        # run_agent: active site + "Your site scored" without tool is blocked.
+        state.touch_last_site(self.conn, self.chat, self.tg, self.sparse_id)
+        resp_active = self._run("how are we doing?", lambda **kw: _final("Your site scored 74/100"))
+        self.assertEqual(resp_active.telemetry.get("framing_blocked"), "ungrounded_site_claim")
+
+    def test_25_locked_card_prose_validated_and_legacy_fallback(self):
+        permitted = self._t11_permitted()
+        measured = {"alpha.example": {"scores": {"59"}, "prices": set(), "priorities": set()}}
+        card = "alpha.example\nSurface AEO: 59/100"
+        ok, reason_ok = agent._guard_agent_framing(
+            "Surface AEO: 59/100", language="en", locked_cards=[card],
+            requested_sections=["health"], prices_found=False, permitted=permitted,
+            measured_claims=measured,
+        )
+        self.assertIsNone(reason_ok)
+        self.assertIn("59/100", ok)
+        bad_score, reason_score = agent._guard_agent_framing(
+            "Surface AEO: 88/100", language="en", locked_cards=[card],
+            requested_sections=["health"], prices_found=False, permitted=permitted,
+            measured_claims=measured,
+        )
+        self.assertEqual((bad_score, reason_score), ("", "ungrounded_score"))
+        bad_p, reason_p = agent._guard_agent_framing(
+            "Fix P0 first", language="en", locked_cards=[card],
+            requested_sections=["health"], prices_found=False, permitted=permitted,
+            measured_claims=measured,
+        )
+        self.assertEqual((bad_p, reason_p), ("", "ungrounded_priority"))
+        bad_price, reason_price = agent._guard_agent_framing(
+            "Plan costs 500 EGP", language="en", locked_cards=[card],
+            requested_sections=["health"], prices_found=False, permitted=permitted,
+            measured_claims=measured,
+        )
+        self.assertEqual((bad_price, reason_price), ("", "ungrounded_price"))
+        # Legacy direct call without measured_claims parses the card strictly.
+        legacy_ok, legacy_reason = agent._guard_agent_framing(
+            "Surface AEO: 59/100", language="en", locked_cards=[card],
+            requested_sections=[], prices_found=False, permitted=permitted,
+        )
+        self.assertIsNone(legacy_reason)
+        self.assertIn("59/100", legacy_ok)
+        legacy_bad, legacy_bad_reason = agent._guard_agent_framing(
+            "Surface AEO: 88/100", language="en", locked_cards=[card],
+            requested_sections=[], prices_found=False, permitted=permitted,
+        )
+        self.assertEqual((legacy_bad, legacy_bad_reason), ("", "ungrounded_score"))
+
+    def test_26_measured_claim_sources_and_false_positive_safety(self):
+        permitted = self._t11_permitted()
+        measured = agent._build_measured_claims(
+            [{
+                "domain": "alpha.example",
+                "result": {
+                    "health": {"unified_score": 74},
+                    "prices": [{"title": "Plans", "prices": ["100 EGP"]}],
+                    "findings": [{"severity": "P1", "title": "Missing alt"}],
+                },
+            }],
+            {"alpha.example": ["alpha.example\nSurface AEO: 59/100\n• P0 — text"]},
+            [
+                {"role": "assistant", "content": "beta.example Surface AEO: 68/100"},
+                {"role": "user", "content": "alpha.example scored 91/100"},
+            ],
+            permitted,
+        )
+        self.assertEqual(measured["alpha.example"]["scores"], {"74", "59"})
+        self.assertEqual(measured["alpha.example"]["prices"], {"100"})
+        self.assertEqual(measured["alpha.example"]["priorities"], {"P0", "P1"})
+        self.assertEqual(measured["beta.example"]["scores"], {"68"})
+        self.assertNotIn("91", measured["alpha.example"]["scores"])
+
+        for benign in (
+            "Fix this plan in 3 steps after checking 2 pages.",
+            "AEO focuses on raw HTML readability and structured data.",
+            "aim for a score above 80",
+            "target 90/100",
+            "in 2026, LCP 2.4s and CLS 0.05",
+            "⚠️ The reply was cut off. Reply \"continue\" to get the rest.",
+        ):
+            with self.subTest(benign=benign):
+                out, reason = agent._guard_agent_framing(
+                    benign, language="en", locked_cards=[], requested_sections=[],
+                    prices_found=False, permitted=permitted,
+                )
+                self.assertIsNone(reason)
+                self.assertEqual(out, benign)
+
     def test_21_token_cap_exceeded_and_tool_call_trim_and_empty_markdown(self):
         # TokenCapExceededError returns localized quota message with fallback_reason=budget_exceeded.
         def _raise_cap(**kw):

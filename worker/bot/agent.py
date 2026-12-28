@@ -60,6 +60,31 @@ _MONEY_CLAIM_RE = re.compile(
 )
 _SCORE_CLAIM_RE = re.compile(r"\b\d{1,3}(?:\.\d+)?\s*/\s*100\b")
 _PRIORITY_CLAIM_RE = re.compile(r"(?<![A-Za-z0-9])P[012](?![A-Za-z0-9])")
+_SCORE_OUT_OF_RE = re.compile(
+    r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*(?:/\s*100|out\s+of\s+100|من\s*100)(?![\d.])",
+    re.I,
+)
+_EN_NAMED_SCORE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?:surface|unified|overall|health|aeo|geo|seo|cwv|site)\s+)*"
+    r"(?:score|rating)\b\s*(?:(?:is|of|at|around|about|equals?)\b|[:=\-–—])?\s*"
+    r"(\d{1,3}(?:\.\d+)?)(?![\d.])",
+    re.I,
+)
+_AR_NAMED_SCORE_RE = re.compile(
+    r"(?:ال)?(?:درجة|تقييم|نتيجة|سكور)\s*"
+    r"(?:الصحة|الموقع|الـ\s*SEO|SEO|AEO|GEO)?\s*"
+    r"(?:هي|هو|حوالي|[:=\-–—])?\s*(\d{1,3}(?:\.\d+)?)(?![\d.])",
+    re.I,
+)
+_IMPLICIT_SITE_RE = re.compile(
+    r"\b(?:your|my|this)\s+site\b|موقعك|موقعى|موقعي|"
+    r"الموقع\s*(?:جاب|حصل|عنده|فيه|سجل|درجته|تقييمه)|"
+    r"(?:جاب|سجل)\s*الموقع",
+    re.I,
+)
+_PRIORITY_SEVERITY_MAP = {
+    "CRITICAL": "P0", "BLOCKER": "P0", "HIGH": "P1", "MEDIUM": "P2", "MED": "P2",
+}
 
 
 def _json_dumps(value: Any) -> str:
@@ -357,35 +382,276 @@ def _tool_definitions(*, include_picker: bool = True) -> list[dict[str, Any]]:
     return defs
 
 
-def _references_permitted_site(raw_text: str, permitted: list[dict[str, Any]]) -> bool:
-    low = str(raw_text or "").lower()
-    folded = fold_arabic(raw_text or "")
+_CLAIM_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩٫", "0123456789.")
+
+
+def _normalize_claim_digits(value: Any) -> str:
+    return str(value or "").translate(_CLAIM_DIGIT_TRANS)
+
+
+def _normalize_claim_number(raw: Any) -> str:
+    text = str(raw or "").replace(",", "").strip()
+    if not text:
+        return ""
+    try:
+        value = float(text)
+    except Exception:
+        return text
+    if value.is_integer():
+        return str(int(value))
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def _score_in_range(raw: Any) -> str | None:
+    text = str(raw or "").replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except Exception:
+        return None
+    if value < 0 or value > 100:
+        return None
+    return _normalize_claim_number(value)
+
+
+def _empty_claims() -> dict[str, set[str]]:
+    return {"scores": set(), "prices": set(), "priorities": set()}
+
+
+def _extract_typed_claims(text: str) -> dict[str, set[str]]:
+    raw = _normalize_claim_digits(text)
+    claims = _empty_claims()
+    for rx in (_SCORE_OUT_OF_RE, _EN_NAMED_SCORE_RE, _AR_NAMED_SCORE_RE):
+        for match in rx.finditer(raw):
+            norm = _score_in_range(match.group(1))
+            if norm is not None:
+                claims["scores"].add(norm)
+    for match in _MONEY_CLAIM_RE.finditer(raw):
+        number = re.search(r"\d[\d,]*(?:\.\d+)?", match.group(0))
+        if number:
+            norm = _normalize_claim_number(number.group(0).replace(",", ""))
+            if norm:
+                claims["prices"].add(norm)
+    for match in _PRIORITY_CLAIM_RE.finditer(raw):
+        claims["priorities"].add(match.group(0).upper())
+    return claims
+
+
+def _canonical_permitted_domains(permitted: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    domains: dict[str, dict[str, Any]] = {}
     for site in permitted or []:
         if not isinstance(site, dict):
             continue
-        domain = str(site.get("domain") or "").strip().lower()
-        if domain and domain in low:
-            return True
+        domain = str(site.get("domain") or "").strip().lower().rstrip(".")
+        if domain:
+            domains[domain] = site
+    return domains
+
+
+def _resolve_permitted_domain(value: Any, permitted: list[dict[str, Any]]) -> str | None:
+    raw = str(value or "").strip().lower().rstrip(".")
+    if not raw:
+        return None
+    domains = _canonical_permitted_domains(permitted)
+    if raw in domains:
+        return raw
+    folded_raw = fold_arabic(raw)
+    for domain, site in domains.items():
+        if raw == str(site.get("site_id") or "").strip().lower():
+            return domain
         for alias in site.get("aliases") or []:
-            a_raw = str(alias or "").strip()
-            if not a_raw:
+            alias_fold = fold_arabic(str(alias or "").strip())
+            if len(alias_fold) >= 2 and alias_fold == folded_raw:
+                return domain
+    return None
+
+
+def _referenced_domains(text: str, permitted: list[dict[str, Any]]) -> list[str]:
+    raw = str(text or "")
+    low = raw.lower()
+    folded = fold_arabic(raw)
+    found: list[str] = []
+    for domain, site in _canonical_permitted_domains(permitted).items():
+        hit = domain in low
+        if not hit:
+            for alias in site.get("aliases") or []:
+                alias_raw = str(alias or "").strip()
+                if not alias_raw:
+                    continue
+                alias_fold = fold_arabic(alias_raw)
+                if len(alias_fold) >= 2 and alias_fold in folded:
+                    hit = True
+                    break
+        if hit:
+            found.append(domain)
+    return found
+
+
+def _references_permitted_site(raw_text: str, permitted: list[dict[str, Any]]) -> bool:
+    return bool(_referenced_domains(raw_text, permitted))
+
+
+def _merge_claims_into(target: dict[str, set[str]], claims: dict[str, set[str]]) -> None:
+    for key in ("scores", "prices", "priorities"):
+        target[key].update(claims.get(key) or set())
+
+
+def _claims_from_card(card: str) -> dict[str, set[str]]:
+    cleaned = str(card or "")
+    cleaned = re.sub(r"(?i)(?:Measured Issues|المشاكل المقاسة)\s*\(P0/P1/P2\)", "", cleaned)
+    cleaned = re.sub(r"(?i)No measured P0/P1/P2 issues[^\n]*", "", cleaned)
+    cleaned = re.sub(r"لا توجد مشاكل P0/P1/P2[^\n]*", "", cleaned)
+    return _extract_typed_claims(cleaned)
+
+
+def _claims_from_tool_result(result: Any) -> dict[str, set[str]]:
+    claims = _empty_claims()
+    try:
+        raw_text = json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else str(result)
+    except Exception:
+        raw_text = str(result)
+    extracted = _extract_typed_claims(raw_text)
+    claims["scores"].update(extracted["scores"])
+    claims["prices"].update(extracted["prices"])
+    claims["priorities"].update(extracted["priorities"])
+
+    def _walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                key_low = str(key).lower()
+                if key_low == "score" or key_low.endswith("_score") or key_low == "rating":
+                    if isinstance(item, (int, float, str)) and not isinstance(item, bool):
+                        norm = _score_in_range(item)
+                        if norm is not None:
+                            claims["scores"].add(norm)
+                if key_low in ("findings", "issues") and isinstance(item, list):
+                    for finding in item:
+                        if not isinstance(finding, dict):
+                            continue
+                        severity = str(finding.get("severity") or finding.get("priority") or "").strip().upper()
+                        sev_match = _PRIORITY_CLAIM_RE.search(severity)
+                        if sev_match:
+                            claims["priorities"].add(sev_match.group(0).upper())
+                        elif severity in _PRIORITY_SEVERITY_MAP:
+                            claims["priorities"].add(_PRIORITY_SEVERITY_MAP[severity])
+                        for title_match in _PRIORITY_CLAIM_RE.finditer(str(finding.get("title") or "")):
+                            claims["priorities"].add(title_match.group(0).upper())
+                if isinstance(item, (dict, list)):
+                    _walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                _walk(item)
+
+    if isinstance(result, dict):
+        _walk(result)
+    return claims
+
+
+def _iter_bound_segments(text: str, permitted: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    content = str(text or "")
+    for line in content.splitlines():
+        if not line.strip():
+            continue
+        for piece in re.split(r"(?<=[.!?؟])\s+", line):
+            piece = piece.strip()
+            if not piece:
                 continue
-            a_fold = fold_arabic(a_raw)
-            if len(a_fold) >= 2 and a_fold in folded:
-                return True
-    return False
+            domains = _referenced_domains(piece, permitted)
+            if not domains:
+                continue
+            if len(domains) == 1:
+                out.append((domains[0], piece))
+                continue
+            clauses = re.split(r"\s*[,;،]\s*|\s+(?:and|و)\s+", piece)
+            for clause in clauses:
+                clause = clause.strip()
+                if not clause:
+                    continue
+                clause_domains = _referenced_domains(clause, permitted)
+                if len(clause_domains) == 1:
+                    out.append((clause_domains[0], clause))
+    return out
 
 
-def _grounded_claims_allowed(text: str, context: str) -> bool:
-    """Allow score/price claims when they are visibly grounded in quoted or recent audit text."""
-    ctx = str(context or "")
-    if not ctx.strip():
-        return False
-    numbers = _CLAIM_NUMBER_RE.findall(str(text or ""))
-    if not numbers:
-        return False
-    context_numbers = set(_CLAIM_NUMBER_RE.findall(ctx))
-    return any(number in context_numbers for number in numbers)
+def _build_measured_claims(
+    site_tool_outputs: Any,
+    locked_cards_by_domain: Any,
+    assistant_history: Any,
+    permitted: list[dict[str, Any]],
+) -> dict[str, dict[str, set[str]]]:
+    measured: dict[str, dict[str, set[str]]] = {
+        domain: _empty_claims() for domain in _canonical_permitted_domains(permitted)
+    }
+
+    def _merge(domain: str, claims: dict[str, set[str]]) -> None:
+        target = measured.setdefault(domain, _empty_claims())
+        _merge_claims_into(target, claims)
+
+    for item in site_tool_outputs or []:
+        if not isinstance(item, dict):
+            continue
+        result = item.get("result") if isinstance(item.get("result"), dict) else item
+        if not isinstance(result, dict):
+            continue
+        ident = item.get("domain") or result.get("domain") or result.get("canonical_host") or ""
+        domain = _resolve_permitted_domain(ident, permitted)
+        if not domain:
+            continue
+        _merge(domain, _claims_from_tool_result(result))
+
+    if isinstance(locked_cards_by_domain, dict):
+        for key, cards in locked_cards_by_domain.items():
+            domain = _resolve_permitted_domain(key, permitted)
+            if not domain:
+                continue
+            if isinstance(cards, str):
+                cards = [cards]
+            for card in cards or []:
+                if isinstance(card, str):
+                    _merge(domain, _claims_from_card(card))
+
+    for item in assistant_history or []:
+        if isinstance(item, str):
+            content = item
+        elif isinstance(item, dict):
+            if item.get("role") != "assistant":
+                continue
+            content = str(item.get("content") or item.get("text") or "")
+        else:
+            continue
+        for domain, segment in _iter_bound_segments(content, permitted):
+            _merge(domain, _extract_typed_claims(segment))
+    return measured
+
+
+def _measured_entry(measured_claims: Any, domain: str) -> dict[str, set[str]]:
+    result = _empty_claims()
+    if not isinstance(measured_claims, dict):
+        return result
+    entry = measured_claims.get(domain)
+    if entry is None:
+        low = str(domain or "").lower()
+        for key, value in measured_claims.items():
+            if str(key or "").strip().lower() == low:
+                entry = value
+                break
+    if not isinstance(entry, dict):
+        return result
+    for key in ("scores", "prices", "priorities"):
+        value = entry.get(key)
+        if isinstance(value, (set, list, tuple)):
+            result[key].update(str(v) for v in value)
+    return result
+
+
+def _ungrounded_claims_notice(language: str) -> str:
+    return (
+        "لا أستطيع ذكر أسعار أو درجات أو أولويات لموقع قبل جلب بياناته المقاسة. اطلب السؤال مرة أخرى أو استخدم /health أو /audit."
+        if language == "ar"
+        else "I can't state prices, scores, or priorities for a site without fetching its measured data first. Please ask again or run /health or /audit."
+    )
 
 
 def _guard_agent_framing(
@@ -397,27 +663,83 @@ def _guard_agent_framing(
     prices_found: bool,
     permitted: list[dict[str, Any]],
     grounded_context: str = "",
+    measured_claims: dict[str, dict[str, set[str]]] | None = None,
+    had_site_tool: bool = False,
+    active_site: dict[str, Any] | None = None,
+    last_tool_domain: str = "",
 ) -> tuple[str, str | None]:
     text = str(raw_text or "").strip()
     if not text:
         return "", None
-    if locked_cards:
-        if "prices" in requested_sections and not prices_found and _MONEY_CLAIM_RE.search(text):
-            return "", "ungrounded_price"
+    extracted = _extract_typed_claims(text)
+    if not any(extracted.values()):
         return text, None
-    if _references_permitted_site(text, permitted) and (
-        _MONEY_CLAIM_RE.search(text)
-        or _SCORE_CLAIM_RE.search(text)
-        or _PRIORITY_CLAIM_RE.search(text)
-    ):
-        if _grounded_claims_allowed(text, grounded_context):
+    if measured_claims is None:
+        fallback: dict[str, dict[str, set[str]]] = {}
+
+        def _fallback_merge(domain: str, claims: dict[str, set[str]]) -> None:
+            _merge_claims_into(fallback.setdefault(domain, _empty_claims()), claims)
+
+        if grounded_context:
+            for domain, segment in _iter_bound_segments(grounded_context, permitted):
+                _fallback_merge(domain, _extract_typed_claims(segment))
+        if locked_cards:
+            card_text = "\n".join(str(c) for c in locked_cards)
+            card_domains = _referenced_domains(card_text, permitted)
+            if not card_domains:
+                all_domains = list(_canonical_permitted_domains(permitted).keys())
+                if len(all_domains) == 1:
+                    card_domains = all_domains
+            if card_domains:
+                card_claims = _claims_from_card(card_text)
+                for domain in card_domains:
+                    _fallback_merge(domain, card_claims)
+        measured_claims = fallback
+
+    if locked_cards:
+        card_text = "\n".join(str(c) for c in locked_cards)
+        card_domains = _referenced_domains(card_text, permitted)
+        ref_domains = _referenced_domains(text, permitted)
+        if ref_domains:
+            target_domains = ref_domains
+        elif card_domains:
+            target_domains = card_domains
+        elif isinstance(measured_claims, dict) and measured_claims:
+            target_domains = [str(key).strip().lower() for key in measured_claims.keys()]
+        else:
+            target_domains = []
+        allowed = _empty_claims()
+        for domain in target_domains:
+            _merge_claims_into(allowed, _measured_entry(measured_claims, domain))
+        if any(claim not in allowed["prices"] for claim in extracted["prices"]):
+            return "", "ungrounded_price"
+        if any(claim not in allowed["scores"] for claim in extracted["scores"]):
+            return "", "ungrounded_score"
+        if any(claim not in allowed["priorities"] for claim in extracted["priorities"]):
+            return "", "ungrounded_priority"
+        return text, None
+
+    target_domains = _referenced_domains(text, permitted)
+    if not target_domains:
+        implicit = bool(_IMPLICIT_SITE_RE.search(text))
+        active_domain = active_site.get("domain") if isinstance(active_site, dict) else ""
+        if had_site_tool or (active_domain and implicit):
+            ident = last_tool_domain if (had_site_tool and last_tool_domain) else active_domain
+            domain = _resolve_permitted_domain(ident, permitted)
+            if not domain:
+                return _ungrounded_claims_notice(language), "ungrounded_site_claim"
+            target_domains = [domain]
+        else:
             return text, None
-        notice = (
-            "لا أستطيع ذكر أسعار أو درجات أو أولويات لموقع قبل جلب بياناته المقاسة. اطلب السؤال مرة أخرى أو استخدم /health أو /audit."
-            if language == "ar"
-            else "I can't state prices, scores, or priorities for a site without fetching its measured data first. Please ask again or run /health or /audit."
-        )
-        return notice, "ungrounded_site_claim"
+    allowed = _empty_claims()
+    for domain in target_domains:
+        _merge_claims_into(allowed, _measured_entry(measured_claims, domain))
+    if (
+        any(claim not in allowed["scores"] for claim in extracted["scores"])
+        or any(claim not in allowed["prices"] for claim in extracted["prices"])
+        or any(claim not in allowed["priorities"] for claim in extracted["priorities"])
+    ):
+        return _ungrounded_claims_notice(language), "ungrounded_site_claim"
     return text, None
 
 
@@ -434,6 +756,7 @@ def _get_site_data(
     language: str,
     locked_cards: list[str],
     seen_sections: set[tuple[str, str]],
+    locked_cards_by_domain: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     site_id = str(args.get("site_id") or "").strip()
     site = _pick_site(permitted, site_id)
@@ -471,6 +794,8 @@ def _get_site_data(
     card = composer.render_site_fact_card(context, fresh_sections, language, health_data=health_data)
     if card.strip():
         locked_cards.append(card)
+        if isinstance(locked_cards_by_domain, dict):
+            locked_cards_by_domain.setdefault(str(domain or "").strip().lower(), []).append(card)
     seen_sections.update((site_id, section) for section in fresh_sections)
     summary = composer.site_fact_summary(context, fresh_sections, language, health_data=health_data)
     summary.update({
@@ -564,11 +889,13 @@ def _execute_tool(
     allowed_commands: set[str],
     locked_cards: list[str],
     seen_sections: set[tuple[str, str]],
+    locked_cards_by_domain: dict[str, list[str]] | None = None,
 ) -> tuple[dict[str, Any] | None, BotResponse | None]:
     if name == "get_site_data":
         return _get_site_data(
             conn=conn, ctx=ctx, permitted=permitted, args=args, language=language,
             locked_cards=locked_cards, seen_sections=seen_sections,
+            locked_cards_by_domain=locked_cards_by_domain,
         ), None
     if name == "show_site_picker":
         return None, _show_site_picker(
@@ -795,6 +1122,8 @@ def run_agent(
 
     tools = _tool_definitions(include_picker=verified_chosen is None)
     locked_cards: list[str] = []
+    locked_cards_by_domain: dict[str, list[str]] = {}
+    site_tool_outputs: list[dict[str, Any]] = []
     seen_sections: set[tuple[str, str]] = set()
     tool_names: list[str] = []
     requested_sections: list[str] = []
@@ -835,6 +1164,9 @@ def run_agent(
 
     def _build_text_response(raw_content: str) -> BotResponse:
         nonlocal framing_blocked, fallback_used, fallback_reason
+        measured_claims = _build_measured_claims(
+            site_tool_outputs, locked_cards_by_domain, prompt_history, permitted,
+        )
         guarded_raw, block_reason = _guard_agent_framing(
             raw_content,
             language=language,
@@ -843,6 +1175,10 @@ def run_agent(
             prices_found=prices_found,
             permitted=permitted,
             grounded_context=grounded_context,
+            measured_claims=measured_claims,
+            had_site_tool=had_site_tool,
+            active_site=active_site,
+            last_tool_domain=last_tool_domain,
         )
         if block_reason:
             framing_blocked = block_reason
@@ -1013,6 +1349,7 @@ def run_agent(
                     name=name, args=args, conn=conn, ctx=ctx, permitted=permitted,
                     text=clean, language=language, domains=domains, allowed_commands=allowed_commands,
                     locked_cards=locked_cards, seen_sections=seen_sections,
+                    locked_cards_by_domain=locked_cards_by_domain,
                 )
             except Exception as exc:
                 log.warning("agent tool %s failed: %s", name, type(exc).__name__)
@@ -1026,6 +1363,11 @@ def run_agent(
                 had_site_tool = True
                 last_tool_site_id = str(tool_result.get("site_id") or "") or last_tool_site_id
                 last_tool_domain = str(tool_result.get("domain") or "") or last_tool_domain
+                site_tool_outputs.append({
+                    "domain": last_tool_domain,
+                    "site_id": last_tool_site_id,
+                    "result": tool_result,
+                })
                 call_sections = tool_result.get("requested_sections") or args.get("sections") or []
                 for section in call_sections:
                     norm_s = str(section).strip().lower()
