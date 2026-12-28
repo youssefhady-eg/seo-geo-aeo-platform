@@ -59,13 +59,28 @@ def _platform_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _is_redacted_placeholder(value) -> bool:
+    return isinstance(value, str) and strip_invisible(value).strip().lower() == "[redacted]"
+
+
+def _contains_redacted(value) -> bool:
+    if isinstance(value, str):
+        return _is_redacted_placeholder(value)
+    if isinstance(value, dict):
+        return any(_contains_redacted(k) or _contains_redacted(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_contains_redacted(v) for v in value)
+    return False
+
+
 def _clean_creds(value):
     if isinstance(value, list):
         return [_clean_creds(v) for v in value]
     if isinstance(value, dict):
         return {strip_invisible(str(k)): _clean_creds(v) for k, v in value.items()}
     if isinstance(value, str):
-        return strip_invisible(value)
+        cleaned = strip_invisible(value)
+        return "" if _is_redacted_placeholder(cleaned) else cleaned
     return value
 
 
@@ -89,6 +104,8 @@ def analyze_creds(platform: str, raw: str) -> dict[str, Any]:
             parsed = json.loads(value)
         except Exception:
             return {"kind": "invalid"}
+        if _contains_redacted(parsed):
+            return {"kind": "invalid"}
         parsed = _clean_creds(parsed)
         if not _usable_creds(parsed):
             return {"kind": "invalid"}
@@ -106,6 +123,8 @@ def analyze_creds(platform: str, raw: str) -> dict[str, Any]:
         creds = {"manager_token": manager.strip(), "access_token": access.strip(), "has_cms_write": True}
     else:
         creds = {"access_token": value, "has_cms_write": True}
+    if _contains_redacted(creds):
+        return {"kind": "invalid"}
     creds = _clean_creds(creds)
     if not _usable_creds(creds):
         return {"kind": "invalid"}

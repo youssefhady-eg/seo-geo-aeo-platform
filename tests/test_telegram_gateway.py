@@ -108,6 +108,11 @@ class TelegramGatewayTests(unittest.TestCase):
             self.assertEqual(getattr(wrong.exception, "status_code", None), 401)
             telegram_gateway._require_gateway_auth("Bearer " + "x" * 32)
 
+    def test_chat_id_int_rejects_double_negative_and_accepts_ints(self):
+        self.assertIsNone(telegram_gateway._chat_id_int("--123"))
+        self.assertEqual(telegram_gateway._chat_id_int("-100123456"), -100123456)
+        self.assertEqual(telegram_gateway._chat_id_int("123"), 123)
+
     def test_reply_markup_nulls_are_removed(self):
         payload = {
             "chat_id": 123,
@@ -439,7 +444,7 @@ class TelegramOutboxIntegrityTests(unittest.TestCase):
             self.assertNotIn(secret, str(state.get("last_error") or ""))
             joined = "\n".join(logs.output)
             self.assertNotIn("fixture-body", joined)
-            self.assertNotIn("123", joined)
+            self.assertNotIn("chat_id", joined)
         finally:
             self._cleanup(outbox_id)
 

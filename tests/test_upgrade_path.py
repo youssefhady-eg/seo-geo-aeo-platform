@@ -1,9 +1,11 @@
 """T1 upgrade-path tests: migration runner, startup schema check, savepoint reads."""
 from __future__ import annotations
 
+import io
 import sys
 import unittest
 import uuid
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -105,6 +107,86 @@ class UpgradePathTests(unittest.TestCase):
         self.assertIn("pg_advisory_lock", source)
         self.assertIn("pg_advisory_unlock", source)
         self.assertIn("conn.rollback()", source)
+
+    def test_baseline_refuses_missing_tables_and_records_without_sql(self):
+        from scripts import apply_migrations as am
+
+        class _FakeCursor:
+            def __init__(self, conn):
+                self.conn = conn
+                self._row = None
+                self._rows = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def execute(self, sql, params=None):
+                self.conn.executed.append((sql, params))
+                low = " ".join(str(sql).split()).lower()
+                self._row = None
+                self._rows = []
+                if low.startswith("select to_regclass('public.schema_migrations')"):
+                    self._row = (False,)
+                elif low.startswith("select version from schema_migrations"):
+                    self._rows = []
+
+            def fetchone(self):
+                return self._row
+
+            def fetchall(self):
+                return list(self._rows)
+
+            def close(self):
+                pass
+
+        class _FakeConn:
+            def __init__(self):
+                self.executed = []
+                self.committed = 0
+
+            def cursor(self):
+                return _FakeCursor(self)
+
+            def commit(self):
+                self.committed += 1
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pass
+
+        # Missing required table -> refuse before writing ledger.
+        conn_missing = _FakeConn()
+        out_missing = io.StringIO()
+        with mock.patch.object(am.psycopg2, "connect", return_value=conn_missing), \
+             mock.patch.object(am, "missing_required_tables", return_value=["bot_memories"]), \
+             redirect_stdout(out_missing):
+            rc_missing = am.main(["--baseline"])
+        self.assertEqual(rc_missing, 1)
+        self.assertIn("MISSING_TABLES bot_memories", out_missing.getvalue())
+        self.assertFalse(any("INSERT INTO schema_migrations" in str(sql) for sql, _ in conn_missing.executed))
+
+        # All required tables present -> record filenames only, execute zero migration SQL.
+        conn_ok = _FakeConn()
+        out_ok = io.StringIO()
+        discovered = am.discover_migrations()
+        with mock.patch.object(am.psycopg2, "connect", return_value=conn_ok), \
+             mock.patch.object(am, "missing_required_tables", return_value=[]), \
+             redirect_stdout(out_ok):
+            rc_ok = am.main(["--baseline"])
+        self.assertEqual(rc_ok, 0, out_ok.getvalue())
+        self.assertIn("APPLIED_SQL_COUNT 0", out_ok.getvalue())
+        insert_versions = [
+            params[0] for sql, params in conn_ok.executed
+            if "INSERT INTO schema_migrations" in str(sql) and params
+        ]
+        self.assertEqual(sorted(insert_versions), sorted(p.stem for p in discovered))
+        self.assertFalse(any("telegram_inbox" in str(sql) for sql, _ in conn_ok.executed if "CREATE TABLE" in str(sql)))
+        self.assertFalse(any("CREATE TABLE bot_sessions" in str(sql) for sql, _ in conn_ok.executed))
 
 
 if __name__ == "__main__":

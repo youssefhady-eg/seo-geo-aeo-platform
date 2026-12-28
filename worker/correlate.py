@@ -245,9 +245,8 @@ def score_health(signals: dict[str, Any]) -> dict[str, Any]:
         if schema_mismatch:
             schema = min(schema, 75.0)
             blockers.append(
-                f"schema_live_vs_brain_mismatch: brain_json_ld={brain_ld}/{brain_total}, "
-                f"live_schema_types={len(live_types)}{', aeo_probe_failed' if aeo_failed else ''} — "
-                "do not claim the site lacks JSON-LD"
+                f"schema_live_vs_brain_mismatch: brain_json_ld={brain_ld}/{brain_total} pages site-wide, "
+                f"homepage live_schema_types={len(live_types)}{', aeo_probe_failed' if aeo_failed else ''}"
             )
     elif aeo_failed:
         blockers.append("schema unverified: AEO probe failed and no Site Brain JSON-LD rows")

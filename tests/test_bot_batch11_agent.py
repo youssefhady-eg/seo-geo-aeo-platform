@@ -1390,6 +1390,59 @@ class AgentTests(unittest.TestCase):
                 self.assertIsNone(reason)
                 self.assertEqual(out, benign)
 
+    def test_27_egyptian_score_phrases_thousands_and_merge_continuation(self):
+        for phrase, expected in (
+            ("الـ CTA واخد 75", {"75"}),
+            ("الـ UX بـ 60", {"60"}),
+            ("الموبايل بـ 65", {"65"}),
+            ("والثقة بـ 50", {"50"}),
+            ("الموقع جايب 62", {"62"}),
+        ):
+            with self.subTest(phrase=phrase):
+                claims = agent._extract_typed_claims(phrase)
+                self.assertEqual(claims["scores"], expected, claims)
+
+        self.assertEqual(agent._extract_typed_claims("بـ 60 جنيه")["scores"], set())
+        self.assertEqual(agent._extract_typed_claims("في 60 دقيقة")["scores"], set())
+        self.assertEqual(agent._extract_typed_claims("1 200 EGP")["prices"], {"1200"})
+        self.assertEqual(
+            agent._extract_typed_claims("Plan costs EGP 60,000. 3 steps to fix")["prices"],
+            {"60000"},
+        )
+        self.assertEqual(agent._extract_typed_claims("Plan costs $500. 2 pages")["prices"], {"500"})
+        self.assertEqual(agent._extract_typed_claims("Price is EGP 1,250.50.")["prices"], {"1250.5"})
+
+        merged = agent._merge_continuation(
+            "1. First item\n22. Title about SEO for",
+            "22. Title about SEO for Shopify stores\n23. Next item",
+        )
+        self.assertIn("22. Title about SEO for Shopify stores", merged)
+        self.assertNotIn("22. Title about SEO for\n", merged)
+        self.assertIn("23. Next item", merged)
+
+    def test_28_guard_blocks_swapped_multi_site_scores(self):
+        permitted = self._t11_permitted()
+        measured = {
+            "alpha.example": {"scores": {"42"}, "prices": set(), "priorities": set()},
+            "beta.example": {"scores": {"68"}, "prices": set(), "priorities": set()},
+        }
+        _text, reason = agent._guard_agent_framing(
+            "alpha.example scored 68/100 and beta.example scored 42/100",
+            language="en", locked_cards=[], requested_sections=[],
+            prices_found=False, permitted=permitted, measured_claims=measured,
+        )
+        self.assertIsNotNone(reason)
+        self.assertEqual(reason, "ungrounded_site_claim")
+
+    def test_29_system_prompt_requires_not_measured_for_unmeasured_technical_properties(self):
+        prompt = agent._system_prompt([], None, language="en")
+        low = prompt.lower()
+        self.assertIn("not measured", low)
+        self.assertIn("مش مقاس", prompt)
+        self.assertIn('dir="rtl"', prompt)
+        self.assertIn("lang", prompt)
+        self.assertIn("<bdi>", prompt)
+
     def test_21_token_cap_exceeded_and_tool_call_trim_and_empty_markdown(self):
         # TokenCapExceededError returns localized quota message with fallback_reason=budget_exceeded.
         def _raise_cap(**kw):

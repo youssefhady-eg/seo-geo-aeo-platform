@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -130,8 +131,8 @@ def _db_connect():
 
 
 def _chat_id_int(chat_id: Any) -> int | None:
-    text = str(chat_id or "").lstrip("-")
-    return int(chat_id) if text.isdigit() else None
+    match = re.fullmatch(r"-?\d+", str(chat_id or "").strip())
+    return int(match.group(0)) if match else None
 
 
 def _insert_outbox_row(

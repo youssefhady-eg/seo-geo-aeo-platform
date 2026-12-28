@@ -100,6 +100,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--migrations-dir", default=str(MIGRATIONS_DIR))
     parser.add_argument("--check", action="store_true", help="Only verify required tables exist")
     parser.add_argument("--dry-run", action="store_true", help="List pending migrations without applying")
+    parser.add_argument("--baseline", action="store_true", help="Record existing migrations as applied without executing SQL")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     directory = Path(args.migrations_dir)
@@ -111,6 +112,23 @@ def main(argv: Iterable[str] | None = None) -> int:
             if missing:
                 print("MISSING_TABLES " + ",".join(missing))
                 return 1
+            print("REQUIRED_TABLES_OK " + ",".join(REQUIRED_TABLES))
+            return 0
+        if args.baseline:
+            missing = missing_required_tables(conn)
+            if missing:
+                print("MISSING_TABLES " + ",".join(missing))
+                return 1
+            ensure_tracking_table(conn)
+            with conn.cursor() as cur:
+                for path in files:
+                    cur.execute(
+                        "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING",
+                        (path.stem,),
+                    )
+            conn.commit()
+            print(f"BASELINE_COUNT {len(files)}")
+            print("APPLIED_SQL_COUNT 0")
             print("REQUIRED_TABLES_OK " + ",".join(REQUIRED_TABLES))
             return 0
 

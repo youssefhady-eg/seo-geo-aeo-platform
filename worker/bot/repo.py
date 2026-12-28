@@ -69,11 +69,41 @@ def extract_prices(text: str | None) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for match in PRICE_RE.finditer(strip_invisible(text or "")):
-        val = re.sub(r"\s+", " ", match.group(0)).strip()
+        val = re.sub(r"\s+", " ", match.group(0)).strip().rstrip(".,;:،").strip()
         if val and val.lower() not in seen:
             seen.add(val.lower())
             found.append(val)
     return found
+
+
+def get_latest_cro_audit(site_id: str, conn=None) -> dict[str, Any] | None:
+    """Return the latest stored valid CRO/UX audit row for a site (read-only)."""
+    if not site_id:
+        return None
+    with _cursor(conn) as cur:
+        cur.execute(
+            """
+            SELECT created_at, url, url_canonical, audit_status, overall_score,
+                   cta_score, ux_score, mobile_score, trust_score,
+                   dom_metrics, vision_findings, action_plan_md
+              FROM cro_ux_audits
+             WHERE site_id = %s::uuid AND audit_status = 'ok'
+             ORDER BY created_at DESC
+             LIMIT 1
+            """,
+            (str(site_id),),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    data = dict(row)
+    created_at = data.get("created_at")
+    data["created_at"] = created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or "")
+    if not isinstance(data.get("dom_metrics"), dict):
+        data["dom_metrics"] = {}
+    if not isinstance(data.get("vision_findings"), dict):
+        data["vision_findings"] = {}
+    return data
 
 
 def _cwv_status(lcp: Any, inp: Any, cls: Any) -> str:
@@ -872,6 +902,7 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
             SELECT url, title, meta_description, body_text, slug
               FROM site_brain_items
              WHERE site_id = %s::uuid AND COALESCE(slug,'') <> 'llms.txt'
+               AND COALESCE(asset_type, '') <> 'blog_post'
                AND (
                  COALESCE(title,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plan%%','%%package%%','%%cost%%','%%سعر%%','%%اسعار%%','%%أسعار%%','%%باقة%%','%%باقات%%'])
                  OR COALESCE(meta_description,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plan%%','%%package%%','%%سعر%%','%%اسعار%%','%%أسعار%%','%%باقة%%','%%باقات%%'])

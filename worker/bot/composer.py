@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import html
 import re
 from typing import Any
 
@@ -28,6 +29,22 @@ _PRICE_RE = re.compile(
 
 _CODE_SEGMENT_RE = re.compile(r"(<code\b[^>]*>.*?</code>)", re.I | re.S)
 _INVISIBLE_EXCEPT_ISOLATES_RE = re.compile(r"[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2065\u206A-\u206F\uFEFF]")
+
+
+def _esc_text(value: Any, max_len: int | None = None) -> str:
+    """Unescape pre-encoded DB/API text once, slice safely, then escape for Telegram HTML."""
+    text = html.unescape("" if value is None else str(value))
+    if max_len is not None:
+        text = text[:max_len]
+    return escape_html(text)
+
+
+def _soft_200_html_label(signal: Any) -> str:
+    if not isinstance(signal, dict):
+        return ""
+    if bool(signal.get("present")) or bool(signal.get("unverified")):
+        return ""
+    return ", soft-200 HTML" if str(signal.get("status")).strip() == "200" else ""
 
 
 def render_chunks(html_text: str | None, max_len: int = 3900) -> list[str]:
@@ -165,10 +182,12 @@ def format_audit_report(report: dict[str, Any] | None, domain: str | None = None
     lines.append(
         f"llms.txt: present={bool(llms.get('present'))}, status={escape_html(llms.get('status'))}, "
         f"unverified={bool(llms.get('unverified'))}, penalty_applied={int(llms.get('penalty_applied') or 0)}"
+        f"{_soft_200_html_label(llms)}"
     )
     lines.append(
         f"llms-full.txt: present={bool(llms_full.get('present'))}, status={escape_html(llms_full.get('status'))}, "
         f"unverified={bool(llms_full.get('unverified'))}, penalty_applied={int(llms_full.get('penalty_applied') or 0)}"
+        f"{_soft_200_html_label(llms_full)}"
     )
     js_shell = bool(r.get("js_shell_suspected"))
     if js_shell:
@@ -830,7 +849,7 @@ def _render_prices(ctx: dict[str, Any], site: dict[str, Any], reply_language: st
             prices = item.get("prices") or []
             title = str(item.get("title") or "").strip()
             url = str(item.get("url") or "").strip()
-            label = escape_html(title[:100]) if title else ("صفحة الأسعار" if ar else "Pricing page")
+            label = _esc_text(title, 100) if title else ("صفحة الأسعار" if ar else "Pricing page")
             lines.append(f"• {label}: <b>{escape_html(' · '.join(str(p) for p in prices[:8]))}</b>")
             if url:
                 lines.append(f"{'الرابط:' if ar else 'Link:'} {escape_html(url)}")
@@ -866,12 +885,12 @@ def _render_prices(ctx: dict[str, Any], site: dict[str, Any], reply_language: st
             if ar:
                 lines.append(
                     f"المحتوى بعد JavaScript [proxy] (HTML الخام ما زال غير مقروء لمحركات الذكاء الاصطناعي بدون JS): "
-                    f"{escape_html(snippet[:200])}"
+                    f"{_esc_text(snippet, 200)}"
                 )
             else:
                 lines.append(
                     f"Rendered DOM [proxy] (raw HTML still unreadable to non-JS AI crawlers): "
-                    f"{escape_html(snippet[:200])}"
+                    f"{_esc_text(snippet, 200)}"
                 )
     return lines
 
@@ -1069,6 +1088,7 @@ def compose_qa_reply(
 
 
 _FACT_SECTION_ORDER = ("prices", "issues", "cwv", "telemetry", "health")
+_FACT_SECTION_ALL = ("prices", "issues", "cwv", "telemetry", "health", "cro")
 
 
 def _normalize_fact_sections(sections) -> list[str]:
@@ -1077,7 +1097,91 @@ def _normalize_fact_sections(sections) -> list[str]:
     raw = [str(x or "").strip().lower() for x in (sections or [])]
     if "full" in raw or not raw:
         return list(_FACT_SECTION_ORDER)
-    return [name for name in _FACT_SECTION_ORDER if name in raw]
+    return [name for name in _FACT_SECTION_ALL if name in raw]
+
+
+def _cro_card_facts(cro: Any) -> dict[str, Any]:
+    data = cro if isinstance(cro, dict) else {}
+    dom = data.get("dom_metrics") if isinstance(data.get("dom_metrics"), dict) else {}
+    desktop = dom.get("desktop") if isinstance(dom.get("desktop"), dict) else {}
+    mobile = dom.get("mobile") if isinstance(dom.get("mobile"), dict) else {}
+
+    def _first(key: str) -> Any:
+        value = desktop.get(key)
+        if value is None or value == "":
+            value = mobile.get(key)
+        return value
+
+    created_at = data.get("created_at")
+    if hasattr(created_at, "astimezone"):
+        try:
+            from datetime import timezone
+            ts = created_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        except Exception:
+            ts = str(created_at)
+    else:
+        ts = str(created_at or "")
+    findings: list[dict[str, str]] = []
+    vf = data.get("vision_findings")
+    if isinstance(vf, dict):
+        for sev, key in (("P0", "p0_critical"), ("P1", "p1_high"), ("P2", "p2_medium")):
+            for item in (vf.get(key) or [])[:3]:
+                if isinstance(item, dict):
+                    title = str(item.get("title") or item.get("issue") or item.get("finding") or "").strip()
+                    fix = str(item.get("fix") or "").strip()
+                else:
+                    title, fix = str(item).strip(), ""
+                if title:
+                    findings.append({"severity": sev, "title": title[:140], "fix": fix[:200]})
+    elif isinstance(vf, list):
+        for item in vf[:3]:
+            if isinstance(item, dict):
+                title = str(item.get("title") or item.get("issue") or item.get("finding") or "").strip()
+                if title:
+                    findings.append({"severity": str(item.get("severity") or "P2")[:4], "title": title[:140], "fix": ""})
+    return {
+        "created_at": ts,
+        "overall_score": data.get("overall_score"),
+        "cta_score": data.get("cta_score"),
+        "ux_score": data.get("ux_score"),
+        "mobile_score": data.get("mobile_score"),
+        "trust_score": data.get("trust_score"),
+        "telemetry_mode": str(_first("telemetry_mode") or "unknown"),
+        "h1_text": str(_first("h1_text") or ""),
+        "images_missing_alt": _first("images_missing_alt"),
+        "findings": findings[:3],
+    }
+
+
+def _render_cro(context: dict[str, Any], reply_language: str) -> list[str]:
+    ar = reply_language == "ar"
+    cro = context.get("cro_audit") if isinstance(context.get("cro_audit"), dict) else None
+    header = "تدقيق CRO / UX" if ar else "CRO / UX Audit"
+    if not cro:
+        return [
+            f"<b>{header}</b>",
+            "مش مقاس — لا يوجد تقرير CRO / UX محفوظ لهذا الموقع."
+            if ar
+            else "CRO / UX Audit: not measured — no stored CRO/UX audit for this site.",
+        ]
+    facts = _cro_card_facts(cro)
+    lines = [f"<b>{header}</b>", f"Measured at: {escape_html(facts['created_at'])}" if not ar else f"وقت القياس: {escape_html(facts['created_at'])}"]
+    lines.append(
+        f"Overall: <b>{escape_html(facts['overall_score'])}/100</b> · CTA {escape_html(facts['cta_score'])} · "
+        f"UX {escape_html(facts['ux_score'])} · Mobile {escape_html(facts['mobile_score'])} · "
+        f"Trust {escape_html(facts['trust_score'])}"
+    )
+    lines.append(
+        f"Telemetry: {escape_html(facts['telemetry_mode'])} · H1: {_esc_text(facts['h1_text'] or 'missing')} · "
+        f"Images missing alt: {escape_html(facts['images_missing_alt'])}"
+    )
+    if facts["findings"]:
+        for item in facts["findings"][:3]:
+            line = f"• {escape_html(item['severity'])} — {_esc_text(item['title'])}"
+            if item.get("fix"):
+                line += f": {_esc_text(item['fix'])}"
+            lines.append(line)
+    return lines
 
 
 def render_site_fact_card(
@@ -1110,6 +1214,9 @@ def render_site_fact_card(
     if "telemetry" in requested:
         lines.append("")
         lines.extend(_render_telemetry(telemetry, reply_language, provenance=context.get("provenance")))
+    if "cro" in requested:
+        lines.append("")
+        lines.extend(_render_cro(context, reply_language))
     if "health" in requested:
         lines.append("")
         if isinstance(health_data, dict) and health_data:
@@ -1222,6 +1329,13 @@ def site_fact_summary(
             "coverage_pct": h.get("coverage_pct"),
             "blockers": [str(b)[:160] for b in (h.get("blockers") or [])[:6]],
         }
+    if "cro" in requested:
+        cro = context.get("cro_audit") if isinstance(context.get("cro_audit"), dict) else None
+        if cro:
+            facts = _cro_card_facts(cro)
+            summary["cro"] = {"available": True, **facts}
+        else:
+            summary["cro"] = {"available": False, "status": "not_measured"}
     return summary
 
 

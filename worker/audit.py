@@ -26,6 +26,111 @@ _PRIORITY_LINK_RE = re.compile(
 _SKIP_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css", ".js", ".pdf", ".zip", ".xml")
 
 
+class _RtlStructureParser(HTMLParser):
+    """Collect html/body/main/article attrs and paragraph/list blocks for RTL checks."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.elements: dict[str, dict[str, str]] = {}
+        self.text_parts: list[str] = []
+        self.blocks: list[dict[str, Any]] = []
+        self._blocks: list[dict[str, Any]] = []
+        self._skip = 0
+
+    @staticmethod
+    def _protected(attrs: dict[str, str]) -> bool:
+        return str(attrs.get("dir") or "").strip().lower() in ("ltr", "auto")
+
+    def handle_starttag(self, tag, attrs):
+        tag_low = str(tag or "").lower()
+        a = {str(k).lower(): (v or "") for k, v in attrs}
+        if tag_low in ("html", "body", "main", "article"):
+            self.elements.setdefault(tag_low, a)
+        if tag_low in _SKIP_TAGS:
+            self._skip += 1
+            return
+        if self._skip:
+            return
+        if tag_low in ("p", "li", "blockquote", "td", "th"):
+            block = {"tag": tag_low, "text": [], "protected": self._protected(a)}
+            self.blocks.append(block)
+            self._blocks.append(block)
+        elif self._blocks and (tag_low == "bdi" or self._protected(a)):
+            for block in self._blocks:
+                block["protected"] = True
+        elif tag_low == "bdi":
+            # bdi outside p/li still marks the enclosing flow; ignore block scope.
+            pass
+
+    def handle_endtag(self, tag):
+        tag_low = str(tag or "").lower()
+        if tag_low in _SKIP_TAGS:
+            self._skip = max(0, self._skip - 1)
+            return
+        if self._skip:
+            return
+        if self._blocks and self._blocks[-1]["tag"] == tag_low:
+            self._blocks.pop()
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        self.text_parts.append(data)
+        for block in self._blocks:
+            block["text"].append(data)
+
+
+def check_rtl_direction(html: str) -> dict[str, Any]:
+    """Pure informational RTL/bidi markup check (does not affect AEO surface scoring)."""
+    parser = _RtlStructureParser()
+    try:
+        parser.feed(str(html or ""))
+        parser.close()
+    except Exception:
+        pass
+    text = " ".join(part for part in parser.text_parts if part)
+    ar_chars = len(re.findall(r"[\u0600-\u06FF]", text))
+    latin_chars = len(re.findall(r"[A-Za-z]", text))
+    total = ar_chars + latin_chars
+    arabic_ratio = (ar_chars / total) if total else 0.0
+    arabic_heavy = arabic_ratio >= 0.40
+    has_rtl = any(str(parser.elements.get(tag, {}).get("dir") or "").strip().lower() == "rtl"
+                  for tag in ("html", "body", "main", "article"))
+    elements = {}
+    for tag in ("html", "body", "main", "article"):
+        attrs = parser.elements.get(tag)
+        elements[tag] = {
+            "present": attrs is not None,
+            "dir": str(attrs.get("dir") if attrs and attrs.get("dir") else "missing"),
+            "lang": str(attrs.get("lang") if attrs and attrs.get("lang") else "missing"),
+        }
+    mixed_blocks = 0
+    unprotected_mixed = 0
+    for block in parser.blocks:
+        block_text = " ".join(block.get("text") or [])
+        has_ar = bool(re.search(r"[\u0600-\u06FF]", block_text))
+        has_latin = bool(re.search(r"[A-Za-z]{2,}", block_text))
+        if has_ar and has_latin:
+            mixed_blocks += 1
+            if not block.get("protected"):
+                unprotected_mixed += 1
+    flags = {
+        "arabic_content_missing_rtl": bool(arabic_heavy and not has_rtl),
+        "arabic_mixed_bidi_unprotected": bool(arabic_heavy and unprotected_mixed > 0),
+    }
+    return {
+        "arabic_chars": ar_chars,
+        "latin_chars": latin_chars,
+        "arabic_ratio": round(arabic_ratio, 4),
+        "arabic_heavy": arabic_heavy,
+        "elements": elements,
+        "mixed_blocks": mixed_blocks,
+        "unprotected_mixed_blocks": unprotected_mixed,
+        **flags,
+        "flags": flags,
+    }
+
+
 class _SeoParser(HTMLParser):
     """Attribute-order-independent extraction of title/meta/canonical/robots/H1/hreflang/JSON-LD."""
 
