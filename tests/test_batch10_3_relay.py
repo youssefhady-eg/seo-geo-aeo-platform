@@ -31,8 +31,8 @@ class ThinRelayStructureTests(unittest.TestCase):
         self.nodes = {n["name"]: n for n in self.wf["nodes"]}
 
     def test_node_count_and_identity(self):
-        self.assertLessEqual(len(self.wf["nodes"]), 20)
-        self.assertEqual(len(self.wf["nodes"]), 20)
+        self.assertLessEqual(len(self.wf["nodes"]), 21)
+        self.assertEqual(len(self.wf["nodes"]), 21)
         self.assertEqual(self.wf.get("id"), "OcIwli4L2eladdx5")
         self.assertEqual(self.wf.get("settings", {}).get("errorWorkflow"), "wX0cKTsouWMEVztS")
         trigger = self.nodes["Telegram Chat & Callback Trigger"]
@@ -45,7 +45,7 @@ class ThinRelayStructureTests(unittest.TestCase):
 
     def test_required_nodes_and_connections(self):
         required = {
-            "Telegram Chat & Callback Trigger", "Normalize Update", "Call Worker /bot/handle",
+            "Telegram Chat & Callback Trigger", "Normalize Update", "Respond 200", "Call Worker /bot/handle",
             "Validate Worker Response", "Has Answer?", "Answer Callback Query", "Prepare Reply",
             "Has Reply Chunks?", "Send Reply Chunks", "Prepare Actions", "Is Worker Action?",
             "Call Worker Action", "Call N8N Webhook Action", "Build Action Results",
@@ -54,7 +54,8 @@ class ThinRelayStructureTests(unittest.TestCase):
         }
         self.assertEqual(set(self.nodes), required)
         self.assertEqual(_targets(self.wf, "Telegram Chat & Callback Trigger"), ["Normalize Update"])
-        self.assertEqual(_targets(self.wf, "Normalize Update"), ["Call Worker /bot/handle"])
+        self.assertEqual(_targets(self.wf, "Normalize Update"), ["Respond 200"])
+        self.assertEqual(_targets(self.wf, "Respond 200"), ["Call Worker /bot/handle"])
         self.assertEqual(_targets(self.wf, "Call Worker /bot/handle"), ["Validate Worker Response"])
         self.assertEqual(_targets(self.wf, "Validate Worker Response"), ["Has Answer?"])
         self.assertEqual(_targets(self.wf, "Has Answer?", 0), ["Answer Callback Query"])

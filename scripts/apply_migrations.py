@@ -15,7 +15,7 @@ import psycopg2
 
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS_DIR = ROOT / "db" / "migrations"
-REQUIRED_TABLES = ("bot_sessions", "bot_memories", "telegram_outbox", "cro_ux_audits")
+REQUIRED_TABLES = ("bot_sessions", "bot_memories", "telegram_outbox", "telegram_inbox", "cro_ux_audits")
 MIGRATION_LOCK_KEY = "seo-geo-aeo-platform:migrations"
 
 

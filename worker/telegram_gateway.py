@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict
 
-from worker.bot.sanitize import redact_secrets
+from worker.bot.sanitize import redact_json, redact_secrets
 from worker.telegram_api import TelegramAPI, TelegramAPIError
 from worker.telegram_poller import (
     DEFAULT_MAX_POISON_ATTEMPTS,
@@ -44,6 +44,10 @@ log = logging.getLogger("worker.telegram_gateway")
 POLL_TIMEOUT = max(1, int(os.environ.get("TELEGRAM_POLL_TIMEOUT", "30")))
 OUTBOX_INTERVAL = max(1.0, float(os.environ.get("TELEGRAM_OUTBOX_INTERVAL", "5")))
 OUTBOX_MAX_ATTEMPTS = max(1, int(os.environ.get("TELEGRAM_OUTBOX_MAX_ATTEMPTS", "10")))
+INBOX_LEASE_SECONDS = 180
+INBOX_INITIAL_DELAY_SECONDS = 30
+INBOX_MAX_ATTEMPTS = max(1, int(os.environ.get("TELEGRAM_INBOX_MAX_ATTEMPTS", "5")))
+INBOX_INTERVAL = max(1.0, float(os.environ.get("TELEGRAM_INBOX_INTERVAL", "5")))
 MAX_POISON_ATTEMPTS = max(1, int(os.environ.get("TELEGRAM_MAX_POISON_ATTEMPTS", str(DEFAULT_MAX_POISON_ATTEMPTS))))
 
 _stop_event = threading.Event()
@@ -151,6 +155,73 @@ def _insert_outbox_row(
 
 def _enqueue(kind: str, payload: dict[str, Any], chat_id: int | None = None) -> str:
     return _insert_outbox_row(kind, payload, chat_id)
+
+
+def _inbox_record_incoming(update: dict[str, Any]) -> str:
+    """Durably persist a redacted inbound update before forwarding it to n8n."""
+    update_id = update.get("update_id")
+    if not isinstance(update_id, int):
+        raise ValueError("invalid update_id")
+    payload = redact_json(update)
+    with _db_connect() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "INSERT INTO telegram_inbox (source, update_id, payload, next_attempt_at) "
+                "VALUES ('telegram', %s, %s::jsonb, NOW() + (%s * INTERVAL '1 second')) "
+                "ON CONFLICT (source, update_id) DO NOTHING "
+                "RETURNING id, status",
+                (update_id, json.dumps(payload, ensure_ascii=False), INBOX_INITIAL_DELAY_SECONDS),
+            )
+            row = cur.fetchone()
+            if row is None:
+                cur.execute(
+                    "SELECT id, status FROM telegram_inbox WHERE source = 'telegram' AND update_id = %s",
+                    (update_id,),
+                )
+                row = cur.fetchone()
+        conn.commit()
+    return str((row or {}).get("status") or "pending")
+
+
+def _inbox_mark_processing(update_id: int) -> None:
+    with _db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE telegram_inbox SET status = 'processing', attempts = attempts + 1, "
+                "next_attempt_at = NOW() + (%s * INTERVAL '1 second'), last_error = NULL "
+                "WHERE source = 'telegram' AND update_id = %s AND status = 'pending'",
+                (INBOX_LEASE_SECONDS, int(update_id)),
+            )
+        conn.commit()
+
+
+def _inbox_mark_failure(
+    update_id: int,
+    outcome: str,
+    error: str,
+    *,
+    poison_dead: bool = False,
+    poison_attempts: int = 0,
+    delay_seconds: float = 5.0,
+) -> None:
+    clean_error = redact_secrets(str(error or "forward failed"))[:500]
+    with _db_connect() as conn:
+        with conn.cursor() as cur:
+            if poison_dead:
+                cur.execute(
+                    "UPDATE telegram_inbox SET status = 'failed', attempts = GREATEST(attempts, %s), "
+                    "last_error = %s, processed_at = COALESCE(processed_at, NOW()), next_attempt_at = NOW() "
+                    "WHERE source = 'telegram' AND update_id = %s AND status <> 'done'",
+                    (int(poison_attempts or 0), clean_error, int(update_id)),
+                )
+            else:
+                cur.execute(
+                    "UPDATE telegram_inbox SET status = 'pending', last_error = %s, "
+                    "next_attempt_at = NOW() + (%s * INTERVAL '1 second') "
+                    "WHERE source = 'telegram' AND update_id = %s AND status IN ('pending', 'processing')",
+                    (clean_error, max(0.0, float(delay_seconds)), int(update_id)),
+                )
+        conn.commit()
 
 
 def _clean_nulls(value: Any) -> Any:
@@ -362,27 +433,60 @@ def _poll_loop() -> None:
             update_id = update.get("update_id")
             if not isinstance(update_id, int) or update_id < offset:
                 continue
+            try:
+                inbox_status = _inbox_record_incoming(update)
+            except Exception as exc:
+                log.warning("telegram inbox persist failed for update %s: %s", update_id, type(exc).__name__)
+                tracker.record_forward_failure(OUTCOME_HOLD_TRANSIENT, None, type(exc).__name__)
+                _sync_tracker_state(tracker)
+                _stop_event.wait(backoff_delay(tracker.consecutive_forward_failures))
+                hold = True
+                break
+            if inbox_status in ("done", "failed"):
+                offset = update_id + 1
+                continue
             hold = False
             while not _stop_event.is_set():
                 outcome, status_code, error_name = _forward_update(update)
                 if outcome == OUTCOME_OK:
+                    try:
+                        _inbox_mark_processing(update_id)
+                    except Exception as exc:
+                        log.warning("telegram inbox mark processing failed for update %s: %s", update_id, type(exc).__name__)
                     tracker.record_forward_ok()
                     _sync_tracker_state(tracker)
                     offset = update_id + 1
                     break
                 tracker.record_forward_failure(outcome, status_code, error_name)
                 _sync_tracker_state(tracker)
+                safe_error = _safe_forward_error(outcome, status_code, error_name)
                 if outcome == OUTCOME_POISON:
                     dead, attempts = tracker.record_poison_attempt(update_id, status_code, outcome)
                     _sync_tracker_state(tracker)
                     if dead:
+                        try:
+                            _inbox_mark_failure(
+                                update_id, outcome, safe_error,
+                                poison_dead=True, poison_attempts=attempts,
+                            )
+                        except Exception as exc:
+                            log.warning("telegram inbox mark failed failed for update %s: %s", update_id, type(exc).__name__)
                         offset = update_id + 1
                         break
-                    if _stop_event.wait(backoff_delay(attempts)):
+                    wait_for = backoff_delay(attempts)
+                    try:
+                        _inbox_mark_failure(update_id, outcome, safe_error, delay_seconds=wait_for)
+                    except Exception as exc:
+                        log.warning("telegram inbox mark retry failed for update %s: %s", update_id, type(exc).__name__)
+                    if _stop_event.wait(wait_for):
                         hold = True
                         break
                     continue
                 delay = backoff_delay(tracker.consecutive_forward_failures)
+                try:
+                    _inbox_mark_failure(update_id, outcome, safe_error, delay_seconds=delay)
+                except Exception as exc:
+                    log.warning("telegram inbox mark retry failed for update %s: %s", update_id, type(exc).__name__)
                 _stop_event.wait(delay)
                 hold = True
                 break
@@ -442,6 +546,99 @@ def _drain_outbox_once() -> None:
         conn.commit()
 
 
+def _drain_inbox_once() -> None:
+    with _db_connect() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                UPDATE telegram_inbox
+                   SET status = 'failed',
+                       last_error = 'max attempts exhausted (lease expired)',
+                       processed_at = COALESCE(processed_at, NOW()),
+                       next_attempt_at = NOW()
+                 WHERE status IN ('pending', 'processing')
+                   AND next_attempt_at <= NOW()
+                   AND attempts >= %s
+                RETURNING id, source, update_id, attempts
+                """,
+                (INBOX_MAX_ATTEMPTS,),
+            )
+            exhausted = [dict(row) for row in cur.fetchall()]
+        conn.commit()
+    for row in exhausted:
+        log.error(
+            "telegram inbox row failed: inbox_id=%s source=%s update_id=%s attempts=%s error=max attempts exhausted (lease expired)",
+            row["id"], row.get("source"), row.get("update_id"), row.get("attempts"),
+        )
+
+    with _db_connect() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT id, source, update_id, payload, attempts
+                  FROM telegram_inbox
+                 WHERE status IN ('pending', 'processing')
+                   AND next_attempt_at <= NOW()
+                   AND attempts < %s
+                 ORDER BY created_at
+                 LIMIT 10
+                FOR UPDATE SKIP LOCKED
+                """,
+                (INBOX_MAX_ATTEMPTS,),
+            )
+            rows = [dict(row) for row in cur.fetchall()]
+            for row in rows:
+                cur.execute(
+                    "UPDATE telegram_inbox SET status = 'processing', attempts = attempts + 1, "
+                    "next_attempt_at = NOW() + (%s * INTERVAL '1 second'), last_error = NULL "
+                    "WHERE id = %s",
+                    (INBOX_LEASE_SECONDS, row["id"]),
+                )
+        conn.commit()
+
+    for row in rows:
+        attempts = int(row.get("attempts") or 0) + 1
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        outcome, status_code, error_name = _forward_update(payload)
+        if outcome == OUTCOME_OK:
+            continue
+        error = _safe_forward_error(outcome, status_code, error_name)
+        if attempts >= INBOX_MAX_ATTEMPTS:
+            with _db_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE telegram_inbox SET status = 'failed', attempts = %s, last_error = %s, "
+                        "processed_at = COALESCE(processed_at, NOW()), next_attempt_at = NOW() "
+                        "WHERE id = %s AND status IN ('pending', 'processing')",
+                        (attempts, error, row["id"]),
+                    )
+                conn.commit()
+            log.error(
+                "telegram inbox row failed: inbox_id=%s source=%s update_id=%s attempts=%s error=%s",
+                row["id"], row.get("source"), row.get("update_id"), attempts, error[:300],
+            )
+        else:
+            delay = min(300, 5 * (2 ** min(attempts, 6)))
+            with _db_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE telegram_inbox SET status = 'pending', attempts = %s, last_error = %s, "
+                        "next_attempt_at = NOW() + (%s * INTERVAL '1 second') WHERE id = %s "
+                        "AND status IN ('pending', 'processing')",
+                        (attempts, error, delay, row["id"]),
+                    )
+                conn.commit()
+
+
+def _inbox_loop() -> None:
+    while not _stop_event.is_set():
+        try:
+            _drain_inbox_once()
+        except Exception as exc:
+            log.warning("Telegram inbox drain failed: %s", type(exc).__name__)
+        _stop_event.wait(INBOX_INTERVAL)
+
+
 def _outbox_loop() -> None:
     while not _stop_event.is_set():
         try:
@@ -456,6 +653,7 @@ async def _lifespan(app: FastAPI):
     _stop_event.clear()
     threads = [
         threading.Thread(target=_poll_loop, name="telegram-poll", daemon=True),
+        threading.Thread(target=_inbox_loop, name="telegram-inbox", daemon=True),
         threading.Thread(target=_outbox_loop, name="telegram-outbox", daemon=True),
     ]
     for thread in threads:
@@ -484,10 +682,23 @@ def health() -> dict[str, Any]:
                 result["outbox_pending"] = int(row.get("pending") or 0)
                 result["outbox_failed"] = int(row.get("failed") or 0)
                 result["outbox_failed_recent"] = int(row.get("failed_recent") or 0)
+                cur.execute(
+                    "SELECT COUNT(*) FILTER (WHERE status = 'pending') AS inbox_pending, "
+                    "COUNT(*) FILTER (WHERE status = 'processing') AS inbox_processing, "
+                    "COUNT(*) FILTER (WHERE status = 'failed' AND COALESCE(processed_at, created_at) >= NOW() - INTERVAL '1 hour') AS inbox_failed_recent "
+                    "FROM telegram_inbox"
+                )
+                irow = cur.fetchone() or {}
+                result["inbox_pending"] = int(irow.get("inbox_pending") or 0)
+                result["inbox_processing"] = int(irow.get("inbox_processing") or 0)
+                result["inbox_failed_recent"] = int(irow.get("inbox_failed_recent") or 0)
     except Exception:
         result["outbox_pending"] = None
         result["outbox_failed"] = None
         result["outbox_failed_recent"] = None
+        result["inbox_pending"] = None
+        result["inbox_processing"] = None
+        result["inbox_failed_recent"] = None
     return result
 
 

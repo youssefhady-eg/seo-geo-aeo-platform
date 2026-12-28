@@ -21,7 +21,7 @@ def load(name):
 
 def _wf09_is_legacy():
     wf = load("09_telegram_site_brain_chat.json")
-    return len(wf.get("nodes", [])) > 20 or any(n.get("name") == "Load Site Brain Q&A Context" for n in wf.get("nodes", []))
+    return any(n.get("name") == "Load Site Brain Q&A Context" for n in wf.get("nodes", []))
 
 
 def nodes_by_name(wf):
@@ -126,7 +126,15 @@ def test_wf09_gateway_send_nodes_surface_http_errors_without_redundant_retry():
     wf = load("09_telegram_site_brain_chat.json")
     nodes = nodes_by_name(wf)
     webhook = next(n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.webhook")
-    assert webhook["parameters"]["responseMode"] == "onReceived"
+    assert webhook["parameters"]["responseMode"] == "responseNode"
+    respond = nodes["Respond 200"]
+    assert respond["type"] == "n8n-nodes-base.respondToWebhook"
+    assert respond["typeVersion"] == 1.5
+    assert respond["parameters"]["respondWith"] == "json"
+    assert respond["parameters"]["options"]["responseCode"] == 200
+    assert targets(wf, "Normalize Update") == ["Respond 200"]
+    assert targets(wf, "Respond 200") == ["Call Worker /bot/handle"]
+    assert not any(n["type"] == "n8n-nodes-base.postgres" for n in wf["nodes"])
     for name in ("Answer Callback Query", "Send Reply Chunks", "Send Continuation Chunks"):
         node = nodes[name]
         params = node["parameters"]
@@ -134,6 +142,15 @@ def test_wf09_gateway_send_nodes_surface_http_errors_without_redundant_retry():
         assert node.get("onError") == "continueRegularOutput", name
         assert not node.get("retryOnFail"), name
         assert "maxTries" not in node and "waitBetweenTries" not in node, name
+
+
+def test_wf10_needs_a_human_surfaces_telegram_inbox_counts():
+    wf = load("10_reconcile_stuck_items.json")
+    js = nodes_by_name(wf)["Needs a Human?"]["parameters"]["jsCode"]
+    assert "telegram_inbox_failed_recent" in js
+    assert "telegram_inbox_stale" in js
+    assert "payload" not in js.lower()
+    assert "chat_id" not in js.lower()
 
 
 def test_compose_mounts_every_migration_and_isolates_the_extractor_token():

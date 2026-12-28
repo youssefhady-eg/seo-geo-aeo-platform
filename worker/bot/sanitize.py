@@ -191,6 +191,19 @@ def clean_aliases(raw_list, max_count: int = 20, max_len: int = 60) -> list[str]
     return cleaned
 
 
+def redact_json(value):
+    """Recursively redact secret strings in JSON-like dicts/lists; leave ints/bools/nulls intact."""
+    if isinstance(value, dict):
+        return {redact_secrets(str(k)): redact_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_json(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_json(item) for item in value)
+    if isinstance(value, str):
+        return redact_secrets(value)
+    return value
+
+
 __all__ = [
     "INVISIBLE_RE",
     "clean_aliases",
@@ -198,6 +211,7 @@ __all__ = [
     "fold_arabic",
     "normalize_alias_text",
     "normalize_domain",
+    "redact_json",
     "redact_secrets",
     "strip_bot_mention",
     "strip_invisible",

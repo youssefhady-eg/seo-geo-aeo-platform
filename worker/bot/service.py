@@ -339,10 +339,16 @@ def handle_update(req: BotHandleRequest, conn=None) -> BotResponse:
     source = req.source or "telegram"
     prefix = _SOURCE_PREFIX.get(source, "tg")
     key = f"{prefix}:{int(req.update_id)}"
+    inbox_source = str(source)
+    inbox_update_id = int(req.update_id)
     own = conn is None
     c = psycopg2.connect("") if own else conn
     claimed = False
     try:
+        if state.get_inbox_status(c, inbox_source, inbox_update_id) == "done":
+            if own:
+                c.commit()
+            return BotResponse(request_id=request_id)
         if not state.claim_dedupe(c, key):
             if own:
                 c.commit()
@@ -353,18 +359,27 @@ def handle_update(req: BotHandleRequest, conn=None) -> BotResponse:
             c.commit()
         resp = _handle_update_impl(c, req, request_id)
         state.mark_dedupe_done(c, key)
+        state.mark_inbox_done(c, inbox_source, inbox_update_id)
         if own:
             c.commit()
         return resp
-    except Exception:
+    except Exception as exc:
         if own:
             c.rollback()
-            if claimed:
-                try:
-                    state.release_dedupe(c, key)
+        if claimed:
+            try:
+                state.release_dedupe(c, key)
+                state.mark_inbox_retry_or_failed(
+                    c, inbox_source, inbox_update_id, f"{type(exc).__name__}: {exc}",
+                )
+                if own:
                     c.commit()
-                except Exception:
-                    pass
+            except Exception:
+                if own:
+                    try:
+                        c.rollback()
+                    except Exception:
+                        pass
         raise
     finally:
         if own:

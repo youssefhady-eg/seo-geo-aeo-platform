@@ -6,7 +6,7 @@
       "parameters": {
         "httpMethod": "POST",
         "path": "260c772b-b3a3-4b72-947e-c5090cc75e69/webhook",
-        "responseMode": "onReceived",
+        "responseMode": "responseNode",
         "authentication": "headerAuth",
         "options": {}
       },
@@ -36,6 +36,23 @@
       "typeVersion": 2,
       "position": [
         420,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, accepted: true, update_id: $json.update_id } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "relay_02b_respond_200",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        530,
         320
       ]
     },
@@ -531,6 +548,17 @@
       ]
     },
     "Normalize Update": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 200": {
       "main": [
         [
           {

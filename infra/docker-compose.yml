@@ -40,6 +40,7 @@
       - ../db/migrations/024_reporting_alerts.sql:/docker-entrypoint-initdb.d/27_mig_024_reporting_alerts.sql:ro
       - ../db/migrations/025_telegram_outbox.sql:/docker-entrypoint-initdb.d/28_mig_025_telegram_outbox.sql:ro
       - ../db/migrations/026_bot_memories.sql:/docker-entrypoint-initdb.d/29_mig_026_bot_memories.sql:ro
+      - ../db/migrations/027_telegram_inbox.sql:/docker-entrypoint-initdb.d/30_mig_027_telegram_inbox.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:

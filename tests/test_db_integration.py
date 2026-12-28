@@ -226,6 +226,49 @@ def test_reconcile_reports_only_recent_failed_outbox_rows(env):
 
 
 
+def test_reconcile_reports_inbox_and_prunes_done_rows(env):
+    ids = []
+    try:
+        env.cur.execute("DELETE FROM telegram_inbox")
+        old_done = env.one(
+            "INSERT INTO telegram_inbox (source, update_id, payload, status, attempts, processed_at, created_at, next_attempt_at) "
+            "VALUES ('telegram', 991100000500001, '{\"secret\":\"old\"}'::jsonb, 'done', 1, NOW() - interval '8 days', NOW() - interval '8 days', NOW()) RETURNING id::text"
+        )
+        recent_done = env.one(
+            "INSERT INTO telegram_inbox (source, update_id, payload, status, attempts, processed_at, created_at, next_attempt_at) "
+            "VALUES ('telegram', 991100000500002, '{\"x\":1}'::jsonb, 'done', 1, NOW() - interval '1 hour', NOW() - interval '1 hour', NOW()) RETURNING id::text"
+        )
+        failed_recent = env.one(
+            "INSERT INTO telegram_inbox (source, update_id, payload, status, attempts, last_error, created_at, next_attempt_at) "
+            "VALUES ('telegram', 991100000500003, '{\"x\":2}'::jsonb, 'failed', 5, 'HTTP 400', NOW(), NOW()) RETURNING id::text"
+        )
+        failed_old = env.one(
+            "INSERT INTO telegram_inbox (source, update_id, payload, status, attempts, last_error, created_at, next_attempt_at) "
+            "VALUES ('telegram', 991100000500004, '{\"x\":3}'::jsonb, 'failed', 5, 'HTTP 400', NOW() - interval '2 days', NOW() - interval '2 days') RETURNING id::text"
+        )
+        stale_pending = env.one(
+            "INSERT INTO telegram_inbox (source, update_id, payload, status, attempts, created_at, next_attempt_at) "
+            "VALUES ('telegram', 991100000500005, '{}'::jsonb, 'pending', 0, NOW() - interval '10 minutes', NOW() - interval '10 minutes') RETURNING id::text"
+        )
+        future_pending = env.one(
+            "INSERT INTO telegram_inbox (source, update_id, payload, status, attempts, created_at, next_attempt_at) "
+            "VALUES ('telegram', 991100000500006, '{}'::jsonb, 'pending', 0, NOW(), NOW() + interval '10 minutes') RETURNING id::text"
+        )
+        ids = [old_done, recent_done, failed_recent, failed_old, stale_pending, future_pending]
+        out = env.client.post("/reconcile", headers=HDR).json()
+        assert out["telegram_inbox_failed_recent"] == 1
+        assert out["telegram_inbox_stale"] == 1
+        assert out["pruned_done"] >= 1
+        assert env.one("SELECT count(*) FROM telegram_inbox WHERE id = %s", old_done) == 0
+        env.cur.execute("SELECT payload FROM telegram_inbox WHERE id = %s", (recent_done,))
+        assert env.cur.fetchone()[0] == {}
+        env.cur.execute("SELECT count(*) FROM telegram_inbox WHERE id = ANY(%s::uuid[]) AND status = 'failed'", ([failed_recent, failed_old],))
+        assert env.cur.fetchone()[0] == 2
+    finally:
+        if ids:
+            env.cur.execute("DELETE FROM telegram_inbox WHERE id = ANY(%s::uuid[])", (ids,))
+
+
 def test_uncertain_publish_flags_needs_review_and_never_reverts(env):
     FakeAdapter.mode = "uncertain"
     cid = env.draft()

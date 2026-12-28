@@ -26,14 +26,15 @@ MEMORY_LIMIT = 20
 MEMORY_KEY_MAX = 80
 MEMORY_VALUE_MAX = 500
 _MEMORY_UUID_ZERO = "00000000-0000-0000-0000-000000000000"
+INBOX_MAX_ATTEMPTS = max(1, int(os.environ.get("TELEGRAM_INBOX_MAX_ATTEMPTS", "5")))
 
 
 def _cursor(conn):
     return conn.cursor(cursor_factory=RealDictCursor)
 
 
-def claim_dedupe(conn, key: str, ttl_hours: int = 24) -> bool:
-    """Atomically claim a dedupe key; expired keys can be reclaimed."""
+def claim_dedupe(conn, key: str, ttl_hours: int = 24, *, stale_processing_seconds: int = 180) -> bool:
+    """Atomically claim a dedupe key; expired keys and stale processing leases can be reclaimed."""
     key = str(key or "").strip()
     if not key:
         return False
@@ -47,9 +48,13 @@ def claim_dedupe(conn, key: str, ttl_hours: int = 24) -> bool:
                    received_at = NOW(),
                    expires_at = EXCLUDED.expires_at
              WHERE bot_dedupe.expires_at <= NOW()
+                OR (
+                    bot_dedupe.status = 'processing'
+                    AND bot_dedupe.received_at <= NOW() - (%s * INTERVAL '1 second')
+                )
             RETURNING dedupe_key
             """,
-            (key, int(ttl_hours)),
+            (key, int(ttl_hours), int(stale_processing_seconds)),
         )
         return cur.fetchone() is not None
 
@@ -67,6 +72,122 @@ def release_dedupe(conn, key: str) -> bool:
     with _cursor(conn) as cur:
         cur.execute("DELETE FROM bot_dedupe WHERE dedupe_key = %s", (str(key or ""),))
         return cur.rowcount > 0
+
+
+def _inbox_savepoint_rollback(conn, name: str) -> None:
+    try:
+        with _cursor(conn) as cur:
+            cur.execute(f"ROLLBACK TO SAVEPOINT {name}")
+            cur.execute(f"RELEASE SAVEPOINT {name}")
+    except Exception:
+        pass
+
+
+def _inbox_use_savepoint(conn) -> bool:
+    return not bool(getattr(conn, "autocommit", False))
+
+
+def get_inbox_status(conn, source: str, update_id: int) -> str | None:
+    """Return telegram_inbox status or None when the row/table is absent."""
+    src = str(source or "telegram")
+    uid = int(update_id)
+    use_sp = _inbox_use_savepoint(conn)
+    try:
+        with _cursor(conn) as cur:
+            if use_sp:
+                cur.execute("SAVEPOINT sp_inbox_status")
+            try:
+                cur.execute(
+                    "SELECT status FROM telegram_inbox WHERE source = %s AND update_id = %s",
+                    (src, uid),
+                )
+                row = cur.fetchone()
+            except psycopg2.errors.UndefinedTable:
+                if use_sp:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_inbox_status")
+                    cur.execute("RELEASE SAVEPOINT sp_inbox_status")
+                return None
+            if use_sp:
+                cur.execute("RELEASE SAVEPOINT sp_inbox_status")
+        return str(row["status"]) if row else None
+    except psycopg2.errors.UndefinedTable:
+        _inbox_savepoint_rollback(conn, "sp_inbox_status")
+        return None
+
+
+def mark_inbox_done(conn, source: str, update_id: int) -> bool:
+    """Mark a processed inbox row done, clear its error, and scrub its payload."""
+    src = str(source or "telegram")
+    uid = int(update_id)
+    use_sp = _inbox_use_savepoint(conn)
+    try:
+        with _cursor(conn) as cur:
+            if use_sp:
+                cur.execute("SAVEPOINT sp_inbox_done")
+            try:
+                cur.execute(
+                    "UPDATE telegram_inbox SET status = 'done', processed_at = NOW(), "
+                    "last_error = NULL, payload = '{}'::jsonb "
+                    "WHERE source = %s AND update_id = %s",
+                    (src, uid),
+                )
+                changed = cur.rowcount > 0
+            except psycopg2.errors.UndefinedTable:
+                if use_sp:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_inbox_done")
+                    cur.execute("RELEASE SAVEPOINT sp_inbox_done")
+                return False
+            if use_sp:
+                cur.execute("RELEASE SAVEPOINT sp_inbox_done")
+        return changed
+    except psycopg2.errors.UndefinedTable:
+        _inbox_savepoint_rollback(conn, "sp_inbox_done")
+        return False
+
+
+def mark_inbox_retry_or_failed(
+    conn,
+    source: str,
+    update_id: int,
+    error: str,
+    *,
+    max_attempts: int | None = None,
+) -> str | None:
+    """Move a failed inbox row back to pending, or to failed once attempts are exhausted."""
+    src = str(source or "telegram")
+    uid = int(update_id)
+    limit = INBOX_MAX_ATTEMPTS if max_attempts is None else max(1, int(max_attempts))
+    clean_error = redact_secrets(str(error or "inbox processing failed"))[:500]
+    use_sp = _inbox_use_savepoint(conn)
+    try:
+        with _cursor(conn) as cur:
+            if use_sp:
+                cur.execute("SAVEPOINT sp_inbox_retry")
+            try:
+                cur.execute(
+                    """
+                    UPDATE telegram_inbox
+                       SET status = CASE WHEN attempts >= %s THEN 'failed' ELSE 'pending' END,
+                           last_error = %s,
+                           processed_at = CASE WHEN attempts >= %s THEN COALESCE(processed_at, NOW()) ELSE NULL END,
+                           next_attempt_at = CASE WHEN attempts >= %s THEN NOW() ELSE NOW() + INTERVAL '5 seconds' END
+                     WHERE source = %s AND update_id = %s
+                    RETURNING status
+                    """,
+                    (limit, clean_error, limit, limit, src, uid),
+                )
+                row = cur.fetchone()
+            except psycopg2.errors.UndefinedTable:
+                if use_sp:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_inbox_retry")
+                    cur.execute("RELEASE SAVEPOINT sp_inbox_retry")
+                return None
+            if use_sp:
+                cur.execute("RELEASE SAVEPOINT sp_inbox_retry")
+        return str(row["status"]) if row else None
+    except psycopg2.errors.UndefinedTable:
+        _inbox_savepoint_rollback(conn, "sp_inbox_retry")
+        return None
 
 
 def get_session(conn, chat_id: int, telegram_user_id: int) -> dict | None:
@@ -941,8 +1062,13 @@ __all__ = [
     "RECENT_TURNS_TTL_MINUTES",
     "SUMMARY_KEEP_RECENT",
     "SUMMARY_MAX_CHARS",
+    "INBOX_MAX_ATTEMPTS",
     "append_recent_turn",
     "claim_dedupe",
+    "_inbox_savepoint_rollback",
+    "get_inbox_status",
+    "mark_inbox_done",
+    "mark_inbox_retry_or_failed",
     "clear_bot_memories",
     "clear_session_mode",
     "forget_bot_memory",

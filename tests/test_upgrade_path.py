@@ -26,6 +26,16 @@ class UpgradePathTests(unittest.TestCase):
         self.assertIn("026_bot_memories", versions)
         self.assertEqual(versions, sorted(versions))
 
+    def test_migration_runner_discovers_027_and_requires_telegram_inbox(self):
+        from scripts import apply_migrations as am
+        from worker import store
+
+        versions = [f.stem for f in am.discover_migrations()]
+        self.assertIn("027_telegram_inbox", versions)
+        self.assertEqual(versions, sorted(versions))
+        self.assertIn("telegram_inbox", am.REQUIRED_TABLES)
+        self.assertIn("telegram_inbox", store.REQUIRED_RUNTIME_TABLES)
+
     def test_pending_migrations_skips_already_applied(self):
         from scripts import apply_migrations as am
 

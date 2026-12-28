@@ -51,7 +51,7 @@ def transaction() -> Iterator[Any]:
         conn.close()
 
 
-REQUIRED_RUNTIME_TABLES = ("bot_sessions", "bot_memories", "telegram_outbox", "cro_ux_audits")
+REQUIRED_RUNTIME_TABLES = ("bot_sessions", "bot_memories", "telegram_outbox", "telegram_inbox", "cro_ux_audits")
 
 
 def missing_required_tables(tables: tuple[str, ...] = REQUIRED_RUNTIME_TABLES) -> list[str]:

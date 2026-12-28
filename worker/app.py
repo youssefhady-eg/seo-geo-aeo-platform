@@ -387,6 +387,44 @@ def _outbox_failed_recent_24h() -> int:
         return 0
 
 
+def _reconcile_telegram_inbox() -> dict[str, int]:
+    try:
+        with store.transaction() as cur:
+            cur.execute(
+                """
+                WITH scrubbed AS (
+                    UPDATE telegram_inbox
+                       SET payload = '{}'::jsonb
+                     WHERE status = 'done' AND payload <> '{}'::jsonb
+                    RETURNING id
+                ), pruned AS (
+                    DELETE FROM telegram_inbox
+                     WHERE status = 'done'
+                       AND COALESCE(processed_at, created_at) < NOW() - INTERVAL '7 days'
+                    RETURNING id
+                )
+                SELECT
+                    (SELECT COUNT(*) FROM pruned)::int AS pruned_done,
+                    (SELECT COUNT(*) FROM scrubbed)::int AS scrubbed_done,
+                    (SELECT COUNT(*) FROM telegram_inbox
+                      WHERE status = 'failed'
+                        AND COALESCE(processed_at, created_at) >= NOW() - INTERVAL '24 hours')::int AS failed_recent,
+                    (SELECT COUNT(*) FROM telegram_inbox
+                      WHERE status IN ('pending', 'processing')
+                        AND next_attempt_at < NOW() - INTERVAL '5 minutes')::int AS stale
+                """
+            )
+            row = cur.fetchone() or {}
+            return {
+                "telegram_inbox_failed_recent": int(row.get("failed_recent") or 0),
+                "telegram_inbox_stale": int(row.get("stale") or 0),
+                "pruned_done": int(row.get("pruned_done") or 0),
+            }
+    except Exception as exc:
+        log.warning("telegram inbox reconcile failed during /reconcile: %s", type(exc).__name__)
+        return {"telegram_inbox_failed_recent": 0, "telegram_inbox_stale": 0, "pruned_done": 0}
+
+
 @app.post("/reconcile", dependencies=[Depends(require_token)])
 def reconcile() -> dict:
     """Run from a scheduled n8n workflow: flags stuck 'publishing' rows, requeues stuck 'drafting' rows."""
@@ -397,11 +435,15 @@ def reconcile() -> dict:
         log.warning("provenance prune failed during /reconcile: %s", type(exc).__name__)
         pruned = {"error": type(exc).__name__}
     outbox_failed_recent = _outbox_failed_recent_24h()
+    inbox = _reconcile_telegram_inbox()
     return {
         **stale,
         "provenance_pruned": pruned,
         "telegram_outbox_failed_recent": outbox_failed_recent,
         "outbox_failed_recent": outbox_failed_recent,
+        "telegram_inbox_failed_recent": inbox["telegram_inbox_failed_recent"],
+        "telegram_inbox_stale": inbox["telegram_inbox_stale"],
+        "pruned_done": inbox["pruned_done"],
     }
 
 
