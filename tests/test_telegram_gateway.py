@@ -60,6 +60,19 @@ class TelegramGatewayTests(unittest.TestCase):
             self.assertEqual(getattr(wrong.exception, "status_code", None), 401)
             telegram_gateway._require_gateway_auth("Bearer " + "x" * 32)
 
+    def test_reply_markup_nulls_are_removed(self):
+        payload = {
+            "chat_id": 123,
+            "text": "fixture",
+            "reply_markup": {
+                "inline_keyboard": [[{"text": "Open", "callback_data": "x", "url": None}]]
+            },
+        }
+        cleaned = telegram_gateway._clean_nulls(payload["reply_markup"])
+        button = cleaned["inline_keyboard"][0][0]
+        self.assertNotIn("url", button)
+        self.assertEqual(button["callback_data"], "x")
+
     def test_outbox_enqueue_creates_pending_row(self):
         chat_id = 9911000000999
         outbox_id = telegram_gateway._enqueue("message", {"chat_id": chat_id, "text": "fixture"}, chat_id)

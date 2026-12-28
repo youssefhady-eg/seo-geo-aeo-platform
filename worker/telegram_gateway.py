@@ -116,7 +116,23 @@ def _enqueue(kind: str, payload: dict[str, Any], chat_id: int | None = None) -> 
             return str(cur.fetchone()["id"])
 
 
+def _clean_nulls(value: Any) -> Any:
+    """Remove None-valued keys Telegram rejects (e.g. url: null on an inline button)."""
+    if isinstance(value, dict):
+        return {k: _clean_nulls(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_clean_nulls(item) for item in value if item is not None]
+    return value
+
+
 def _send_message_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(payload)
+    if "reply_markup" in payload:
+        cleaned = _clean_nulls(payload.get("reply_markup"))
+        if cleaned:
+            payload["reply_markup"] = cleaned
+        else:
+            payload.pop("reply_markup", None)
     api = _api()
     try:
         data = api.send_message(payload)
