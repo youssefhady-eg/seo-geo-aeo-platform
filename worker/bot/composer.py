@@ -338,6 +338,60 @@ def format_health_report(
     return "\n".join(lines)
 
 
+def _trim_display_text(text: Any, max_len: int = 240) -> str:
+    """Trim display prose to max_len on a clean word boundary, appending an ellipsis."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if max_len <= 0 or len(clean) <= max_len:
+        return clean
+    cut = clean[: max_len - 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    cut = cut.rstrip(" ,;:.-")
+    if not cut:
+        cut = clean[: max_len - 1].rstrip()
+    return cut + "…"
+
+
+def _strip_cro_markdown_line(line: str) -> str:
+    clean = str(line or "").strip()
+    clean = re.sub(r"^#{1,6}\s*", "", clean).strip()
+    clean = re.sub(r"^(?:[-*•]\s+|\d+[.)]\s+)", "", clean).strip()
+    return clean
+
+
+def _cro_inline_markdown_to_html(text: Any) -> str:
+    """Convert balanced **bold** spans to <b> safely; drop stray markers and escape all raw HTML."""
+    raw = str(text or "")
+    parts: list[str] = []
+    last = 0
+    for match in re.finditer(r"\*\*(.+?)\*\*", raw):
+        parts.append(escape_html(raw[last:match.start()]))
+        parts.append(f"<b>{escape_html(match.group(1))}</b>")
+        last = match.end()
+    parts.append(escape_html(raw[last:]))
+    return "".join(parts).replace("**", "").strip()
+
+
+def _cro_telemetry_mode(payload: dict[str, Any]) -> str:
+    candidates: list[str] = []
+
+    def _add(value: Any) -> None:
+        if isinstance(value, str) and value.strip():
+            candidates.append(value.strip())
+
+    _add(payload.get("telemetry_mode"))
+    dom = payload.get("dom_metrics")
+    if isinstance(dom, dict):
+        for viewport in ("desktop", "mobile"):
+            entry = dom.get(viewport)
+            if isinstance(entry, dict):
+                _add(entry.get("telemetry_mode"))
+    for candidate in candidates:
+        if candidate.lower() != "unknown":
+            return candidate
+    return candidates[0] if candidates else ""
+
+
 def format_cro_report(payload: dict[str, Any] | None, domain: str | None = None) -> str:
     r = payload if isinstance(payload, dict) else {}
     dom = domain or str(r.get("domain") or "site")
@@ -347,12 +401,15 @@ def format_cro_report(payload: dict[str, Any] | None, domain: str | None = None)
         lines.append(f"URL: {code_chip(url)}")
     status = str(r.get("audit_status") or ("ok" if r.get("overall_score") is not None else "unverified"))
     lines.append(f"Status: <b>{escape_html(status)}</b>")
+    score_keys = ("overall_score", "cta_score", "ux_score", "mobile_score", "trust_score")
+    shows_all_scores = all(r.get(key) is not None for key in score_keys)
     if r.get("overall_score") is not None:
         lines.append(
             f"Overall: <b>{escape_html(r.get('overall_score'))}/100</b> · "
             f"CTA {escape_html(r.get('cta_score'))} · UX {escape_html(r.get('ux_score'))} · "
             f"Mobile {escape_html(r.get('mobile_score'))} · Trust {escape_html(r.get('trust_score'))}"
         )
+    telemetry_mode = _cro_telemetry_mode(r)
     findings = r.get("vision_findings")
     if isinstance(findings, list) and findings:
         lines.append("<b>Measured findings</b>")
@@ -361,16 +418,36 @@ def format_cro_report(payload: dict[str, Any] | None, domain: str | None = None)
                 text = item.get("issue") or item.get("finding") or item.get("message") or json.dumps(item, ensure_ascii=False)
             else:
                 text = str(item)
-            lines.append(f"• {escape_html(str(text)[:240])}")
+            lines.append(f"• {escape_html(_trim_display_text(text, 240))}")
     plan = str(r.get("action_plan_md") or "").strip()
+    mode_rendered = False
     if plan:
         lines.append("<b>Action plan</b>")
         for line in plan.splitlines()[:12]:
-            clean = line.strip().lstrip("-*•# ").strip()
-            if clean:
-                lines.append(f"• {escape_html(clean[:240])}")
+            clean = _strip_cro_markdown_line(line)
+            if not clean:
+                continue
+            if shows_all_scores and re.match(r"^scores\s*:\s*overall\b", clean, re.I):
+                continue
+            if re.match(r"^mode\s*:", clean, re.I):
+                mode_rendered = True
+                if telemetry_mode and telemetry_mode.lower() not in clean.lower():
+                    head, _, tail = clean.partition(":")
+                    tail = tail.strip()
+                    clean = f"{head.strip()}: {tail} · telemetry: {telemetry_mode}" if tail else f"{head.strip()}: {telemetry_mode}"
+            rendered = _cro_inline_markdown_to_html(_trim_display_text(clean, 240))
+            if rendered:
+                lines.append(f"• {rendered}")
+    if not mode_rendered:
+        mode_val = str(r.get("vision_mode") or "").strip()
+        if mode_val or telemetry_mode:
+            parts = [mode_val] if mode_val else []
+            if telemetry_mode and telemetry_mode.lower() not in mode_val.lower():
+                parts.append(f"telemetry: {telemetry_mode}")
+            if parts:
+                lines.append(f"Mode: {_cro_inline_markdown_to_html(_trim_display_text(' · '.join(parts), 240))}")
     if r.get("error"):
-        lines.append(f"Error: {escape_html(str(r.get('error'))[:240])}")
+        lines.append(f"Error: {escape_html(_trim_display_text(r.get('error'), 240))}")
     return "\n".join(lines)
 
 
