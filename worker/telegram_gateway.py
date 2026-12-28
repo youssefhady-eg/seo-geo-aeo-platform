@@ -22,6 +22,7 @@ from typing import Any
 
 import psycopg2
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict
 
@@ -124,14 +125,32 @@ def _db_connect():
     return psycopg2.connect("")
 
 
-def _enqueue(kind: str, payload: dict[str, Any], chat_id: int | None = None) -> str:
+def _chat_id_int(chat_id: Any) -> int | None:
+    text = str(chat_id or "").lstrip("-")
+    return int(chat_id) if text.isdigit() else None
+
+
+def _insert_outbox_row(
+    kind: str,
+    payload: dict[str, Any],
+    chat_id: int | None = None,
+    *,
+    status: str = "pending",
+    attempts: int = 0,
+    last_error: str | None = None,
+) -> str:
     with _db_connect() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                "INSERT INTO telegram_outbox (kind, chat_id, payload) VALUES (%s, %s, %s::jsonb) RETURNING id",
-                (kind, chat_id, json.dumps(payload, ensure_ascii=False)),
+                "INSERT INTO telegram_outbox (kind, chat_id, payload, status, attempts, last_error) "
+                "VALUES (%s, %s, %s::jsonb, %s, %s, %s) RETURNING id",
+                (kind, chat_id, json.dumps(payload, ensure_ascii=False), status, int(attempts), last_error),
             )
             return str(cur.fetchone()["id"])
+
+
+def _enqueue(kind: str, payload: dict[str, Any], chat_id: int | None = None) -> str:
+    return _insert_outbox_row(kind, payload, chat_id)
 
 
 def _clean_nulls(value: Any) -> Any:
@@ -143,7 +162,7 @@ def _clean_nulls(value: Any) -> Any:
     return value
 
 
-def _send_message_payload(payload: dict[str, Any]) -> dict[str, Any]:
+def _send_message_payload(payload: dict[str, Any]) -> JSONResponse:
     payload = dict(payload)
     if "reply_markup" in payload:
         cleaned = _clean_nulls(payload.get("reply_markup"))
@@ -156,32 +175,88 @@ def _send_message_payload(payload: dict[str, Any]) -> dict[str, Any]:
         data = api.send_message(payload)
         _set_state(last_send_at=_utc_now(), last_error=None)
         result = data.get("result") if isinstance(data.get("result"), dict) else {}
-        return {"ok": True, "queued": False, "message_id": result.get("message_id")}
+        return JSONResponse(
+            status_code=200,
+            content={"ok": True, "queued": False, "message_id": result.get("message_id")},
+        )
     except TelegramAPIError as exc:
-        chat_id = payload.get("chat_id")
+        chat_id_int = _chat_id_int(payload.get("chat_id"))
+        error = redact_secrets(str(exc))[:500]
+        if not getattr(exc, "retryable", True):
+            try:
+                outbox_id = _insert_outbox_row(
+                    "message", payload, chat_id_int, status="failed", attempts=1, last_error=error,
+                )
+            except Exception as db_exc:
+                log.warning("Telegram send rejected and failed-outbox insert failed: %s", type(db_exc).__name__)
+                raise HTTPException(503, "Telegram delivery unavailable") from db_exc
+            _set_state(last_error=error[:300])
+            log.error(
+                "telegram outbox row failed: outbox_id=%s kind=message attempts=1 error=%s",
+                outbox_id, error[:300],
+            )
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "ok": False, "queued": False, "retryable": False,
+                    "status": getattr(exc, "status", None), "outbox_id": outbox_id, "error": error[:300],
+                },
+            )
         try:
-            chat_id_int = int(chat_id) if str(chat_id or "").lstrip("-").isdigit() else None
-            outbox_id = _enqueue("message", payload, chat_id_int)
-            _set_state(last_error=str(exc)[:300])
-            return {"ok": True, "queued": True, "outbox_id": outbox_id, "error": str(exc)[:200]}
+            outbox_id = _insert_outbox_row("message", payload, chat_id_int)
         except Exception as db_exc:
             log.warning("Telegram send failed and outbox enqueue failed: %s", type(db_exc).__name__)
             raise HTTPException(503, "Telegram delivery unavailable") from db_exc
+        _set_state(last_error=error[:300])
+        return JSONResponse(
+            status_code=202,
+            content={
+                "ok": False, "queued": True, "retryable": True,
+                "outbox_id": outbox_id, "error": error[:300],
+            },
+        )
 
 
-def _answer_callback_payload(payload: dict[str, Any]) -> dict[str, Any]:
+def _answer_callback_payload(payload: dict[str, Any]) -> JSONResponse:
     api = _api()
     try:
         api.answer_callback_query(payload)
-        return {"ok": True, "queued": False}
+        return JSONResponse(status_code=200, content={"ok": True, "queued": False})
     except TelegramAPIError as exc:
+        error = redact_secrets(str(exc))[:500]
+        if not getattr(exc, "retryable", True):
+            try:
+                outbox_id = _insert_outbox_row(
+                    "answer_callback", payload, None, status="failed", attempts=1, last_error=error,
+                )
+            except Exception as db_exc:
+                log.warning("Telegram callback rejected and failed-outbox insert failed: %s", type(db_exc).__name__)
+                raise HTTPException(503, "Telegram delivery unavailable") from db_exc
+            _set_state(last_error=error[:300])
+            log.error(
+                "telegram outbox row failed: outbox_id=%s kind=answer_callback attempts=1 error=%s",
+                outbox_id, error[:300],
+            )
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "ok": False, "queued": False, "retryable": False,
+                    "status": getattr(exc, "status", None), "outbox_id": outbox_id, "error": error[:300],
+                },
+            )
         try:
-            outbox_id = _enqueue("answer_callback", payload, None)
-            _set_state(last_error=str(exc)[:300])
-            return {"ok": True, "queued": True, "outbox_id": outbox_id, "error": str(exc)[:200]}
+            outbox_id = _insert_outbox_row("answer_callback", payload, None)
         except Exception as db_exc:
-            log.warning("Telegram callback answer failed and outbox enqueue failed: %s", type(db_exc).__name__)
+            log.warning("Telegram callback failed and outbox enqueue failed: %s", type(db_exc).__name__)
             raise HTTPException(503, "Telegram delivery unavailable") from db_exc
+        _set_state(last_error=error[:300])
+        return JSONResponse(
+            status_code=202,
+            content={
+                "ok": False, "queued": True, "retryable": True,
+                "outbox_id": outbox_id, "error": error[:300],
+            },
+        )
 
 
 def _safe_poll_error(exc: Exception) -> str:
@@ -349,14 +424,21 @@ def _drain_outbox_once() -> None:
                     )
                     _set_state(last_send_at=_utc_now(), last_error=None)
                 except Exception as exc:
-                    status = "failed" if attempts >= OUTBOX_MAX_ATTEMPTS else "pending"
+                    error = redact_secrets(str(exc))[:500]
+                    non_retryable = isinstance(exc, TelegramAPIError) and not bool(getattr(exc, "retryable", True))
+                    status = "failed" if non_retryable or attempts >= OUTBOX_MAX_ATTEMPTS else "pending"
                     delay = min(300, 5 * (2 ** min(attempts, 6)))
                     cur.execute(
                         "UPDATE telegram_outbox SET status = %s, attempts = %s, last_error = %s, "
                         "next_attempt_at = NOW() + (%s * INTERVAL '1 second') WHERE id = %s",
-                        (status, attempts, str(exc)[:500], delay, row["id"]),
+                        (status, attempts, error, delay, row["id"]),
                     )
-                    _set_state(last_error=str(exc)[:300])
+                    _set_state(last_error=error[:300])
+                    if status == "failed":
+                        log.error(
+                            "telegram outbox row failed: outbox_id=%s kind=%s attempts=%s error=%s",
+                            row["id"], str(row.get("kind") or "message"), attempts, error[:300],
+                        )
         conn.commit()
 
 
@@ -393,14 +475,19 @@ def health() -> dict[str, Any]:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     "SELECT COUNT(*) FILTER (WHERE status = 'pending') AS pending, "
-                    "COUNT(*) FILTER (WHERE status = 'failed') AS failed FROM telegram_outbox"
+                    "COUNT(*) FILTER (WHERE status = 'failed') AS failed, "
+                    "COUNT(*) FILTER (WHERE status = 'failed' AND "
+                    "  (next_attempt_at >= NOW() - INTERVAL '1 hour' OR created_at >= NOW() - INTERVAL '1 hour')) AS failed_recent "
+                    "FROM telegram_outbox"
                 )
                 row = cur.fetchone() or {}
                 result["outbox_pending"] = int(row.get("pending") or 0)
                 result["outbox_failed"] = int(row.get("failed") or 0)
+                result["outbox_failed_recent"] = int(row.get("failed_recent") or 0)
     except Exception:
         result["outbox_pending"] = None
         result["outbox_failed"] = None
+        result["outbox_failed_recent"] = None
     return result
 
 

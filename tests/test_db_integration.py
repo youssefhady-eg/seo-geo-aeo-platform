@@ -205,6 +205,26 @@ def test_reconcile_flags_stuck_publishing_and_requeues_stuck_drafting(env):
     assert env.status(fresh) == "publishing"
 
 
+def test_reconcile_reports_only_recent_failed_outbox_rows(env):
+    old_id = recent_id = None
+    try:
+        env.cur.execute("DELETE FROM telegram_outbox")
+        old_id = env.one(
+            "INSERT INTO telegram_outbox (kind, chat_id, payload, status, attempts, last_error, created_at, next_attempt_at) "
+            "VALUES ('message', 123, '{}'::jsonb, 'failed', 10, 'HTTP 400', NOW() - interval '2 days', NOW() - interval '2 days') "
+            "RETURNING id::text"
+        )
+        recent_id = env.one(
+            "INSERT INTO telegram_outbox (kind, chat_id, payload, status, attempts, last_error, created_at, next_attempt_at) "
+            "VALUES ('message', 123, '{}'::jsonb, 'failed', 1, 'HTTP 400', NOW(), NOW()) RETURNING id::text"
+        )
+        out = env.client.post("/reconcile", headers=HDR).json()
+        assert out["telegram_outbox_failed_recent"] == 1
+        assert out["outbox_failed_recent"] == 1
+    finally:
+        env.cur.execute("DELETE FROM telegram_outbox WHERE id = ANY(%s::uuid[])", ([old_id, recent_id],))
+
+
 
 def test_uncertain_publish_flags_needs_review_and_never_reverts(env):
     FakeAdapter.mode = "uncertain"

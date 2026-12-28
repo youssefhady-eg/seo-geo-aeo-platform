@@ -262,5 +262,236 @@ class TelegramPollRetryTests(unittest.TestCase):
         self.assertNotIn(token, json.dumps(health))
 
 
+class TelegramOutboxIntegrityTests(unittest.TestCase):
+    def _row(self, outbox_id):
+        conn = psycopg2.connect("")
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT status, attempts, last_error FROM telegram_outbox WHERE id = %s",
+                    (outbox_id,),
+                )
+                return cur.fetchone()
+        finally:
+            conn.close()
+
+    def _cleanup(self, *outbox_ids):
+        conn = psycopg2.connect("")
+        try:
+            with conn.cursor() as cur:
+                for outbox_id in outbox_ids:
+                    if outbox_id:
+                        cur.execute("DELETE FROM telegram_outbox WHERE id = %s", (outbox_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_api_non_retryable_statuses_and_retryable_statuses(self):
+        class _Resp:
+            def __init__(self, status):
+                self.status = status
+                self._payload = {"ok": False, "description": "fixture failure"}
+
+            def read(self):
+                return json.dumps(self._payload).encode("utf-8")
+
+        class _Conn:
+            def __init__(self, host, ip, *, timeout):
+                self.status = current_status
+
+            def request(self, *args, **kwargs):
+                pass
+
+            def getresponse(self):
+                return _Resp(self.status)
+
+            def close(self):
+                pass
+
+        for status in (400, 401, 403, 404):
+            current_status = status
+            with self.subTest(status=status), \
+                 mock.patch.object(telegram_api, "candidate_ips", return_value=["192.0.2.1"]), \
+                 mock.patch.object(telegram_api, "_IPHTTPSConnection", _Conn):
+                with self.assertRaises(telegram_api.TelegramAPIError) as caught:
+                    telegram_api.TelegramAPI("unit-test-token").call("getMe")
+                self.assertIs(caught.exception.retryable, False)
+                self.assertEqual(caught.exception.status, status)
+        for status in (429, 500, 502, 503, 504):
+            current_status = status
+            with self.subTest(status=status), \
+                 mock.patch.object(telegram_api, "candidate_ips", return_value=["192.0.2.1"]), \
+                 mock.patch.object(telegram_api, "_IPHTTPSConnection", _Conn):
+                with self.assertRaises(telegram_api.TelegramAPIError) as caught:
+                    telegram_api.TelegramAPI("unit-test-token").call("getMe")
+                self.assertIs(caught.exception.retryable, True)
+
+    def test_nonretryable_send_returns_502_and_records_failed_outbox(self):
+        secret = "123456789:" + ("B" * 35)
+
+        class _API:
+            def send_message(self, payload):
+                raise telegram_api.TelegramAPIError(f"HTTP 400 Bad Request https://api.telegram.org/bot{secret}/x", status=400, retryable=False)
+
+        outbox_id = None
+        try:
+            with mock.patch.object(telegram_gateway, "_api", return_value=_API()):
+                resp = telegram_gateway._send_message_payload({"chat_id": 123, "text": "fixture-body"})
+            self.assertEqual(getattr(resp, "status_code", None), 502)
+            body = json.loads(resp.body)
+            outbox_id = body.get("outbox_id")
+            self.assertIs(body.get("ok"), False)
+            self.assertIs(body.get("queued"), False)
+            self.assertIs(body.get("retryable"), False)
+            self.assertEqual(body.get("status"), 400)
+            self.assertTrue(outbox_id)
+            self.assertNotIn(secret, json.dumps(body))
+            row = self._row(outbox_id)
+            self.assertEqual(row[0], "failed")
+            self.assertEqual(row[1], 1)
+            self.assertNotIn(secret, row[2] or "")
+        finally:
+            self._cleanup(outbox_id)
+
+    def test_nonretryable_callback_returns_502_and_records_failed_outbox(self):
+        class _API:
+            def answer_callback_query(self, payload):
+                raise telegram_api.TelegramAPIError("HTTP 404 Not Found", status=404, retryable=False)
+
+        outbox_id = None
+        try:
+            with mock.patch.object(telegram_gateway, "_api", return_value=_API()):
+                resp = telegram_gateway._answer_callback_payload({"callback_query_id": "cb-fixture", "text": ""})
+            self.assertEqual(getattr(resp, "status_code", None), 502)
+            body = json.loads(resp.body)
+            outbox_id = body.get("outbox_id")
+            self.assertIs(body.get("ok"), False)
+            self.assertIs(body.get("queued"), False)
+            self.assertIs(body.get("retryable"), False)
+            self.assertEqual(body.get("status"), 404)
+            row = self._row(outbox_id)
+            self.assertEqual(row[0], "failed")
+            self.assertEqual(row[1], 1)
+        finally:
+            self._cleanup(outbox_id)
+
+    def test_retryable_send_returns_202_and_queues_pending_outbox(self):
+        class _API:
+            def send_message(self, payload):
+                raise telegram_api.TelegramAPIError("HTTP 503 transient", status=503, retryable=True)
+
+        outbox_id = None
+        try:
+            with mock.patch.object(telegram_gateway, "_api", return_value=_API()):
+                resp = telegram_gateway._send_message_payload({"chat_id": 123, "text": "fixture-body"})
+            self.assertEqual(getattr(resp, "status_code", None), 202)
+            body = json.loads(resp.body)
+            outbox_id = body.get("outbox_id")
+            self.assertIs(body.get("ok"), False)
+            self.assertIs(body.get("queued"), True)
+            self.assertIs(body.get("retryable"), True)
+            self.assertTrue(outbox_id)
+            row = self._row(outbox_id)
+            self.assertEqual(row[0], "pending")
+            self.assertEqual(row[1], 0)
+        finally:
+            self._cleanup(outbox_id)
+
+    def test_retryable_send_returns_503_when_outbox_enqueue_fails(self):
+        from fastapi import HTTPException
+
+        class _API:
+            def send_message(self, payload):
+                raise telegram_api.TelegramAPIError("timeout", retryable=True)
+
+        with mock.patch.object(telegram_gateway, "_api", return_value=_API()), \
+             mock.patch.object(telegram_gateway, "_insert_outbox_row", side_effect=RuntimeError("db down")):
+            with self.assertRaises(HTTPException) as caught:
+                telegram_gateway._send_message_payload({"chat_id": 123, "text": "fixture-body"})
+        self.assertEqual(caught.exception.status_code, 503)
+
+    def test_drain_marks_nonretryable_error_failed_immediately_with_redaction(self):
+        secret = "sk-" + ("A" * 24)
+        outbox_id = None
+        try:
+            outbox_id = telegram_gateway._insert_outbox_row(
+                "message", {"chat_id": 123, "text": "fixture-body"}, 123
+            )
+
+            class _API:
+                def send_message(self, payload):
+                    raise telegram_api.TelegramAPIError(f"HTTP 400 bad key {secret}", status=400, retryable=False)
+
+            with self.assertLogs("worker.telegram_gateway", level="ERROR") as logs, \
+                 mock.patch.object(telegram_gateway, "_api", return_value=_API()):
+                telegram_gateway._drain_outbox_once()
+            row = self._row(outbox_id)
+            self.assertEqual(row[0], "failed")
+            self.assertEqual(row[1], 1)
+            self.assertNotIn(secret, row[2] or "")
+            state = telegram_gateway._get_state()
+            self.assertNotIn(secret, str(state.get("last_error") or ""))
+            joined = "\n".join(logs.output)
+            self.assertNotIn("fixture-body", joined)
+            self.assertNotIn("123", joined)
+        finally:
+            self._cleanup(outbox_id)
+
+    def test_drain_retryable_error_backs_off_until_max_attempts(self):
+        outbox_id = None
+        try:
+            outbox_id = telegram_gateway._insert_outbox_row(
+                "message", {"chat_id": 456, "text": "fixture-body"}, 456
+            )
+
+            class _API:
+                def send_message(self, payload):
+                    raise telegram_api.TelegramAPIError("HTTP 503 transient", status=503, retryable=True)
+
+            with mock.patch.object(telegram_gateway, "_api", return_value=_API()):
+                telegram_gateway._drain_outbox_once()
+            row = self._row(outbox_id)
+            self.assertEqual(row[0], "pending")
+            self.assertEqual(row[1], 1)
+            conn = psycopg2.connect("")
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE telegram_outbox SET attempts = %s, next_attempt_at = NOW() - INTERVAL '1 second' WHERE id = %s",
+                        (telegram_gateway.OUTBOX_MAX_ATTEMPTS - 1, outbox_id),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+            with self.assertLogs("worker.telegram_gateway", level="ERROR") as logs, \
+                 mock.patch.object(telegram_gateway, "_api", return_value=_API()):
+                telegram_gateway._drain_outbox_once()
+            row = self._row(outbox_id)
+            self.assertEqual(row[0], "failed")
+            self.assertEqual(row[1], telegram_gateway.OUTBOX_MAX_ATTEMPTS)
+            joined = "\n".join(logs.output)
+            self.assertNotIn("fixture-body", joined)
+            self.assertNotIn("456", joined)
+        finally:
+            self._cleanup(outbox_id)
+
+    def test_health_includes_recent_failed_outbox_without_payload(self):
+        outbox_id = None
+        try:
+            outbox_id = telegram_gateway._insert_outbox_row(
+                "message", {"chat_id": 789, "text": "health-fixture-body"}, 789,
+                status="failed", attempts=1, last_error="HTTP 400 <REDACTED>",
+            )
+            health = telegram_gateway.health()
+            self.assertIn("outbox_failed", health)
+            self.assertIn("outbox_failed_recent", health)
+            self.assertGreaterEqual(int(health["outbox_failed_recent"]), 1)
+            dumped = json.dumps(health)
+            self.assertNotIn("health-fixture-body", dumped)
+            self.assertNotIn("789", dumped)
+        finally:
+            self._cleanup(outbox_id)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

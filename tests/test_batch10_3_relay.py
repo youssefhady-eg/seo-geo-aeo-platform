@@ -106,8 +106,10 @@ class ThinRelayStructureTests(unittest.TestCase):
         for n in gateway_nodes:
             self.assertEqual(n["type"], "n8n-nodes-base.httpRequest", n["name"])
             self.assertTrue(str(n["parameters"]["url"]).startswith("http://telegram_gateway:8100/internal/"), n["name"])
-            self.assertIs(n.get("retryOnFail"), True, n["name"])
-            self.assertEqual(n.get("maxTries"), 3, n["name"])
+            self.assertIs(n["parameters"]["options"]["response"]["response"]["neverError"], False, n["name"])
+            self.assertIsNot(n.get("retryOnFail"), True, n["name"])
+            self.assertNotIn("maxTries", n, n["name"])
+            self.assertEqual(n.get("onError"), "continueRegularOutput", n["name"])
             self.assertEqual(n["credentials"]["httpHeaderAuth"]["id"], "<WORKER_AUTH_CREDENTIAL_ID>")
         http_nodes = [n for n in self.wf["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"]
         self.assertGreaterEqual(len(http_nodes), 5)

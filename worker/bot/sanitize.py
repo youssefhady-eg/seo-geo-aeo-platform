@@ -52,7 +52,7 @@ _ARABIC_NATURAL_SECRET_RE = re.compile(
 )
 _TOKEN_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", re.I),
-    re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"),
+    re.compile(r"(?<!\d)\d{8,12}:[A-Za-z0-9_-]{30,}\b"),
     re.compile(r"\bsk-(?:or-v1-|ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),

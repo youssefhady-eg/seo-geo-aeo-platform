@@ -104,6 +104,8 @@ def test_wf10_runs_reconcile_with_worker_auth():
     assert targets(wf, "Needs a Human?") == ["Resolve Admin Chat"]
     assert targets(wf, "Resolve Admin Chat") == ["Has Admin Chat?"]
     assert targets(wf, "Has Admin Chat?") == ["Alert Admin"]
+    needs = nodes["Needs a Human?"]["parameters"]["jsCode"]
+    assert "telegram_outbox_failed_recent" in needs and "outbox_failed_recent" in needs
 
 
 def test_guide_tells_you_to_create_every_credential_the_workflows_use():
@@ -118,6 +120,20 @@ def test_guide_lists_every_workflow_it_needs_you_to_import():
     guide = (ROOT / "DEPLOYMENT_GUIDE.md").read_text(encoding="utf-8")
     for name in ("06_high_volume_blog_pipeline.json", "09_telegram_site_brain_chat.json", "10_reconcile_stuck_items.json"):
         assert name in guide
+
+
+def test_wf09_gateway_send_nodes_surface_http_errors_without_redundant_retry():
+    wf = load("09_telegram_site_brain_chat.json")
+    nodes = nodes_by_name(wf)
+    webhook = next(n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.webhook")
+    assert webhook["parameters"]["responseMode"] == "onReceived"
+    for name in ("Answer Callback Query", "Send Reply Chunks", "Send Continuation Chunks"):
+        node = nodes[name]
+        params = node["parameters"]
+        assert params["options"]["response"]["response"]["neverError"] is False, name
+        assert node.get("onError") == "continueRegularOutput", name
+        assert not node.get("retryOnFail"), name
+        assert "maxTries" not in node and "waitBetweenTries" not in node, name
 
 
 def test_compose_mounts_every_migration_and_isolates_the_extractor_token():

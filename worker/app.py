@@ -373,6 +373,20 @@ def bot_action_result(req: BotActionResultRequest) -> BotResponse:
     return bot_service.handle_action_result(req)
 
 
+def _outbox_failed_recent_24h() -> int:
+    try:
+        with store.transaction() as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS n FROM telegram_outbox "
+                "WHERE status = 'failed' AND created_at >= NOW() - INTERVAL '24 hours'"
+            )
+            row = cur.fetchone() or {}
+            return int(row.get("n") or 0)
+    except Exception as exc:
+        log.warning("outbox failed-recent count failed during /reconcile: %s", type(exc).__name__)
+        return 0
+
+
 @app.post("/reconcile", dependencies=[Depends(require_token)])
 def reconcile() -> dict:
     """Run from a scheduled n8n workflow: flags stuck 'publishing' rows, requeues stuck 'drafting' rows."""
@@ -382,7 +396,13 @@ def reconcile() -> dict:
     except Exception as exc:
         log.warning("provenance prune failed during /reconcile: %s", type(exc).__name__)
         pruned = {"error": type(exc).__name__}
-    return {**stale, "provenance_pruned": pruned}
+    outbox_failed_recent = _outbox_failed_recent_24h()
+    return {
+        **stale,
+        "provenance_pruned": pruned,
+        "telegram_outbox_failed_recent": outbox_failed_recent,
+        "outbox_failed_recent": outbox_failed_recent,
+    }
 
 
 class PsiCheckRequest(BaseModel):

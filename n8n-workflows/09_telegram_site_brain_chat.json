@@ -131,7 +131,7 @@
           "timeout": 15000,
           "response": {
             "response": {
-              "neverError": true
+              "neverError": false
             }
           }
         }
@@ -150,10 +150,7 @@
           "name": "Worker Auth"
         }
       },
-      "onError": "continueRegularOutput",
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 1000
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
@@ -213,7 +210,7 @@
           "timeout": 20000,
           "response": {
             "response": {
-              "neverError": true
+              "neverError": false
             }
           }
         }
@@ -232,10 +229,7 @@
           "name": "Worker Auth"
         }
       },
-      "onError": "continueRegularOutput",
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 1000
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
@@ -455,7 +449,7 @@
           "timeout": 20000,
           "response": {
             "response": {
-              "neverError": true
+              "neverError": false
             }
           }
         }
@@ -474,10 +468,7 @@
           "name": "Worker Auth"
         }
       },
-      "onError": "continueRegularOutput",
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 1000
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {

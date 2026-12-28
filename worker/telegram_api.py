@@ -107,7 +107,7 @@ class TelegramAPI:
                 raise TelegramAPIError(
                     f"{ip}: HTTP {status} {description}".strip(),
                     status=status,
-                    retryable=status != 400 and status != 401 and status != 403,
+                    retryable=status not in (400, 401, 403, 404),
                 )
             except TelegramAPIError:
                 raise
