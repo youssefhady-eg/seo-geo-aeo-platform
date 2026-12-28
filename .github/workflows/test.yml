@@ -13,11 +13,26 @@ jobs:
     env:
       RUN_DB_TESTS: "1"
       PGHOST: localhost
+      PGPORT: "5432"
       PGUSER: postgres
       PGPASSWORD: pw
+      PGDATABASE: seo_brain
+      WORKER_TOKEN: "ci-test-worker-token-at-least-24-chars"
+      VAULT_KEY: "ci-test-vault-key-at-least-24-chars"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - run: pip install -r requirements-dev.txt
+      - name: Initialize fresh database
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -c "CREATE DATABASE seo_brain;"
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d seo_brain -f db/schema.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d seo_brain -f db/seed_alert_profiles.sql
+          POSTGRES_USER=postgres POSTGRES_DB=seo_brain APP_DB_PASSWORD=ci_app_pw WORKER_DB_PASSWORD=ci_worker_pw bash db/init_app_role.sh
+          python scripts/apply_migrations.py
+      - run: node tests/wf09_relay_harness.mjs
       - run: pytest -q

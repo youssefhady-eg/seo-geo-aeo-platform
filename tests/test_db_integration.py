@@ -57,6 +57,7 @@ class FakeAdapter(Adapter):
 
 @pytest.fixture(scope="module")
 def dbname():
+    prev_pgdb = os.environ.get("PGDATABASE")
     admin = psycopg2.connect(dbname="postgres")
     admin.autocommit = True
     name = f"seo_test_{uuid.uuid4().hex[:8]}"
@@ -75,9 +76,18 @@ def dbname():
         cur.execute(m.read_text())
     conn.close()
     os.environ["PGDATABASE"] = name
-    yield name
-    admin.cursor().execute(f"DROP DATABASE {name} WITH (FORCE)")
-    admin.close()
+    try:
+        yield name
+    finally:
+        try:
+            if prev_pgdb is None:
+                os.environ.pop("PGDATABASE", None)
+            else:
+                os.environ["PGDATABASE"] = prev_pgdb
+            assert os.environ.get("PGDATABASE") == prev_pgdb
+        finally:
+            admin.cursor().execute(f"DROP DATABASE {name} WITH (FORCE)")
+            admin.close()
 
 
 @pytest.fixture

@@ -61,7 +61,7 @@ def test_unbuilt_actions_say_so():
     assert adapter.capabilities.publish
     assert adapter.capabilities.undo
     with pytest.raises(NotSupported):
-        get_adapter("shopify", "x.example", {})
+        get_adapter("unbuilt_unknown", "x.example", {})
 
 
 @pytest.fixture
@@ -83,9 +83,12 @@ def test_worker_rejects_bad_or_unset_token(client, monkeypatch):
 @pytest.mark.parametrize("site,status", [
     (None, 404),
     ({"domain": "a.example", "platform_adapter": "wordpress", "credentials": None}, 409),
-    ({"domain": "a.example", "platform_adapter": "vondera", "credentials": CREDS}, 501),
+    ({"domain": "a.example", "platform_adapter": "unbuilt_unknown", "credentials": CREDS}, 200),
     ({"domain": "a.example", "platform_adapter": "wordpress", "credentials": {"x": 1}}, 502),
 ])
 def test_worker_errors(client, monkeypatch, site, status):
     monkeypatch.setattr(worker_app.store, "load_site", lambda _: site)
-    assert post(client).status_code == status
+    resp = post(client)
+    assert resp.status_code == status
+    if site and site.get("platform_adapter") == "unbuilt_unknown":
+        assert resp.json()["status"] == "unsupported"
