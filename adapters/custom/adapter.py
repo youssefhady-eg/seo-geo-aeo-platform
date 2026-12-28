@@ -162,14 +162,29 @@ def _collect_ld_types(blocks: list[Any]) -> set[str]:
     return types
 
 
-def _classify_asset_type(url: str, json_ld_blocks: list[Any] | None = None) -> str:
+def _is_blog_index_path(path: str) -> bool:
+    segments = [seg for seg in str(path or "").lower().strip("/").split("/") if seg]
+    if not segments or segments[-1] not in ("blog", "articles"):
+        return False
+    if len(segments) == 1:
+        return True
+    return len(segments) == 2 and bool(re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?", segments[0]))
+
+
+def _classify_asset_type(url: str, json_ld_blocks: list[Any] | None = None, *, article_context: bool = False) -> str:
     """Grounded post-type classification: URL editorial segments OR JSON-LD post types.
 
+    Bare blog/article indexes (/blog, /blog/, /en/blog, /articles) are pages, not posts.
     Flat permalinks (e.g. WordPress /%postname%/) carry BlogPosting/Article JSON-LD; using it
     prevents a resync from silently downgrading blog_post rows to page.
     """
     path = (urlparse(url).path or "").lower()
-    if any(seg in path for seg in ("/blog", "/post", "/article", "/guide")):
+    if _is_blog_index_path(path):
+        return "page"
+    segments = [seg for seg in path.strip("/").split("/") if seg]
+    if any(seg in ("blog", "post", "article", "articles", "guide") for seg in segments):
+        return "blog_post"
+    if article_context:
         return "blog_post"
     if _collect_ld_types(json_ld_blocks or []) & _POST_TYPE_LD:
         return "blog_post"

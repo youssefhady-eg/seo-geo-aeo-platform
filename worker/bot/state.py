@@ -27,6 +27,8 @@ MEMORY_KEY_MAX = 80
 MEMORY_VALUE_MAX = 500
 _MEMORY_UUID_ZERO = "00000000-0000-0000-0000-000000000000"
 INBOX_MAX_ATTEMPTS = max(1, int(os.environ.get("TELEGRAM_INBOX_MAX_ATTEMPTS", "5")))
+SENT_CARDS_KEY = "sent_cards"
+SENT_CARDS_TTL_SECONDS = 900
 
 
 def _cursor(conn):
@@ -247,6 +249,11 @@ def set_session_mode(
                            WHEN NOT (EXCLUDED.payload ? 'conversation_summary_updated_at') AND bot_sessions.payload ? 'conversation_summary_updated_at'
                                THEN jsonb_build_object('conversation_summary_updated_at', bot_sessions.payload->'conversation_summary_updated_at')
                            ELSE '{}'::jsonb
+                       END
+                       || CASE
+                           WHEN NOT (EXCLUDED.payload ? 'sent_cards') AND bot_sessions.payload ? 'sent_cards'
+                               THEN jsonb_build_object('sent_cards', bot_sessions.payload->'sent_cards')
+                           ELSE '{}'::jsonb
                        END,
                    updated_at = NOW()
              WHERE (%s::text IS NULL OR bot_sessions.mode = %s)
@@ -279,6 +286,9 @@ def clear_session_mode(conn, chat_id: int, telegram_user_id: int) -> bool:
                                      ELSE '{}'::jsonb END)
                             || (CASE WHEN payload ? 'conversation_summary_updated_at'
                                      THEN jsonb_build_object('conversation_summary_updated_at', payload->'conversation_summary_updated_at')
+                                     ELSE '{}'::jsonb END)
+                            || (CASE WHEN payload ? 'sent_cards'
+                                     THEN jsonb_build_object('sent_cards', payload->'sent_cards')
                                      ELSE '{}'::jsonb END)
                    END,
                    updated_at = NOW()
@@ -361,6 +371,92 @@ def get_last_context_meta(conn, chat_id: int, telegram_user_id: int) -> dict | N
         row = cur.fetchone()
     meta = row.get("meta") if row else None
     return meta if isinstance(meta, dict) else None
+
+
+def _fresh_sent_cards(raw, ttl_seconds: int = SENT_CARDS_TTL_SECONDS) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    now = time.time()
+    ttl = max(0, int(ttl_seconds))
+    fresh: dict = {}
+    for key, value in raw.items():
+        if not isinstance(value, dict):
+            continue
+        try:
+            at = float(value.get("at") or 0)
+        except (TypeError, ValueError):
+            continue
+        card_hash = str(value.get("hash") or "").strip()[:32]
+        if card_hash and now - at <= ttl:
+            fresh[str(key)] = {"hash": card_hash, "at": at}
+    return fresh
+
+
+def get_sent_cards(conn, chat_id: int, telegram_user_id: int, ttl_seconds: int = SENT_CARDS_TTL_SECONDS) -> dict:
+    """Return fresh cross-turn sent-card hashes from bot_sessions.payload (zero migration)."""
+    with _cursor(conn) as cur:
+        cur.execute(
+            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s",
+            (int(chat_id), int(telegram_user_id)),
+        )
+        row = cur.fetchone()
+    payload = row.get("payload") if row else None
+    raw = payload.get(SENT_CARDS_KEY) if isinstance(payload, dict) else None
+    return _fresh_sent_cards(raw, ttl_seconds=ttl_seconds)
+
+
+def remember_sent_card(
+    conn,
+    chat_id: int,
+    telegram_user_id: int,
+    site_id,
+    section: str,
+    card_hash: str,
+    ttl_seconds: int = SENT_CARDS_TTL_SECONDS,
+) -> bool:
+    """Persist one freshly sent (site_id, section) card hash in bot_sessions.payload."""
+    key = f"{str(site_id or '').strip()}:{str(section or '').strip().lower()}"
+    h = str(card_hash or "").strip()[:32]
+    if not key or key.endswith(":") or not h:
+        return False
+    with _cursor(conn) as cur:
+        cur.execute(
+            "SELECT payload FROM bot_sessions WHERE chat_id = %s AND telegram_user_id = %s FOR UPDATE",
+            (int(chat_id), int(telegram_user_id)),
+        )
+        row = cur.fetchone()
+        payload = row.get("payload") if row and isinstance(row.get("payload"), dict) else {}
+        cards = _fresh_sent_cards(payload.get(SENT_CARDS_KEY), ttl_seconds=ttl_seconds)
+        cards[key] = {"hash": h, "at": time.time()}
+        if len(cards) > 64:
+            cards = dict(sorted(cards.items(), key=lambda kv: kv[1]["at"])[-64:])
+        if row:
+            cur.execute(
+                """
+                UPDATE bot_sessions
+                   SET payload = jsonb_set(
+                       CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END,
+                       '{sent_cards}', %s::jsonb, true
+                   )
+                 WHERE chat_id = %s AND telegram_user_id = %s
+                """,
+                (json.dumps(cards, ensure_ascii=False), int(chat_id), int(telegram_user_id)),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO bot_sessions (chat_id, telegram_user_id, payload)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (chat_id, telegram_user_id) DO UPDATE
+                   SET payload = jsonb_set(
+                       CASE WHEN jsonb_typeof(bot_sessions.payload) = 'object'
+                            THEN bot_sessions.payload ELSE '{}'::jsonb END,
+                       '{sent_cards}', EXCLUDED.payload->'sent_cards', true
+                   )
+                """,
+                (int(chat_id), int(telegram_user_id), Json({SENT_CARDS_KEY: cards})),
+            )
+    return True
 
 
 _RECENT_HTML_TAG_RE = re.compile(r"<[^>]+>")

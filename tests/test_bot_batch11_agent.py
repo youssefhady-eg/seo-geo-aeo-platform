@@ -1443,6 +1443,48 @@ class AgentTests(unittest.TestCase):
         self.assertIn("lang", prompt)
         self.assertIn("<bdi>", prompt)
 
+    def test_30_cross_turn_card_dedupe_reshow_and_hash_change(self):
+        def tool_then_final(final_text: str):
+            seq = [
+                _tool_call("get_site_data", {"site_id": self.populated_id, "sections": ["prices"]}),
+                _final(final_text),
+            ]
+            return lambda **kwargs: seq.pop(0)
+
+        resp1 = self._run("What are beta prices?", tool_then_final("These are the measured plan prices."))
+        self.assertTrue(resp1.telemetry.get("locked_facts_attached"))
+        self.assertIn("100 EGP", self._text(resp1))
+        self.assertIn("Site Brain Q&amp;A", self._text(resp1))
+
+        resp2 = self._run(
+            "what are those numbers?",
+            tool_then_final("The measured plans are 100 EGP and 200 EGP."),
+        )
+        self.assertFalse(resp2.telemetry.get("locked_facts_attached"))
+        self.assertNotIn("Site Brain Q&amp;A", self._text(resp2))
+        self.assertIn("100 EGP", self._text(resp2))
+        self.assertNotIn("framing_blocked", resp2.telemetry)
+
+        resp3 = self._run(
+            "اعرض الأسعار تاني",
+            tool_then_final("Here are the prices again."),
+        )
+        self.assertTrue(resp3.telemetry.get("locked_facts_attached"))
+        self.assertTrue(
+            "Site Brain Q&amp;A" in self._text(resp3) or "استعلام الموقع" in self._text(resp3)
+        )
+
+        # Stored hash differs from the freshly rendered card -> re-attach.
+        state.remember_sent_card(
+            self.conn, self.chat, self.tg, self.populated_id, "prices", "0000000000000000"
+        )
+        resp4 = self._run(
+            "what are those numbers?",
+            tool_then_final("The measured plans are 100 EGP and 200 EGP."),
+        )
+        self.assertTrue(resp4.telemetry.get("locked_facts_attached"))
+        self.assertIn("Site Brain Q&amp;A", self._text(resp4))
+
     def test_21_token_cap_exceeded_and_tool_call_trim_and_empty_markdown(self):
         # TokenCapExceededError returns localized quota message with fallback_reason=budget_exceeded.
         def _raise_cap(**kw):

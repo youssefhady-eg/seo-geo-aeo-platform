@@ -853,6 +853,9 @@ def _render_prices(ctx: dict[str, Any], site: dict[str, Any], reply_language: st
             lines.append(f"• {label}: <b>{escape_html(' · '.join(str(p) for p in prices[:8]))}</b>")
             if url:
                 lines.append(f"{'الرابط:' if ar else 'Link:'} {escape_html(url)}")
+            snip = str(item.get("snippet") or "").strip()
+            if snip:
+                lines.append(f"{'السياق' if ar else 'Context'}: {_esc_text(snip, 140)}")
     elif js_shell:
         if ar:
             lines.append(

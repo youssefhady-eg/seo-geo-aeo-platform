@@ -14,10 +14,15 @@ from worker.bot.sanitize import clean_aliases, normalize_domain, strip_invisible
 from worker.urls import normalize_domain as _normalize_domain
 
 PRICE_RE = re.compile(
-    r"(?:[$€£¥₹]\s*\d[\d,.]*|"
-    r"\d[\d,.]*\s*(?:EGP|USD|EUR|GBP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD|"
+    r"(?:[$€£¥₹]\s*\d[\d,.]*"
+    r"(?:\s*(?:[KMB](?![A-Za-z])|ألف|آلاف|مليون|ملايين|مليار|مليارات))?|"
+    r"\d[\d,.]*"
+    r"(?:\s*(?:[KMB](?![A-Za-z])|ألف|آلاف|مليون|ملايين|مليار|مليارات))?"
+    r"\s*(?:EGP|USD|EUR|GBP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD|"
     r"جنيه|ج\.م|ريال|درهم|دينار|دولار|يورو|ليرة|شيكل)|"
-    r"\b(?:EGP|USD|EUR|GBP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD)\s*\d[\d,.]*)",
+    r"\b(?:EGP|USD|EUR|GBP|SAR|AED|QAR|KWD|BHD|OMR|JOD|ILS|TRY|CAD|AUD)\s*"
+    r"\d[\d,.]*"
+    r"(?:\s*(?:[KMB](?![A-Za-z])|ألف|آلاف|مليون|ملايين|مليار|مليارات))?)",
     re.I,
 )
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -74,6 +79,20 @@ def extract_prices(text: str | None) -> list[str]:
             seen.add(val.lower())
             found.append(val)
     return found
+
+
+def _extract_price_snippet(text: str, max_len: int = 120) -> str:
+    """Return compact whitespace-collapsed context around the first price match."""
+    cleaned = re.sub(r"\s+", " ", strip_invisible(text or "")).strip()
+    match = PRICE_RE.search(cleaned)
+    if not match:
+        return ""
+    start = max(0, match.start() - 50)
+    end = min(len(cleaned), match.end() + 50)
+    snippet = re.sub(r"\s+", " ", cleaned[start:end]).strip()
+    if max_len and len(snippet) > max_len:
+        snippet = snippet[:max_len].strip()
+    return snippet
 
 
 def get_latest_cro_audit(site_id: str, conn=None) -> dict[str, Any] | None:
@@ -904,10 +923,10 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
              WHERE site_id = %s::uuid AND COALESCE(slug,'') <> 'llms.txt'
                AND COALESCE(asset_type, '') <> 'blog_post'
                AND (
-                 COALESCE(title,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plan%%','%%package%%','%%cost%%','%%سعر%%','%%اسعار%%','%%أسعار%%','%%باقة%%','%%باقات%%'])
-                 OR COALESCE(meta_description,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plan%%','%%package%%','%%سعر%%','%%اسعار%%','%%أسعار%%','%%باقة%%','%%باقات%%'])
-                 OR COALESCE(url,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plans%%','%%package%%'])
-                 OR COALESCE(body_text,'') ~* '(EGP|USD|SAR|AED|[$€£¥₹]|جنيه|ريال|درهم|دولار)'
+                 COALESCE(title,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plan%%','%%plans%%','%%package%%','%%cost%%','%%سعر%%','%%اسعار%%','%%أسعار%%','%%باقة%%','%%باقات%%'])
+                 OR COALESCE(meta_description,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plan%%','%%plans%%','%%package%%','%%cost%%','%%سعر%%','%%اسعار%%','%%أسعار%%','%%باقة%%','%%باقات%%'])
+                 OR COALESCE(url,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plan%%','%%plans%%','%%package%%'])
+                 OR COALESCE(slug,'') ILIKE ANY (ARRAY['%%pricing%%','%%price%%','%%plan%%','%%plans%%','%%package%%','%%سعر%%','%%اسعار%%','%%أسعار%%','%%باقة%%','%%باقات%%'])
                )
              ORDER BY (COALESCE(url,'') ILIKE '%%pricing%%') DESC, last_synced_at DESC NULLS LAST
              LIMIT 20
@@ -916,13 +935,15 @@ def get_site_context(site_id: str, conn=None) -> dict[str, Any]:
         )
         pricing_items = []
         for r in cur.fetchall():
-            prices = extract_prices(" ".join(str(r.get(k) or "") for k in ("title", "meta_description", "body_text")))
+            combined_text = " ".join(str(r.get(k) or "") for k in ("title", "meta_description", "body_text"))
+            prices = extract_prices(combined_text)
             if prices:
                 pricing_items.append({
                     "url": r.get("url") or "",
                     "title": r.get("title") or "",
                     "slug": r.get("slug") or "",
                     "prices": prices,
+                    "snippet": _extract_price_snippet(combined_text),
                 })
         ctx["pricing_items"] = pricing_items
         rendered_pricing_items = []

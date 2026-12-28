@@ -48,7 +48,7 @@ class PolishPureTests(unittest.TestCase):
         self.assertIn("SEO & Ads — Isn't", visible)
         self.assertNotIn("&amp;amp;", rendered)
         self.assertNotIn("&amp;#039;", rendered)
-        boundary = composer._esc_text("x" * 98 + "& trailing", 100)
+        boundary = composer._esc_text("x" * 98 + "&amp; trailing", 100)
         self.assertTrue(boundary.endswith("&amp; "), boundary[-20:])
         self.assertIsNone(re.search(r"&[A-Za-z]+$", boundary))
 
