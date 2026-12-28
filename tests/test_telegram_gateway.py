@@ -18,6 +18,51 @@ if str(ROOT) not in sys.path:
 from worker import telegram_api, telegram_gateway
 
 
+class _StopEvent:
+    def __init__(self, stop_after_waits=None):
+        self._set = False
+        self.waits = []
+        self.stop_after_waits = stop_after_waits
+
+    def is_set(self):
+        return self._set
+
+    def set(self):
+        self._set = True
+
+    def wait(self, delay):
+        self.waits.append(float(delay))
+        if self.stop_after_waits is not None and len(self.waits) >= self.stop_after_waits:
+            self._set = True
+        return self._set
+
+
+class _GatewayFakeAPI:
+    def __init__(self, batches, event, *, raise_conflict=False):
+        self.batches = list(batches)
+        self.event = event
+        self.raise_conflict = raise_conflict
+        self.offset_calls = []
+        self.delete_calls = 0
+
+    def delete_webhook(self):
+        self.delete_calls += 1
+        return {"ok": True}
+
+    def get_updates(self, offset, *, poll_timeout=30):
+        self.offset_calls.append(int(offset))
+        if self.raise_conflict:
+            token = "123456789:" + ("B" * 35)
+            raise telegram_api.TelegramAPIError(
+                f"https://api.telegram.org/bot{token}/getUpdates HTTP 409 Conflict",
+                status=409,
+            )
+        if self.batches:
+            return self.batches.pop(0)
+        self.event.set()
+        return []
+
+
 class _FakeResponse:
     status = 200
 
@@ -87,6 +132,134 @@ class TelegramGatewayTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
+
+
+class TelegramPollRetryTests(unittest.TestCase):
+    def _run_poll(self, batches, forward_results, *, event=None, api=None):
+        token = "123456789:" + ("B" * 35)
+        event = event or _StopEvent()
+        api = api or _GatewayFakeAPI(batches, event)
+        forwarded = []
+
+        def fake_forward(update):
+            forwarded.append(int(update.get("update_id")))
+            if callable(forward_results):
+                return forward_results(update)
+            return forward_results.pop(0)
+
+        telegram_gateway._set_state(
+            last_forward_ok=False,
+            last_forward_error=None,
+            consecutive_forward_failures=0,
+            updates_dead_lettered=0,
+            dead_letters=[],
+        )
+        with mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": token}, clear=False), \
+             mock.patch.object(telegram_gateway, "TelegramAPI", lambda _token: api), \
+             mock.patch.object(telegram_gateway, "_forward_update", side_effect=fake_forward), \
+             mock.patch.object(telegram_gateway, "_stop_event", event):
+            telegram_gateway._poll_loop()
+        return api, event, forwarded
+
+    def test_status_classification_and_backoff_sequence(self):
+        from worker.telegram_poller import backoff_delay, classify_forward_result
+
+        self.assertEqual(classify_forward_result(200), "ok")
+        for status in (400, 413, 415, 422):
+            self.assertEqual(classify_forward_result(status), "poison_retryable")
+        for status in (401, 403, 404):
+            self.assertEqual(classify_forward_result(status), "hold_config")
+        for status in (408, 429, 500, 502, 503, 504):
+            self.assertEqual(classify_forward_result(status), "hold_transient")
+        self.assertEqual(classify_forward_result(None, "TimeoutError"), "hold_transient")
+        self.assertEqual([backoff_delay(i) for i in range(1, 8)], [2, 4, 8, 16, 30, 60, 60])
+
+    def test_failed_forward_backs_off_exponentially_and_holds_offset(self):
+        event = _StopEvent(stop_after_waits=7)
+        for status in (500, 401, 403, 404):
+            with self.subTest(status=status):
+                event = _StopEvent(stop_after_waits=7)
+                api, ev, forwarded = self._run_poll(
+                    [[{"update_id": 100, "message": {"message_id": 1, "text": "fixture"}}]] * 7,
+                    lambda _u, s=status: ("hold_config" if s in (401, 403, 404) else "hold_transient", s, f"HTTP {s}"),
+                    event=event,
+                )
+                self.assertEqual(ev.waits[:7], [2.0, 4.0, 8.0, 16.0, 30.0, 60.0, 60.0])
+                self.assertTrue(all(o == 0 for o in api.offset_calls))
+                self.assertTrue(all(uid == 100 for uid in forwarded))
+        with self.subTest(status="timeout"):
+            event = _StopEvent(stop_after_waits=7)
+            api, ev, forwarded = self._run_poll(
+                [[{"update_id": 100}]] * 7,
+                lambda _u: ("hold_transient", None, "TimeoutError"),
+                event=event,
+            )
+            self.assertEqual(ev.waits[:7], [2.0, 4.0, 8.0, 16.0, 30.0, 60.0, 60.0])
+            self.assertTrue(all(o == 0 for o in api.offset_calls))
+
+    def test_poison_update_dead_letters_metadata_and_advances_to_next(self):
+        event = _StopEvent()
+        api, ev, forwarded = self._run_poll(
+            [[{"update_id": 100, "message": {"text": "SECRET_SHOULD_NOT_BE_STORED"}},
+              {"update_id": 101, "message": {"text": "next"}}]],
+            [("poison_retryable", 400, "HTTP 400")] * 3 + [("ok", 200, None)],
+            event=event,
+        )
+        self.assertEqual(forwarded, [100, 100, 100, 101])
+        self.assertEqual(ev.waits, [2.0, 4.0])
+        state = telegram_gateway._get_state()
+        self.assertEqual(state["updates_dead_lettered"], 1)
+        self.assertEqual(state["dead_letters"], [{
+            "update_id": 100, "status_code": 400, "attempts": 3, "reason": "poison_retryable",
+        }])
+        self.assertNotIn("SECRET_SHOULD_NOT_BE_STORED", json.dumps(state))
+        self.assertEqual(api.offset_calls[-1], 102)
+
+    def test_partial_batch_holds_after_failed_update_without_sending_later(self):
+        event = _StopEvent()
+        api, ev, forwarded = self._run_poll(
+            [[{"update_id": 100}, {"update_id": 101}, {"update_id": 102}]],
+            [("ok", 200, None), ("hold_transient", 500, "HTTP 500")],
+            event=event,
+        )
+        self.assertEqual(forwarded, [100, 101])
+        self.assertEqual(ev.waits, [2.0])
+        self.assertEqual(api.offset_calls, [0, 101])
+
+    def test_successful_get_updates_does_not_clear_forward_failure(self):
+        event = _StopEvent()
+        self._run_poll(
+            [[{"update_id": 100}], []],
+            [("hold_transient", 500, "HTTP 500")],
+            event=event,
+        )
+        state = telegram_gateway._get_state()
+        self.assertFalse(state["last_forward_ok"])
+        self.assertEqual(state["last_forward_error"], "HTTP 500")
+        self.assertGreaterEqual(state["consecutive_forward_failures"], 1)
+
+    def test_409_calls_delete_webhook_and_backs_off_capped(self):
+        event = _StopEvent(stop_after_waits=7)
+        api = _GatewayFakeAPI([], event, raise_conflict=True)
+        _api, ev, _forwarded = self._run_poll([], None, event=event, api=api)
+        self.assertGreaterEqual(api.delete_calls, 8)  # initial delete + 7 conflict retries
+        self.assertEqual(ev.waits, [2.0, 4.0, 8.0, 16.0, 30.0, 60.0, 60.0])
+        self.assertTrue(all(o == 0 for o in api.offset_calls))
+
+    def test_health_fields_and_token_not_in_error_state(self):
+        event = _StopEvent(stop_after_waits=1)
+        api = _GatewayFakeAPI([], event, raise_conflict=True)
+        self._run_poll([], None, event=event, api=api)
+        state = telegram_gateway._get_state()
+        for key in ("last_forward_ok", "last_forward_error", "consecutive_forward_failures", "updates_dead_lettered"):
+            self.assertIn(key, state)
+        token = "123456789:" + ("B" * 35)
+        self.assertNotIn(token, str(state.get("last_error") or ""))
+        with mock.patch.object(telegram_gateway, "_db_connect", side_effect=RuntimeError("db")):
+            health = telegram_gateway.health()
+        for key in ("last_forward_ok", "last_forward_error", "consecutive_forward_failures", "updates_dead_lettered"):
+            self.assertIn(key, health)
+        self.assertNotIn(token, json.dumps(health))
 
 
 if __name__ == "__main__":

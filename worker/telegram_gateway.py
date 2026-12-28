@@ -14,6 +14,7 @@ import logging
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -24,13 +25,25 @@ from fastapi import FastAPI, Header, HTTPException
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict
 
+from worker.bot.sanitize import redact_secrets
 from worker.telegram_api import TelegramAPI, TelegramAPIError
+from worker.telegram_poller import (
+    DEFAULT_MAX_POISON_ATTEMPTS,
+    OUTCOME_HOLD_CONFIG,
+    OUTCOME_HOLD_TRANSIENT,
+    OUTCOME_OK,
+    OUTCOME_POISON,
+    RelayTracker,
+    backoff_delay,
+    classify_forward_result,
+)
 
 log = logging.getLogger("worker.telegram_gateway")
 
 POLL_TIMEOUT = max(1, int(os.environ.get("TELEGRAM_POLL_TIMEOUT", "30")))
 OUTBOX_INTERVAL = max(1.0, float(os.environ.get("TELEGRAM_OUTBOX_INTERVAL", "5")))
 OUTBOX_MAX_ATTEMPTS = max(1, int(os.environ.get("TELEGRAM_OUTBOX_MAX_ATTEMPTS", "10")))
+MAX_POISON_ATTEMPTS = max(1, int(os.environ.get("TELEGRAM_MAX_POISON_ATTEMPTS", str(DEFAULT_MAX_POISON_ATTEMPTS))))
 
 _stop_event = threading.Event()
 _state_lock = threading.Lock()
@@ -39,6 +52,11 @@ _state: dict[str, Any] = {
     "last_poll_ok": False,
     "last_error": None,
     "last_send_at": None,
+    "last_forward_ok": False,
+    "last_forward_error": None,
+    "consecutive_forward_failures": 0,
+    "updates_dead_lettered": 0,
+    "dead_letters": [],
 }
 
 
@@ -166,7 +184,41 @@ def _answer_callback_payload(payload: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(503, "Telegram delivery unavailable") from db_exc
 
 
-def _forward_update(update: dict[str, Any]) -> bool:
+def _safe_poll_error(exc: Exception) -> str:
+    """Sanitize poll/forward errors without ever returning a bot-token URL."""
+    if isinstance(exc, TelegramAPIError):
+        status = getattr(exc, "status", None)
+        if status is not None:
+            try:
+                return f"Telegram API HTTP {int(status)}"
+            except (TypeError, ValueError):
+                return "Telegram API error"
+        return type(exc).__name__
+    return redact_secrets(type(exc).__name__)[:120]
+
+
+def _safe_forward_error(outcome: str, status_code: int | None, error_name: str | None) -> str:
+    if status_code is not None:
+        try:
+            return f"HTTP {int(status_code)}"
+        except (TypeError, ValueError):
+            pass
+    if error_name:
+        return redact_secrets(str(error_name))[:120]
+    return redact_secrets(str(outcome or "forward failed"))[:120]
+
+
+def _sync_tracker_state(tracker: RelayTracker) -> None:
+    _set_state(
+        last_forward_ok=tracker.last_forward_ok,
+        last_forward_error=tracker.last_forward_error,
+        consecutive_forward_failures=tracker.consecutive_forward_failures,
+        updates_dead_lettered=tracker.updates_dead_lettered,
+        dead_letters=[dict(item) for item in tracker.dead_letters],
+    )
+
+
+def _forward_update(update: dict[str, Any]) -> tuple[str, int | None, str | None]:
     body = json.dumps(update, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         _forward_url(),
@@ -176,10 +228,20 @@ def _forward_update(update: dict[str, Any]) -> bool:
     )
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            return 200 <= int(response.status) < 300
+            status = int(response.status)
+            outcome = classify_forward_result(status)
+            if outcome == OUTCOME_OK:
+                return outcome, status, None
+            return outcome, status, f"HTTP {status}"
+    except urllib.error.HTTPError as exc:
+        status = int(exc.code)
+        outcome = classify_forward_result(status)
+        log.warning("n8n forward failed for update %s: HTTP %s (%s)", update.get("update_id"), status, outcome)
+        return outcome, status, f"HTTP {status}"
     except Exception as exc:
-        log.warning("n8n forward failed for update %s: %s", update.get("update_id"), type(exc).__name__)
-        return False
+        name = type(exc).__name__
+        log.warning("n8n forward failed for update %s: %s", update.get("update_id"), name)
+        return classify_forward_result(None, name), None, name
 
 
 def _poll_loop() -> None:
@@ -188,34 +250,69 @@ def _poll_loop() -> None:
         log.error("Telegram gateway polling disabled: TELEGRAM_BOT_TOKEN missing")
         return
     api = TelegramAPI(token)
+    tracker = RelayTracker(max_poison_attempts=MAX_POISON_ATTEMPTS)
+    _sync_tracker_state(tracker)
     try:
         api.delete_webhook()
     except Exception as exc:
         log.warning("Telegram deleteWebhook failed: %s", type(exc).__name__)
     offset = 0
+    poll_failures = 0
     while not _stop_event.is_set():
         try:
             updates = api.get_updates(offset, poll_timeout=POLL_TIMEOUT)
+            poll_failures = 0
             _set_state(last_poll_at=_utc_now(), last_poll_ok=True, last_error=None)
-            for update in updates:
-                update_id = update.get("update_id")
-                if not isinstance(update_id, int) or update_id < offset:
-                    continue
-                if not _forward_update(update):
-                    _set_state(last_poll_ok=False, last_error="n8n forward failed")
-                    break
-                offset = update_id + 1
         except TelegramAPIError as exc:
-            _set_state(last_poll_ok=False, last_error=str(exc)[:300])
-            if "409" in str(exc):
+            poll_failures += 1
+            _set_state(last_poll_ok=False, last_error=_safe_poll_error(exc))
+            if getattr(exc, "status", None) == 409 or "409" in str(exc):
                 try:
                     api.delete_webhook()
                 except Exception:
                     pass
-            _stop_event.wait(3.0)
+            if _stop_event.wait(backoff_delay(poll_failures)):
+                break
+            continue
         except Exception as exc:
-            _set_state(last_poll_ok=False, last_error=type(exc).__name__)
-            _stop_event.wait(3.0)
+            poll_failures += 1
+            _set_state(last_poll_ok=False, last_error=_safe_poll_error(exc))
+            if _stop_event.wait(backoff_delay(poll_failures)):
+                break
+            continue
+
+        for update in updates:
+            if _stop_event.is_set():
+                break
+            update_id = update.get("update_id")
+            if not isinstance(update_id, int) or update_id < offset:
+                continue
+            hold = False
+            while not _stop_event.is_set():
+                outcome, status_code, error_name = _forward_update(update)
+                if outcome == OUTCOME_OK:
+                    tracker.record_forward_ok()
+                    _sync_tracker_state(tracker)
+                    offset = update_id + 1
+                    break
+                tracker.record_forward_failure(outcome, status_code, error_name)
+                _sync_tracker_state(tracker)
+                if outcome == OUTCOME_POISON:
+                    dead, attempts = tracker.record_poison_attempt(update_id, status_code, outcome)
+                    _sync_tracker_state(tracker)
+                    if dead:
+                        offset = update_id + 1
+                        break
+                    if _stop_event.wait(backoff_delay(attempts)):
+                        hold = True
+                        break
+                    continue
+                delay = backoff_delay(tracker.consecutive_forward_failures)
+                _stop_event.wait(delay)
+                hold = True
+                break
+            if hold or _stop_event.is_set():
+                break
 
 
 def _execute_outbox_row(row: dict[str, Any]) -> None:
