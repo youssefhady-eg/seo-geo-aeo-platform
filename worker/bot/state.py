@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from psycopg2.extras import Json, RealDictCursor
 
 import psycopg2
+from worker.bot.sanitize import contains_secret, redact_secrets
 
 BOT_MODES = ("idle", "await_arg", "site_picker")
 _CONTINUATION_DOMAIN = b"seo-worker-bot-continuation-v1"
@@ -270,6 +271,7 @@ def _clean_recent_text(text, max_chars: int) -> str:
     value = html.unescape(value)
     value = strip_invisible(value)
     value = " ".join(value.split())
+    value = redact_secrets(value)
     limit = max(0, int(max_chars or 0))
     if limit and len(value) > limit:
         value = value[:limit].rstrip()
@@ -301,7 +303,7 @@ def _filter_recent_turns(turns, ttl_minutes: int = RECENT_TURNS_TTL_MINUTES, max
         intent = item.get("intent")
         fresh.append({
             "role": role,
-            "text": text,
+            "text": redact_secrets(text),
             "intent": str(intent) if isinstance(intent, str) and intent else None,
             "ts": str(ts),
         })
@@ -484,9 +486,10 @@ def refresh_conversation_summary(
         if not older_lines:
             return False
         prev_raw = existing_payload.get("conversation_summary")
-        prev_lines = [ln.strip() for ln in prev_raw.splitlines() if ln.strip()] if isinstance(prev_raw, str) else []
+        prev_lines = [ln.strip() for ln in redact_secrets(prev_raw).splitlines() if ln.strip()] if isinstance(prev_raw, str) else []
         merged = _merge_summary_lines(prev_lines, older_lines)
         summary = _cap_summary_lines(merged, max_chars)
+        summary = redact_secrets(summary)
         if not summary:
             return False
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -556,7 +559,7 @@ def get_conversation_summary(conn, chat_id: int, user_id: int) -> str:
         )
         row = cur.fetchone()
     summary = row.get("summary") if row else None
-    return summary.strip() if isinstance(summary, str) else ""
+    return redact_secrets(summary.strip()) if isinstance(summary, str) else ""
 
 
 def _safe_memory_read(conn, fn, default):
@@ -596,9 +599,12 @@ def safe_get_bot_memories(conn, tenant_id: str, user_id: str, **kwargs) -> list[
 
 _MEMORY_KEY_SEP_RE = re.compile(r"[^\w]+|_+", re.UNICODE)
 _SECRET_KEY_RE = re.compile(
-    r"(?:^|_)(?:password|passwd|pwd|secret|api_?key|access_?token|refresh_?token|"
-    r"auth_?token|bearer_?token|bot_?token|oauth_?token|private_?key|client_?secret|"
-    r"app_?password|vault_?key|encryption_?key|webhook_?secret|credentials?)(?:$|_)",
+    r"(?:^|_)(?:password|passwd|pwd|pass|passcode|secret|secrets|token|tokens|"
+    r"api_?key|apikey|access_?token|refresh_?token|auth_?token|bearer_?token|"
+    r"bot_?token|oauth_?token|private_?key|client_?secret|app_?password|vault_?key|"
+    r"encryption_?key|webhook_?secret|webhook_?header_?value|credentials?|auth|"
+    r"authorization|cookie|x_?api_?key|db_?pass|db_?password)(?:$|_)|"
+    r"(?:^|_)(?:كلمة_?(?:السر|المرور)|باسورد|مفتاح_?(?:api|خاص|سري)|رمز_?سري)(?:$|_)",
     re.I,
 )
 _SECRET_VALUE_PATTERNS = (
@@ -649,7 +655,7 @@ def _normalize_memory_value(value: str, *, key: str = "") -> str:
         cleaned = cleaned[:MEMORY_VALUE_MAX].rstrip()
     if not cleaned:
         raise ValueError("memory value cannot be empty")
-    if _looks_like_secret(key, cleaned):
+    if _looks_like_secret(key, cleaned) or contains_secret(cleaned):
         raise ValueError("cannot store secrets, tokens, or passwords in memory")
     return cleaned
 
@@ -763,7 +769,7 @@ def get_bot_memories(
         updated = row.get("updated_at")
         out.append({
             "key": str(row.get("key") or ""),
-            "value": str(row.get("value") or ""),
+            "value": redact_secrets(str(row.get("value") or "")),
             "site_id": row.get("site_id"),
             "updated_at": updated.isoformat() if hasattr(updated, "isoformat") else str(updated or ""),
         })

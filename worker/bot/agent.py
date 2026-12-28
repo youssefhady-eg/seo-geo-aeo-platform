@@ -15,7 +15,7 @@ from worker import correlate, llm_orchestrator
 from worker.bot import commands, composer, registry, repo, state
 from worker.bot.commands import CommandContext
 from worker.bot.models import BotResponse
-from worker.bot.sanitize import fold_arabic, strip_invisible
+from worker.bot.sanitize import fold_arabic, redact_secrets, strip_invisible
 from worker.bot.telegram_fmt import code_chip, escape_html
 
 log = logging.getLogger("worker.bot.agent")
@@ -66,6 +66,7 @@ def _visible_text(value: Any, max_chars: int = MAX_TURN_CHARS) -> str:
     text = re.sub(r"<[^>]+>", "", str(value or ""))
     text = strip_invisible(text)
     text = " ".join(text.split())
+    text = redact_secrets(text)
     if len(text) > max_chars:
         text = text[:max_chars].rstrip()
     return text
@@ -179,14 +180,26 @@ def _system_prompt(
     sites = [_site_compact(site) for site in permitted or [] if isinstance(site, dict)]
     active = _site_compact(active_site) if isinstance(active_site, dict) and active_site.get("site_id") else None
     mem = memories if isinstance(memories, dict) else {}
+    def _safe_mem(rows):
+        out = []
+        for row in list(rows or []):
+            if not isinstance(row, dict):
+                continue
+            item = dict(row)
+            if "value" in item:
+                item["value"] = redact_secrets(str(item.get("value") or ""))
+            if "key" in item:
+                item["key"] = redact_secrets(str(item.get("key") or ""))
+            out.append(item)
+        return out
     context = {
         "reply_language_hint": "ar" if language == "ar" else "en",
         "permitted_sites": sites,
         "active_site": active,
-        "conversation_summary": str(conversation_summary or ""),
+        "conversation_summary": redact_secrets(str(conversation_summary or "")),
         "memories": {
-            "user": list(mem.get("user") or []),
-            "site": list(mem.get("site") or []),
+            "user": _safe_mem(mem.get("user")),
+            "site": _safe_mem(mem.get("site")),
         },
     }
     prompt = (
@@ -462,6 +475,30 @@ def _dispatch_site_command(
     return commands.dispatch(ctx, command, str(site.get("domain") or "")), None
 
 
+def _redacted_tool_calls(calls):
+    """Copy tool calls with secret-bearing string arguments redacted."""
+    out = []
+    for call in list(calls or []):
+        if not isinstance(call, dict):
+            out.append(call)
+            continue
+        copied = dict(call)
+        fn = call.get("function")
+        if isinstance(fn, dict):
+            fn_copy = dict(fn)
+            args = fn_copy.get("arguments")
+            if isinstance(args, str):
+                fn_copy["arguments"] = redact_secrets(args)
+            elif isinstance(args, dict):
+                fn_copy["arguments"] = {
+                    k: redact_secrets(v) if isinstance(v, str) else v
+                    for k, v in args.items()
+                }
+            copied["function"] = fn_copy
+        out.append(copied)
+    return out
+
+
 def _execute_tool(
     *,
     name: str,
@@ -631,13 +668,13 @@ def run_agent(
     quoted_text: str | None = None,
 ) -> BotResponse:
     """Run the bounded tool loop and return the final Telegram-safe BotResponse."""
-    clean = strip_invisible(text or "").strip()[:MAX_INPUT_CHARS]
-    quoted = strip_invisible(quoted_text or "").strip()[:MAX_INPUT_CHARS]
+    clean = redact_secrets(strip_invisible(text or "").strip())[:MAX_INPUT_CHARS]
+    quoted = redact_secrets(strip_invisible(quoted_text or "").strip())[:MAX_INPUT_CHARS]
     history = [] if recent_turns is None else list(recent_turns)
     if recent_turns is None:
         history = state.get_recent_turns(conn, ctx.chat_id, ctx.telegram_user_id)
     history = [
-        {"role": str(item.get("role")), "content": str(item.get("text") or "")}
+        {"role": str(item.get("role")), "content": redact_secrets(str(item.get("text") or ""))}
         for item in history[-MAX_HISTORY_TURNS:]
         if isinstance(item, dict) and item.get("role") in ("user", "assistant") and str(item.get("text") or "").strip()
     ]
@@ -652,7 +689,9 @@ def run_agent(
         verified_chosen = _pick_site(permitted, str(chosen_site.get("site_id") or ""))
         if verified_chosen is not None:
             active_site = verified_chosen
-    conversation_summary = state.safe_get_conversation_summary(conn, ctx.chat_id, ctx.telegram_user_id)
+    conversation_summary = redact_secrets(
+        state.safe_get_conversation_summary(conn, ctx.chat_id, ctx.telegram_user_id)
+    )
     tenant_id = str(ctx.user.get("tenant_id") or "")
     user_id = str(ctx.user.get("user_id") or "")
     active_site_id_resolved = str(active_site.get("site_id") or "") if isinstance(active_site, dict) else ""
@@ -820,12 +859,15 @@ def run_agent(
             return _build_text_response(content)
 
         capped_calls = list(tool_calls[:MAX_TOOL_CALLS_PER_STEP])
+        redacted_calls = _redacted_tool_calls(capped_calls)
         if isinstance(assistant_message, dict):
             trimmed_msg = dict(assistant_message)
-            trimmed_msg["tool_calls"] = capped_calls
+            if isinstance(trimmed_msg.get("content"), str):
+                trimmed_msg["content"] = redact_secrets(trimmed_msg["content"])
+            trimmed_msg["tool_calls"] = redacted_calls
             messages.append(trimmed_msg)
         else:
-            messages.append({"role": "assistant", "content": str(result.get("content") or ""), "tool_calls": capped_calls})
+            messages.append({"role": "assistant", "content": redact_secrets(str(result.get("content") or "")), "tool_calls": redacted_calls})
         for call in capped_calls:
             if time.monotonic() >= deadline:
                 break
@@ -874,7 +916,7 @@ def run_agent(
                 "role": "tool",
                 "tool_call_id": call_id,
                 "name": name,
-                "content": _json_dumps(tool_result if tool_result is not None else _tool_error("tool_failed")),
+                "content": redact_secrets(_json_dumps(tool_result if tool_result is not None else _tool_error("tool_failed"))),
             })
         if time.monotonic() >= deadline:
             break

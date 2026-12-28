@@ -16,7 +16,7 @@ from worker.bot.models import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
 )
-from worker.bot.sanitize import normalize_domain, strip_bot_mention, strip_invisible
+from worker.bot.sanitize import normalize_domain, redact_secrets, strip_bot_mention, strip_invisible
 from worker.bot.telegram_fmt import code_chip
 
 _SOURCE_PREFIX = {"telegram": "tg", "shadow": "sh", "fixture": "fx"}
@@ -84,7 +84,7 @@ def _extract_quoted_text(req: BotHandleRequest) -> str:
     if msg is None or msg.reply_to_message is None:
         return ""
     reply = msg.reply_to_message
-    return strip_invisible(reply.text or reply.caption or "").strip()[:2000]
+    return redact_secrets(strip_invisible(reply.text or reply.caption or "").strip()[:2000])
 
 
 def _handle_natural_text(
@@ -317,7 +317,7 @@ def _handle_update_impl(conn, req: BotHandleRequest, request_id: str) -> BotResp
                 or bool(tel.get("sensitive"))
                 or bool(tel.get("viewer_blocked"))
                 or tel.get("agent_mode") == "tool_loop"
-                or cmd in ("addsite", "editsite", "cancel")
+                or cmd in ("addsite", "editsite", "cancel", "remember")
                 or first_chunk.startswith("⛔ Unauthorized")
             )
             if not skip_history and text and not cb_data:
