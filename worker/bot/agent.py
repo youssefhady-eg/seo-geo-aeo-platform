@@ -652,26 +652,19 @@ def run_agent(
         verified_chosen = _pick_site(permitted, str(chosen_site.get("site_id") or ""))
         if verified_chosen is not None:
             active_site = verified_chosen
-    try:
-        conversation_summary = state.get_conversation_summary(conn, ctx.chat_id, ctx.telegram_user_id)
-    except Exception:
-        conversation_summary = ""
+    conversation_summary = state.safe_get_conversation_summary(conn, ctx.chat_id, ctx.telegram_user_id)
     tenant_id = str(ctx.user.get("tenant_id") or "")
     user_id = str(ctx.user.get("user_id") or "")
     active_site_id_resolved = str(active_site.get("site_id") or "") if isinstance(active_site, dict) else ""
     user_mem: list[dict[str, Any]] = []
     site_mem: list[dict[str, Any]] = []
     if tenant_id and user_id:
-        try:
-            user_mem = state.get_bot_memories(conn, tenant_id, user_id)
-            if active_site_id_resolved:
-                site_rows = state.get_bot_memories(
-                    conn, tenant_id, user_id, site_id=active_site_id_resolved,
-                )
-                site_mem = [m for m in site_rows if m.get("site_id")]
-        except Exception:
-            user_mem = []
-            site_mem = []
+        user_mem = state.safe_get_bot_memories(conn, tenant_id, user_id)
+        if active_site_id_resolved:
+            site_rows = state.safe_get_bot_memories(
+                conn, tenant_id, user_id, site_id=active_site_id_resolved,
+            )
+            site_mem = [m for m in site_rows if m.get("site_id")]
     system = _system_prompt(
         permitted,
         active_site,

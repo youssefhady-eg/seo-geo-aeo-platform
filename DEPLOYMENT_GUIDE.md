@@ -79,7 +79,7 @@ docker exec seo_worker python -c "import urllib.request; print(urllib.request.ur
 
 Expected worker output: `{"status":"ok"}`.
 
-> **Note:** `db/schema.sql`, `db/seed_alert_profiles.sql`, `db/init_app_role.sh` and migrations `001`–`007` run automatically on **first boot only** (empty `pgdata` volume), in that order. A fresh install needs nothing from section 4 except the skills sync.
+> **Note:** `db/schema.sql`, `db/seed_alert_profiles.sql`, `db/init_app_role.sh` and migrations `001`–`026` run automatically on **first boot only** (empty `pgdata` volume), in that order. A fresh install needs nothing from section 4 except the skills sync.
 
 ---
 
@@ -89,13 +89,29 @@ Expected worker output: `{"status":"ok"}`.
 
 **Upgrading an existing database:** apply the migrations you have not run yet, in numeric order. They are idempotent. Do **not** run a blanket `GRANT ... ON ALL TABLES ... TO seo_app`: that gives n8n back access to `site_credentials`.
 
+Run the migration runner from the repo root with `PG*` pointing at the target database (for example with the existing `infra/.env` values in the environment):
+
 ```bash
 set -a; source infra/.env; set +a
-for m in db/migrations/00{1,2,3,4,5,6,7}_*.sql; do
+PGHOST=127.0.0.1 PGPORT="${POSTGRES_PORT:-5432}" PGUSER="$POSTGRES_USER" PGPASSWORD="$POSTGRES_PASSWORD" PGDATABASE="$POSTGRES_DB" \
+  python scripts/apply_migrations.py --check
+PGHOST=127.0.0.1 PGPORT="${POSTGRES_PORT:-5432}" PGUSER="$POSTGRES_USER" PGPASSWORD="$POSTGRES_PASSWORD" PGDATABASE="$POSTGRES_DB" \
+  python scripts/apply_migrations.py
+```
+
+The runner tracks applied migrations in `schema_migrations`, applies any pending `db/migrations/*.sql` file in numeric order (including `025_telegram_outbox.sql` and `026_bot_memories.sql`), and fails if a required runtime table is still missing.
+
+If you prefer raw `psql` (all migrations, not only `001`–`007`):
+
+```bash
+set -a; source infra/.env; set +a
+for m in $(ls db/migrations/*.sql | sort); do
   echo "== $m"
   docker exec -i seo_postgres psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" < "$m"
 done
 ```
+
+The worker also logs a startup warning if `bot_sessions`, `bot_memories`, `telegram_outbox`, or `cro_ux_audits` is missing, so an un-upgraded database is visible in logs without crashing requests.
 
 A database created before the role split has no `seo_worker` role, and the first-boot role script will not run again. Create it once, *before* running `005`:
 

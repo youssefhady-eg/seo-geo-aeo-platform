@@ -51,6 +51,21 @@ def transaction() -> Iterator[Any]:
         conn.close()
 
 
+REQUIRED_RUNTIME_TABLES = ("bot_sessions", "bot_memories", "telegram_outbox", "cro_ux_audits")
+
+
+def missing_required_tables(tables: tuple[str, ...] = REQUIRED_RUNTIME_TABLES) -> list[str]:
+    """Return required runtime tables missing from the current database schema."""
+    missing: list[str] = []
+    with transaction() as cur:
+        for table in tables:
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL AS present", (f"public.{table}",))
+            row = cur.fetchone()
+            if not row or not row.get("present"):
+                missing.append(table)
+    return missing
+
+
 def _vault_key() -> str:
     key = os.environ.get("VAULT_KEY", "")
     if len(key) < 24:

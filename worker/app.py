@@ -36,6 +36,21 @@ log = logging.getLogger("worker")
 app = FastAPI(title="SEO Worker", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+@app.on_event("startup")
+def _check_required_schema_on_startup() -> None:
+    """Warn (never fail) when an existing database has not applied the latest migrations."""
+    try:
+        missing = store.missing_required_tables()
+    except Exception as exc:
+        log.warning("Schema check skipped: %s", type(exc).__name__)
+        return
+    if missing:
+        log.warning(
+            "Database schema upgrade required; missing tables: %s. Run scripts/apply_migrations.py.",
+            ", ".join(missing),
+        )
+
+
 def require_token(authorization: str = Header(default="")) -> None:
     token = os.environ.get("WORKER_TOKEN", "")
     if len(token) < 24:

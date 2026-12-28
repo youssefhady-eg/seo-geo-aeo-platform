@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 
 from psycopg2.extras import Json, RealDictCursor
 
+import psycopg2
+
 BOT_MODES = ("idle", "await_arg", "site_picker")
 _CONTINUATION_DOMAIN = b"seo-worker-bot-continuation-v1"
 RECENT_TURNS_TTL_MINUTES = 1440
@@ -557,6 +559,41 @@ def get_conversation_summary(conn, chat_id: int, user_id: int) -> str:
     return summary.strip() if isinstance(summary, str) else ""
 
 
+def _safe_memory_read(conn, fn, default):
+    """Run a memory read under a savepoint so a missing table never aborts the caller transaction."""
+    use_sp = not bool(getattr(conn, "autocommit", False))
+    try:
+        if use_sp:
+            with _cursor(conn) as cur:
+                cur.execute("SAVEPOINT sp_memory_read")
+        result = fn()
+        if use_sp:
+            with _cursor(conn) as cur:
+                cur.execute("RELEASE SAVEPOINT sp_memory_read")
+        return result
+    except psycopg2.errors.UndefinedTable:
+        if use_sp:
+            try:
+                with _cursor(conn) as cur:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_memory_read")
+                    cur.execute("RELEASE SAVEPOINT sp_memory_read")
+            except psycopg2.Error:
+                pass
+        return default
+
+
+def safe_get_conversation_summary(conn, chat_id: int, user_id: int) -> str:
+    return _safe_memory_read(
+        conn, lambda: get_conversation_summary(conn, chat_id, user_id), "",
+    )
+
+
+def safe_get_bot_memories(conn, tenant_id: str, user_id: str, **kwargs) -> list[dict]:
+    return _safe_memory_read(
+        conn, lambda: get_bot_memories(conn, tenant_id, user_id, **kwargs), [],
+    )
+
+
 _MEMORY_KEY_SEP_RE = re.compile(r"[^\w]+|_+", re.UNICODE)
 _SECRET_KEY_RE = re.compile(
     r"(?:^|_)(?:password|passwd|pwd|secret|api_?key|access_?token|refresh_?token|"
@@ -916,6 +953,8 @@ __all__ = [
     "release_dedupe",
     "remember_bot_memory",
     "safe_append_recent_turn",
+    "safe_get_bot_memories",
+    "safe_get_conversation_summary",
     "safe_refresh_conversation_summary",
     "set_session_mode",
     "sign_continuation",
