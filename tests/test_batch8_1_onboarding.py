@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +91,7 @@ class OnboardingTelegramRetryTests(unittest.TestCase):
 
 
 class Live69r7r7aUnblockTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_69r7r7a_adapter_is_custom_with_zero_credentials(self):
         with store.transaction() as cur:
             cur.execute(
@@ -102,6 +104,7 @@ class Live69r7r7aUnblockTests(unittest.TestCase):
         self.assertEqual(row["platform_adapter"], "custom")
         self.assertEqual(int(row["cred_rows"]), 0)
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_69r7r7a_has_no_stuck_onboarding_state_and_brain_items_exist(self):
         with store.transaction() as cur:
             cur.execute(

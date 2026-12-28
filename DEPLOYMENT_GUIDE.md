@@ -163,6 +163,7 @@ python3 scripts/sync_skills_to_pg.py
 * **OpenRouter Auth** (`Header Auth`): Name `Authorization`, Value `Bearer <YOUR_OPENROUTER_API_KEY>`.
 * **PageSpeed API Key** (`Query Auth`): Name `key`, Value `<YOUR_GOOGLE_PSI_API_KEY>`.
 * **Telegram Bot** (`Telegram API`): Bot token from `@BotFather`.
+* **Telegram account** (`Telegram API`): referenced by the `Send Optimization Failed` node in `08_onpage_pdp_meta_refresh.json`; assign the same Telegram bot token as **Telegram Bot**. All `n8n-nodes-base.telegram` send nodes in workflows 02, 03, 04, 05, 06, 07, 08, 10 and 99 currently send directly to Telegram (they still require an n8n Telegram API credential); `seo_telegram_gateway` handles the Site Brain bot's inbound/outbound chat relay.
 
 
 3. Import these workflows from `n8n-workflows/`:

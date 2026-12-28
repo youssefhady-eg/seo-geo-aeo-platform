@@ -100,7 +100,10 @@ def test_wf10_runs_reconcile_with_worker_auth():
     assert call["parameters"]["url"] == "http://worker:8000/reconcile"
     assert call["credentials"]["httpHeaderAuth"]["name"] == "Worker Auth"
     assert nodes["Every 10 Minutes"]["parameters"]["rule"]["interval"][0]["minutesInterval"] == 10
-    assert targets(wf, "Reconcile via Worker") == ["Needs a Human?"] and targets(wf, "Needs a Human?") == ["Alert Admin"]
+    assert targets(wf, "Reconcile via Worker") == ["Needs a Human?"]
+    assert targets(wf, "Needs a Human?") == ["Resolve Admin Chat"]
+    assert targets(wf, "Resolve Admin Chat") == ["Has Admin Chat?"]
+    assert targets(wf, "Has Admin Chat?") == ["Alert Admin"]
 
 
 def test_guide_tells_you_to_create_every_credential_the_workflows_use():
@@ -170,9 +173,19 @@ def test_wf06_bad_model_output_is_not_mistaken_for_a_rate_limit(msg):
     assert not _transient_regex().search(msg)
 
 
-def test_wf06_does_not_ask_for_json_ld_it_never_uses():
-    js = nodes_by_name(load("06_high_volume_blog_pipeline.json"))["Build OpenRouter Request"]["parameters"]["jsCode"]
-    assert "json_ld" not in js
+def test_wf06_requests_json_ld_and_wires_it_through_validation_and_storage():
+    wf = load("06_high_volume_blog_pipeline.json")
+    nodes = nodes_by_name(wf)
+    build_js = nodes["Build OpenRouter Request"]["parameters"]["jsCode"]
+    assert "json_ld" in build_js
+    assert "separate json_ld key" in build_js
+    parse_js = nodes["Parse Draft & Tokens"]["parameters"]["jsCode"]
+    assert "raw_json_ld: draft.json_ld || null" in parse_js
+    validate_body = nodes["Validate Blog JSON-LD via Worker"]["parameters"]["jsonBody"]
+    assert "json_ld: $json.raw_json_ld" in validate_body
+    save_sql = nodes["Save Draft & Log Tokens"]["parameters"]["query"]
+    assert "draft_json_ld" in save_sql
+    assert "raw_json_ld" in nodes["Save Draft & Log Tokens"]["parameters"]["options"]["queryReplacement"]
 
 
 def test_blog_drafting_never_loads_the_openaeo_agent_playbook():

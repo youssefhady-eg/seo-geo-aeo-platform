@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+import os
 import uuid
 from pathlib import Path
 
@@ -176,6 +177,7 @@ class WF03EvidenceTests(unittest.TestCase):
                        "Measured CWV evidence:", "Measured evidence:", "metricExact"):
             self.assertIn(needle, js, needle)
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_save_weekly_audit_writes_run_id(self):
         import psycopg2
 
@@ -216,6 +218,7 @@ class WF05GeoDedupeTests(unittest.TestCase):
         self.assertIn("geo_latest", q)
         self.assertNotIn("FROM geo_citation_checks g WHERE", q)
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_aggregate_counts_latest_run_only(self):
         import psycopg2
 

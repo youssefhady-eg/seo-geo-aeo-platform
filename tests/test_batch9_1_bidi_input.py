@@ -9,6 +9,7 @@ import json
 import re
 import sys
 import unittest
+import os
 from pathlib import Path
 
 import psycopg2
@@ -70,6 +71,7 @@ class WorkerBidiStripTests(unittest.TestCase):
             self.assertFalse(openaeo_site_check.valid_domain(bad), bad)
         self.assertEqual(openaeo_site_check.strip_invisible("\u2066abc\u200f"), "abc")
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_live_site_resolution_strips_invisible(self):
         site = store.load_site_by_domain("\u206669r7r7a.shop\u2069")
         self.assertIsNotNone(site)
@@ -113,6 +115,7 @@ class FailedProbeSurfaceScoreTests(unittest.TestCase):
         self.assertEqual(correlate.openaeo_surface_score(raw0_crawlers), 75.0)
         self.assertEqual(correlate.openaeo_surface_score({**good, "problems": ["a", "b"]}), 80.0)
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_failed_probe_snapshot_does_not_downgrade_live_crawl_score(self):
         src = inspect.getsource(correlate.score_health)
         self.assertIn('summary.get("aeo_surface_score")', src)

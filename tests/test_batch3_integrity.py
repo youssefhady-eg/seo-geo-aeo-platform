@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import sys
 import unittest
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -249,6 +250,7 @@ class WorkflowSQLTests(unittest.TestCase):
 
         return psycopg2.connect("")
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_wf05_filters_source_grain_query_type_weighted_position(self):
         q = _node(WF05, "Aggregate Monthly Outcomes")["parameters"]["query"]
         self.assertIn("m.source = 'gsc'", q)
@@ -271,6 +273,7 @@ class WorkflowSQLTests(unittest.TestCase):
         tenant_id, domain, parent_domain = cur.fetchone()
         return (language, "blog_post", VONDERA, "pricing", keyword, domain, parent_domain or "", str(tenant_id))
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_wf06_copy_snippets_empty_when_score_zero(self):
         q = _node(WF06, "Load Skills & Context")["parameters"]["query"]
         self.assertIn("match_score > 0", q)
@@ -286,6 +289,7 @@ class WorkflowSQLTests(unittest.TestCase):
             payload = json.loads(payload)
         self.assertEqual(payload, [], "score==0 must return no snippets (never legal/privacy fallback pages)")
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_wf06_copy_snippets_returns_matched_pages(self):
         q = _node(WF06, "Load Skills & Context")["parameters"]["query"]
         with self._conn() as conn, conn.cursor() as cur:

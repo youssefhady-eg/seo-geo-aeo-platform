@@ -172,6 +172,7 @@ def test_endpoint_subprocess_does_not_inherit_secrets(monkeypatch):
     for k, v in {"VAULT_KEY": "vk", "PGPASSWORD": "pw", "OPENROUTER_API_KEY": "or"}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(ec, "_resolve_public", lambda url: ("shop.example", "93.184.216.34", 443))
+    monkeypatch.setattr(worker_app.correlate, "resolve_site_ref", lambda *a, **k: None)
     seen = {}
 
     def fake_run(cmd, **kw):
@@ -182,7 +183,19 @@ def test_endpoint_subprocess_does_not_inherit_secrets(monkeypatch):
 
     monkeypatch.setattr("subprocess.run", fake_run)
     r = audit(TestClient(worker_app.app), domain="shop.example", pricing="/pricing", crawl=3)
-    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert r.status_code == 200
+    body = r.json()
+    assert body.get("ok") is True
+    assert set(body) <= {
+        "ok",
+        "aeo_surface_score",
+        "aeo_surface_breakdown",
+        "js_shell_suspected",
+        "js_shell_reasons",
+    }
+    for secret in (TOKEN, "vk", "pw"):
+        assert secret not in r.text
+    assert '"or"' not in r.text
     assert "PATH" in seen["env"]
     assert not {"VAULT_KEY", "PGPASSWORD", "WORKER_TOKEN", "OPENROUTER_API_KEY"} & set(seen["env"])
 

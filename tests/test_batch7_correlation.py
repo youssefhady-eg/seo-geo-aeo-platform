@@ -9,6 +9,7 @@ import inspect
 import re
 import sys
 import unittest
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -173,6 +174,7 @@ class Rule2GeoReadinessTests(unittest.TestCase):
         row2 = dict(row, live_schema_types=["Organization"], aeo_probe_failed=False)
         self.assertNotIn("schema_live_vs_brain_mismatch", correlate.geo_blockers(row2))
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_views_exist_and_live_boostrank_blockers(self):
         with store.transaction() as cur:
             cur.execute("SELECT to_regclass('site_audit_snapshots') AS t, to_regclass('v_site_health_signals') AS v1, "
@@ -210,6 +212,7 @@ class Rule5KeywordMappingTests(unittest.TestCase):
         self.assertIsNotNone(res)
         return {r["keyword"]: r for r in res["results"]}
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_arabic_match_and_separated_variant_map_to_pricing(self):
         got = self._map(["اسعار فونديرا", "الباقات والاسعار - فونديرا"])
         r1 = got["اسعار فونديرا"]
@@ -221,12 +224,14 @@ class Rule5KeywordMappingTests(unittest.TestCase):
         self.assertTrue(r2["target_url"].endswith("/pricing"), r2["target_url"])
         self.assertGreaterEqual(r2["matches"][0]["token_overlap"], 0.67)
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_arabic_comparison_maps_to_vs_salla(self):
         got = self._map(["مقارنة سلة وفونديرا"])
         r = got["مقارنة سلة وفونديرا"]
         self.assertEqual(r["action"], "refresh")
         self.assertTrue(r["target_url"].endswith("/vs/salla"), r["target_url"])
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_english_match_maps_to_brand(self):
         got = self._map(["vondera brand"])
         r = got["vondera brand"]
@@ -234,6 +239,7 @@ class Rule5KeywordMappingTests(unittest.TestCase):
         self.assertTrue(r["target_url"].endswith("/brand"), r["target_url"])
         self.assertTrue(r["matches"][0]["title_contains"])
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_unrelated_topic_returns_new_page(self):
         got = self._map(["best pizza recipe in cairo", "how to choose ecommerce platform egypt"])
         for kw, r in got.items():
@@ -241,6 +247,7 @@ class Rule5KeywordMappingTests(unittest.TestCase):
             self.assertIsNone(r["target_url"])
             self.assertIn(r["suggested_hub"], ("blog", "pricing", "comparison", "faq"))
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_llms_txt_excluded_from_matches(self):
         got = self._map(["llms.txt"])
         r = got["llms.txt"]
@@ -261,6 +268,7 @@ class Rule5KeywordMappingTests(unittest.TestCase):
 
 
 class SplitStateTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_openaeo_snapshot_insert_leaves_plans_untouched(self):
         with store.transaction() as cur:
             cur.execute(
@@ -361,6 +369,7 @@ class MigrationAndApiTests(unittest.TestCase):
         self.assertIn("../db/migrations/016_correlation_and_health.sql:/docker-entrypoint-initdb.d/19_mig_016.sql:ro", text)
         self.assertNotIn("N8N_BLOCK_ENV_ACCESS_IN_NODE", text)
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_live_vondera_health_via_correlate(self):
         health = correlate.compute_site_health(domain="vondera.app")
         self.assertIsNotNone(health)

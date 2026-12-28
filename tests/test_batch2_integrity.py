@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -283,6 +284,7 @@ class WorkflowSQLTests(unittest.TestCase):
         d = json.loads(path.read_text(encoding="utf-8"))
         return next(n for n in d["nodes"] if n["name"] == node)["parameters"]["query"].strip().rstrip(";")
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_wf03_load_query_inventory(self):
         q = self._query(WF03, "Load Active Sites")
         self.assertNotIn("has_llms_txt", q)
@@ -304,6 +306,7 @@ class WorkflowSQLTests(unittest.TestCase):
             self.assertEqual(cur.fetchall(), [])
         self.assertGreaterEqual(len(rows), 1)
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_wf03_save_skips_failed_geo_probes(self):
         q = self._query(WF03, "Save Weekly Audit")
         self.assertIn("probe_status", q)
@@ -329,6 +332,7 @@ class WorkflowSQLTests(unittest.TestCase):
                 self.assertEqual(cur.fetchall(), [])
             conn.rollback()
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_wf04_alert_dedup(self):
         q = self._query(WF04, "Log Alert & Dedup")
         with self._conn() as conn:

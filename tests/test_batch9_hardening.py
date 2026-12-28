@@ -9,6 +9,7 @@ import json
 import re
 import sys
 import unittest
+import os
 from pathlib import Path
 
 import psycopg2
@@ -71,6 +72,7 @@ class PruneGuardTests(unittest.TestCase):
         self.assertFalse(allow)
         self.assertEqual(reason, "sitemap_soft_200_html")
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_count_synced_items_excludes_llms(self):
         with store.transaction() as cur:
             cur.execute(

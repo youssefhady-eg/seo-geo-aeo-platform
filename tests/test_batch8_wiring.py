@@ -10,6 +10,7 @@ import json
 import re
 import sys
 import unittest
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,6 +76,7 @@ class ArchiveAndPostTypeTests(unittest.TestCase):
         )
         self.assertEqual(custom_adapter._classify_asset_type("https://x.com/pricing", []), "page")
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_discover_and_sync_apply_archive_filter(self):
         self.assertIn("_is_archive_url", inspect.getsource(custom_adapter.CustomAdapter._discover_urls))
         self.assertIn("_is_archive_url", inspect.getsource(custom_adapter.CustomAdapter.sync))
@@ -85,6 +87,7 @@ class ArchiveAndPostTypeTests(unittest.TestCase):
             row = cur.fetchone()
         self.assertEqual(row["platform_adapter"], "custom")
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_views_and_rule5_exclude_archives(self):
         with store.transaction() as cur:
             cur.execute(
@@ -247,6 +250,7 @@ class Wf05WiringTests(unittest.TestCase):
         ):
             self.assertIn(needle, q)
 
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_DATA_TESTS") == "1", "requires populated live seo_brain client fixtures")
     def test_query_executes_live_with_new_columns(self):
         q = self.nodes["Aggregate Monthly Outcomes"]["parameters"]["query"]
         with store.transaction() as cur:
