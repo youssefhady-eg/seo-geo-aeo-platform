@@ -75,9 +75,9 @@ _SPECS: tuple[CommandSpec, ...] = (
     CommandSpec("queue", "Show content-calendar queue counts and pending work.", "/queue"),
     CommandSpec("pending", "List drafts waiting for approval.", "/pending", optional_args=("domain",)),
     CommandSpec(
-        "approve", "Approve and publish a pending draft.",
-        "/approve 00000000-0000-0000-0000-000000000000",
-        required_args=("calendar_id",), optional_args=("version",),
+        "approve", "Approve and publish a pending draft at the version you reviewed.",
+        "/approve 00000000-0000-0000-0000-000000000000 v2",
+        required_args=("calendar_id", "version"),
     ),
     CommandSpec(
         "reject", "Reject a pending draft.",

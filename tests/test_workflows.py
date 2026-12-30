@@ -232,3 +232,32 @@ def test_vendored_mit_code_ships_its_license_notices():
     notice = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     assert notice.count("Permission is hereby granted") == 2
     assert "openaeo contributors" in notice and "GooseWorks" in notice
+
+
+def test_wf06_approval_message_and_buttons_carry_draft_version():
+    wf = load("06_high_volume_blog_pipeline.json")
+    node = nodes_by_name(wf)["Send Telegram Approval"]["parameters"]
+    assert "draft_version" in node["text"]
+    buttons = node["inlineKeyboard"]["rows"][0]["row"]["buttons"]
+    approve = next(b for b in buttons if b["text"].startswith("✅"))
+    reject = next(b for b in buttons if b["text"].startswith("❌"))
+    assert approve["additionalFields"]["callback_data"].endswith(
+        ":v{{ $('Save Draft & Log Tokens').item.json.draft_version }}"
+    )
+    assert reject["additionalFields"]["callback_data"].endswith(
+        ":v{{ $('Save Draft & Log Tokens').item.json.draft_version }}"
+    )
+
+
+def test_wf08_approval_card_and_buttons_carry_draft_version():
+    wf = load("08_onpage_pdp_meta_refresh.json")
+    nodes = nodes_by_name(wf)
+    js = nodes["Format HTML Approval Card"]["parameters"]["jsCode"]
+    assert "v${esc(saved.draft_version)}" in js
+    assert "approve:${saved.calendar_id}:v${saved.draft_version}" in js
+    assert "reject:${saved.calendar_id}:v${saved.draft_version}" in js
+    buttons = nodes["Send Optimization Approval Card"]["parameters"]["inlineKeyboard"]["rows"][0]["row"]["buttons"]
+    approve = next(b for b in buttons if b["text"].startswith("✅"))
+    reject = next(b for b in buttons if b["text"].startswith("❌"))
+    assert approve["additionalFields"]["callback_data"] == "={{ $json.approve_cb }}"
+    assert reject["additionalFields"]["callback_data"] == "={{ $json.reject_cb }}"

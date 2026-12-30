@@ -268,17 +268,15 @@ def _approve_parts(ctx: CommandContext, calendar_id: str, version_raw: str | Non
     cid = strip_invisible(calendar_id or "").strip()
     if not UUID_RE.match(cid):
         return _usage(ctx, "approve")
-    version = None
-    if version_raw:
-        digits = strip_invisible(str(version_raw)).lower().lstrip("v").strip()
-        if digits.isdigit():
-            version = int(digits)
-    if version is None:
-        item = repo.get_calendar_item(cid, conn=ctx.conn)
-        if not item:
-            return make_response(ctx.request_id, "⛔ Draft not found.")
-        version = int(item.get("draft_version") or 1)
-    return _publish_in_process(ctx, cid, version)
+    raw = strip_invisible(str(version_raw or "")).strip()
+    if not raw:
+        return _usage(ctx, "approve", "⚠️ Draft version is required: send <code>/approve &lt;calendar_id&gt; &lt;version&gt;</code>.")
+    digits = raw.lower()
+    if digits.startswith("v"):
+        digits = digits[1:]
+    if not re.fullmatch(r"[0-9]+", digits) or int(digits) < 1:
+        return _usage(ctx, "approve", "⚠️ Invalid draft version: use the positive version number shown with the draft.")
+    return _publish_in_process(ctx, cid, int(digits))
 
 
 def _reject_parts(ctx: CommandContext, calendar_id: str) -> BotResponse:

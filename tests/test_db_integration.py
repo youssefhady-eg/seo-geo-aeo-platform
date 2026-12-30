@@ -16,6 +16,8 @@ from fastapi.testclient import TestClient
 from adapters.base import Adapter, Capabilities, PlatformError, UncertainOutcome
 from worker import app as worker_app
 from worker import store
+from worker.bot import commands
+from worker.bot.commands import CommandContext
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_DB_TESTS") != "1", reason="set RUN_DB_TESTS=1 to run")
 
@@ -331,3 +333,86 @@ def test_wf06_counters_are_independent(env):
     for _ in range(9):
         _wf06_reset(env, cid, True)
     assert _wf06_reset(env, cid, False)[1] == "queued"     # 9 provider errors do not eat the bad-output budget
+
+
+def _bot_ctx(env, role="editor", tg=1001, uid=None):
+    conn = psycopg2.connect("")
+    conn.autocommit = True
+    return conn, CommandContext(
+        conn=conn, user={"user_id": str(uid or env.editor), "role": role},
+        permitted_sites=[], chat_id=1, telegram_user_id=tg, source="fixture",
+        request_id="req-approve-version", update_id=1,
+    )
+
+
+def _bot_text(resp):
+    return "\n".join(chunk.text for chunk in resp.reply_chunks)
+
+
+def test_approve_without_version_is_refused(env):
+    cid = env.draft(version=2)
+    conn, ctx = _bot_ctx(env)
+    try:
+        resp = commands.dispatch(ctx, "approve", str(cid))
+        cb = commands.callback_action(ctx, "approve", ["approve", str(cid)])
+    finally:
+        conn.close()
+    for out in (resp, cb):
+        text = _bot_text(out)
+        assert "Draft version is required" in text
+        assert "/approve" in text
+    assert env.status(cid) == "awaiting_approval"
+    assert env.one("SELECT approved_by_user_id FROM content_calendar WHERE calendar_id=%s", cid) is None
+
+
+def test_approve_with_non_numeric_version_is_refused(env):
+    cid = env.draft(version=2)
+    conn, ctx = _bot_ctx(env)
+    try:
+        resp = commands.dispatch(ctx, "approve", f"{cid} not-a-version")
+    finally:
+        conn.close()
+    assert "Invalid draft version" in _bot_text(resp)
+    assert env.status(cid) == "awaiting_approval"
+    assert env.one("SELECT approved_by_user_id FROM content_calendar WHERE calendar_id=%s", cid) is None
+
+
+def test_approve_with_stale_version_does_not_publish(env):
+    cid = env.draft(version=3)
+    conn, ctx = _bot_ctx(env)
+    try:
+        resp = commands.dispatch(ctx, "approve", f"{cid} v2")
+    finally:
+        conn.close()
+    assert "stale_draft" in _bot_text(resp)
+    assert env.status(cid) == "awaiting_approval"
+    assert env.one("SELECT approved_by_user_id FROM content_calendar WHERE calendar_id=%s", cid) is None
+
+
+def test_approve_with_correct_version_publishes(env):
+    cid = env.draft(version=2)
+    conn, ctx = _bot_ctx(env)
+    try:
+        resp = commands.dispatch(ctx, "approve", f"{cid} v2")
+    finally:
+        conn.close()
+    assert "published" in _bot_text(resp)
+    assert env.status(cid) == "published"
+    assert env.one("SELECT approved_by_user_id FROM content_calendar WHERE calendar_id=%s", cid) == env.editor
+
+
+def test_pending_and_queue_messages_include_draft_version_and_buttons(env):
+    cid = env.draft(version=4)
+    conn, ctx = _bot_ctx(env)
+    try:
+        pending = commands.dispatch(ctx, "pending", "")
+        queue = commands.dispatch(ctx, "queue", "")
+    finally:
+        conn.close()
+    pending_text = _bot_text(pending)
+    assert "version v4" in pending_text
+    markup = pending.reply_chunks[-1].reply_markup
+    callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+    assert f"approve:{cid}:v4" in callbacks
+    assert f"reject:{cid}:v4" in callbacks
+    assert "v4" in _bot_text(queue)
