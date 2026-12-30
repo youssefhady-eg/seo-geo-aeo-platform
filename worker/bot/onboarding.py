@@ -24,6 +24,10 @@ _EXISTING_SITE_DENY = (
     "⛔ This domain is already registered. Re-provisioning it requires a tenant owner/admin "
     "or approval access (can_approve) on the existing site."
 )
+_EDIT_SITE_DENY = (
+    "⛔ Editing site aliases requires a tenant owner/admin "
+    "or approval access (can_approve) on this site."
+)
 
 
 def _existing_site_authorized(conn, user: dict, domain: str) -> tuple[dict | None, bool]:
@@ -196,9 +200,12 @@ def start_editsite(conn, user: dict, chat_id: int, telegram_user_id: int, domain
     if not dom or not DOMAIN_RE.match(dom):
         return _reply(request_id, "⚠️ Send a valid bare domain, e.g. <code>/editsite example.com</code>.")
     site = repo.get_site_by_domain(dom, tenant_id=str(user.get("tenant_id")), conn=conn)
-    permitted_ids = {str(s.get("site_id") or "") for s in repo.get_permitted_sites(user, conn=conn)}
-    if site is None or str(site.get("site_id") or "") not in permitted_ids:
-        return _reply(request_id, "⛔ No permitted active site found for that domain.")
+    if site is None and bool(user.get("is_platform_admin")):
+        site = repo.get_site_by_domain(dom, tenant_id=None, conn=conn)
+    if site is None or not repo.can_reprovision_site(
+        str(user.get("user_id") or ""), str(site.get("site_id") or ""), conn=conn
+    ):
+        return _reply(request_id, _EDIT_SITE_DENY)
     payload = {
         "tenant_id": user.get("tenant_id"),
         "user_id": user.get("user_id"),
@@ -332,12 +339,13 @@ def handle_text(conn, user: dict, chat_id: int, telegram_user_id: int, state_row
             return _reply(request_id, "⚠️ Send at least one valid alias (or <code>skip</code>).")
         site_id = payload.get("site_id")
         if not site_id:
-            site = repo.get_site_by_domain(payload.get("domain", ""), tenant_id=str(user.get("tenant_id")), conn=conn)
+            site = repo.get_site_by_domain(payload.get("domain", ""), tenant_id=None, conn=conn)
             site_id = site.get("site_id") if site else None
-        permitted_ids = {str(s.get("site_id") or "") for s in repo.get_permitted_sites(user, conn=conn)}
-        if not site_id or str(site_id) not in permitted_ids:
+        if not site_id or not repo.can_reprovision_site(
+            str(user.get("user_id") or ""), str(site_id), conn=conn
+        ):
             repo.delete_onboarding_state(chat_id, conn=conn)
-            return _reply(request_id, "⛔ Site not found or not permitted.")
+            return _reply(request_id, _EDIT_SITE_DENY)
         repo.update_site_aliases(str(site_id), aliases, conn=conn)
         repo.delete_onboarding_state(chat_id, conn=conn)
         return _reply(

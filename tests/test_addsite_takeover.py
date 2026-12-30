@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from worker.app import app  # noqa: E402
-from worker.bot import state  # noqa: E402
+from worker.bot import repo, state  # noqa: E402
 
 WF01 = ROOT / "n8n-workflows" / "01_add_provision_site.json"
 
@@ -47,6 +47,8 @@ class AddsiteTakeoverTests(unittest.TestCase):
         cls.editor_chat = base + 10
         cls.approver_tg = base + 1
         cls.approver_chat = base + 11
+        cls.chat_only_tg = base + 2
+        cls.chat_only_chat = base + 12
         cls.existing_domain = f"addsite-takeover-{cls.suffix}.example"
         cls.new_domain = f"addsite-new-{cls.suffix}.example"
         cls.race_domain = f"addsite-race-{cls.suffix}.example"
@@ -75,6 +77,9 @@ class AddsiteTakeoverTests(unittest.TestCase):
             cls.approver_id = add_user(
                 cls.approver_tg, cls.approver_chat, "editor", f"addsite-approver-{cls.suffix}@example.test"
             )
+            cls.chat_only_id = add_user(
+                cls.chat_only_tg, cls.chat_only_chat, "editor", f"addsite-chat-only-{cls.suffix}@example.test"
+            )
             cur.execute(
                 """
                 INSERT INTO sites (tenant_id, domain, platform_adapter, telegram_approval_chat_id, niche, market_json, is_active)
@@ -95,6 +100,10 @@ class AddsiteTakeoverTests(unittest.TestCase):
                 "INSERT INTO user_site_access (user_id, site_id, can_approve, can_chat) VALUES (%s, %s, true, true)",
                 (cls.approver_id, cls.existing_id),
             )
+            cur.execute(
+                "INSERT INTO user_site_access (user_id, site_id, can_approve, can_chat) VALUES (%s, %s, false, true)",
+                (cls.chat_only_id, cls.existing_id),
+            )
 
         cls.client = TestClient(app)
         cls.headers = {"Authorization": f"Bearer {os.environ.get('WORKER_TOKEN', '')}"}
@@ -103,7 +112,7 @@ class AddsiteTakeoverTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._cleanup_dedupe()
         with cls.conn.cursor() as cur:
-            chats = [cls.editor_chat, cls.approver_chat]
+            chats = [cls.editor_chat, cls.approver_chat, cls.chat_only_chat]
             cur.execute("DELETE FROM bot_sessions WHERE chat_id = ANY(%s)", (chats,))
             cur.execute("DELETE FROM telegram_onboarding_state WHERE chat_id = ANY(%s)", (chats,))
             cur.execute("DELETE FROM tenants WHERE tenant_id = %s", (cls.tenant,))
@@ -119,7 +128,7 @@ class AddsiteTakeoverTests(unittest.TestCase):
     def setUp(self):
         self._cleanup_dedupe()
         with self.conn.cursor() as cur:
-            chats = [self.editor_chat, self.approver_chat]
+            chats = [self.editor_chat, self.approver_chat, self.chat_only_chat]
             cur.execute("DELETE FROM bot_sessions WHERE chat_id = ANY(%s)", (chats,))
             cur.execute("DELETE FROM telegram_onboarding_state WHERE chat_id = ANY(%s)", (chats,))
             cur.execute(
@@ -148,11 +157,19 @@ class AddsiteTakeoverTests(unittest.TestCase):
                 "INSERT INTO user_site_access (user_id, site_id, can_approve, can_chat) VALUES (%s, %s, true, true)",
                 (self.approver_id, self.existing_id),
             )
+            cur.execute(
+                "DELETE FROM user_site_access WHERE user_id = %s AND site_id = %s",
+                (self.chat_only_id, self.existing_id),
+            )
+            cur.execute(
+                "INSERT INTO user_site_access (user_id, site_id, can_approve, can_chat) VALUES (%s, %s, false, true)",
+                (self.chat_only_id, self.existing_id),
+            )
 
     def tearDown(self):
         self._cleanup_dedupe()
         with self.conn.cursor() as cur:
-            chats = [self.editor_chat, self.approver_chat]
+            chats = [self.editor_chat, self.approver_chat, self.chat_only_chat]
             cur.execute("DELETE FROM bot_sessions WHERE chat_id = ANY(%s)", (chats,))
             cur.execute("DELETE FROM telegram_onboarding_state WHERE chat_id = ANY(%s)", (chats,))
 
@@ -381,6 +398,76 @@ class AddsiteTakeoverTests(unittest.TestCase):
         self.assertEqual(cont["actions"][0]["path"], "/webhook/sync-site-brain")
         row = self._existing_site_row()
         self.assertEqual(row[2].get("aliases"), ["approved-alias"])
+
+    def test_chat_only_user_cannot_edit_aliases_at_start_or_save(self):
+        start = self._post_handle(
+            self._msg(f"/editsite {self.existing_domain}", tg=self.chat_only_tg, chat=self.chat_only_chat)
+        )
+        self.assertIn("⛔", self._text(start))
+        self.assertRegex(self._text(start), r"owner/admin|approval access")
+        self.assertEqual(start["actions"], [])
+        row = self._existing_site_row()
+        self.assertEqual(row[2].get("aliases"), ["original-alias"])
+        self.assertEqual(row[2].get("pricing_path"), "/pricing")
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM telegram_onboarding_state WHERE chat_id = %s", (self.chat_only_chat,))
+            self.assertEqual(cur.fetchone()[0], 0)
+
+        repo.upsert_onboarding_state(
+            self.chat_only_chat,
+            "edit",
+            "edit_aliases",
+            {
+                "tenant_id": self.tenant,
+                "user_id": self.chat_only_id,
+                "telegram_approval_chat_id": self.chat_only_chat,
+                "telegram_user_id": self.chat_only_tg,
+                "domain": self.existing_domain,
+                "site_id": self.existing_id,
+            },
+            conn=self.conn,
+        )
+        save = self._post_handle(self._msg("chat-only-hijack", tg=self.chat_only_tg, chat=self.chat_only_chat))
+        self.assertIn("⛔", self._text(save))
+        self.assertRegex(self._text(save), r"owner/admin|approval access")
+        row = self._existing_site_row()
+        self.assertEqual(row[2].get("aliases"), ["original-alias"])
+        self.assertEqual(row[2].get("pricing_path"), "/pricing")
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM telegram_onboarding_state WHERE chat_id = %s", (self.chat_only_chat,))
+            self.assertEqual(cur.fetchone()[0], 0)
+
+    def test_approver_can_edit_aliases(self):
+        start = self._post_handle(
+            self._msg(f"/editsite {self.existing_domain}", tg=self.approver_tg, chat=self.approver_chat)
+        )
+        self.assertIn("Edit Site", self._text(start))
+        self.assertIn("aliases", self._text(start))
+        save = self._post_handle(
+            self._msg("approved-alias, second-alias", tg=self.approver_tg, chat=self.approver_chat)
+        )
+        self.assertIn("Updated aliases", self._text(save))
+        row = self._existing_site_row()
+        self.assertEqual(row[2].get("aliases"), ["approved-alias", "second-alias"])
+        self.assertEqual(row[2].get("pricing_path"), "/pricing")
+
+    def test_alias_save_rechecks_permission_after_start(self):
+        start = self._post_handle(
+            self._msg(f"/editsite {self.existing_domain}", tg=self.approver_tg, chat=self.approver_chat)
+        )
+        self.assertIn("Edit Site", self._text(start))
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "UPDATE user_site_access SET can_approve = false WHERE user_id = %s AND site_id = %s",
+                (self.approver_id, self.existing_id),
+            )
+        save = self._post_handle(
+            self._msg("revoked-alias", tg=self.approver_tg, chat=self.approver_chat)
+        )
+        self.assertIn("⛔", self._text(save))
+        row = self._existing_site_row()
+        self.assertEqual(row[2].get("aliases"), ["original-alias"])
+        self.assertEqual(row[2].get("pricing_path"), "/pricing")
 
     def test_workflow_01_update_requires_existing_site_authorization(self):
         query = _wf01_provision_query()
