@@ -397,6 +397,39 @@ def get_site_by_domain(domain: str, tenant_id: str | None = None, conn=None) -> 
         return _site_row(dict(row)) if row else None
 
 
+def can_reprovision_site(user_id: str, site_id: str, conn=None) -> bool:
+    """True when the active user may re-provision this active site (owner/admin or can_approve)."""
+    uid = str(user_id or "").strip()
+    sid = str(site_id or "").strip()
+    if not uid or not sid:
+        return False
+    with _cursor(conn) as cur:
+        cur.execute(
+            """
+            SELECT 1
+              FROM sites s
+              JOIN users u ON u.user_id = %s::uuid
+             WHERE s.site_id = %s::uuid
+               AND s.is_active AND u.is_active
+               AND (
+                 u.is_platform_admin
+                 OR (s.tenant_id = u.tenant_id AND (
+                     u.role IN ('owner', 'admin')
+                     OR EXISTS (
+                         SELECT 1 FROM user_site_access usa
+                          WHERE usa.user_id = u.user_id
+                            AND usa.site_id = s.site_id
+                            AND usa.can_approve
+                     )
+                 ))
+               )
+             LIMIT 1
+            """,
+            (uid, sid),
+        )
+        return cur.fetchone() is not None
+
+
 def update_site_aliases(site_id: str, aliases, conn=None) -> bool:
     cleaned = clean_aliases(aliases or [])
     with _cursor(conn) as cur:
@@ -1290,6 +1323,7 @@ def get_status_summary(user: dict[str, Any], conn=None) -> dict[str, Any]:
 
 __all__ = [
     "PRICE_RE",
+    "can_reprovision_site",
     "consume_audit_request",
     "delete_onboarding_state",
     "extract_prices",

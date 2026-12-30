@@ -463,27 +463,42 @@ def handle_action_result(req: BotActionResultRequest, conn=None) -> BotResponse:
             tenant_ok = bool(site and str(site.get("tenant_id")) == str(token.get("tenant_id") or ""))
             domain_ok = bool(site and normalize_domain(site.get("domain")) == normalize_domain(str(token.get("domain") or "")))
             if site and tenant_ok and domain_ok:
-                aliases = token.get("aliases") or []
-                if aliases:
-                    repo.update_site_aliases(site["site_id"], aliases, conn=c)
-                if token.get("user_id"):
-                    repo.grant_user_site_access(token.get("user_id"), site["site_id"], conn=c)
-                if chat_id is not None:
-                    repo.delete_onboarding_state(int(chat_id), conn=c)
-                wf02 = BotAction(
-                    action_id=uuid.uuid4().hex,
-                    kind="n8n_webhook",
-                    path="/webhook/sync-site-brain",
-                    auth="webhook_header_auth",
-                    run_mode="background",
-                    timeout_ms=15000,
-                    body={"domain": site["domain"]},
-                )
-                resp = make_response(
-                    request_id,
-                    f"✅ Provisioned {code_chip(site['domain'])} and triggered initial Site Brain sync.",
-                    actions=[wf02],
-                )
+                requester_id = str(token.get("user_id") or "")
+                existed = bool(token.get("site_existed")) or bool(token.get("existing_site_id"))
+                claimed_existing_id = str(token.get("existing_site_id") or "")
+                if existed and (
+                    (claimed_existing_id and claimed_existing_id != str(site["site_id"]))
+                    or not repo.can_reprovision_site(requester_id, site["site_id"], conn=c)
+                ):
+                    if chat_id is not None:
+                        repo.delete_onboarding_state(int(chat_id), conn=c)
+                    resp = _safe_failure(
+                        request_id,
+                        "⛔ Re-provisioning this existing site requires a tenant owner/admin "
+                        "or approval access on the site.",
+                    )
+                else:
+                    aliases = token.get("aliases") or []
+                    if aliases:
+                        repo.update_site_aliases(site["site_id"], aliases, conn=c)
+                    if requester_id:
+                        repo.grant_user_site_access(requester_id, site["site_id"], conn=c)
+                    if chat_id is not None:
+                        repo.delete_onboarding_state(int(chat_id), conn=c)
+                    wf02 = BotAction(
+                        action_id=uuid.uuid4().hex,
+                        kind="n8n_webhook",
+                        path="/webhook/sync-site-brain",
+                        auth="webhook_header_auth",
+                        run_mode="background",
+                        timeout_ms=15000,
+                        body={"domain": site["domain"]},
+                    )
+                    resp = make_response(
+                        request_id,
+                        f"✅ Provisioned {code_chip(site['domain'])} and triggered initial Site Brain sync.",
+                        actions=[wf02],
+                    )
             else:
                 if chat_id is not None:
                     repo.delete_onboarding_state(int(chat_id), conn=c)

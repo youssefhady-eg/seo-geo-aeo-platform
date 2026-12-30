@@ -20,6 +20,24 @@ _CRED_META_KEYS = {"has_cms_write", "has_gsc_read", "has_ga4_read"}
 
 _VIEWER_DENY = "⛔ Read-only viewer accounts cannot run this action."
 _OTHER_OWNER_DENY = "⛔ Another user has an active onboarding flow in this chat."
+_EXISTING_SITE_DENY = (
+    "⛔ This domain is already registered. Re-provisioning it requires a tenant owner/admin "
+    "or approval access (can_approve) on the existing site."
+)
+
+
+def _existing_site_authorized(conn, user: dict, domain: str) -> tuple[dict | None, bool]:
+    """Return (existing active site for domain, requester may re-provision it)."""
+    dom = normalize_domain(domain)
+    if not dom:
+        return None, False
+    site = repo.get_site_by_domain(dom, tenant_id=None, conn=conn)
+    if not site:
+        return None, False
+    same_tenant = str(site.get("tenant_id") or "") == str(user.get("tenant_id") or "")
+    if not same_tenant:
+        return site, False
+    return site, repo.can_reprovision_site(str(user.get("user_id") or ""), str(site.get("site_id") or ""), conn=conn)
 
 
 def _reply(
@@ -218,6 +236,7 @@ def _provision_action(payload: dict[str, Any], platform: str, creds: dict | None
         "platform_adapter": platform,
         "niche": payload.get("niche") or "",
         "telegram_approval_chat_id": chat_id,
+        "requester_user_id": str(user.get("user_id") or ""),
         "monthly_post_quota": int(payload.get("monthly_post_quota") or 10),
         "monthly_token_cap": int(payload.get("monthly_token_cap") or 2500000),
         "en_enabled": payload.get("en_enabled", True) is not False,
@@ -239,6 +258,8 @@ def _provision_action(payload: dict[str, Any], platform: str, creds: dict | None
         "domain": domain,
         "aliases": list(payload.get("aliases") or []),
         "platform_adapter": platform,
+        "site_existed": bool(payload.get("site_existed")),
+        "existing_site_id": str(payload.get("existing_site_id") or ""),
     })
     return BotAction(
         action_id=action_id,
@@ -263,9 +284,20 @@ def _complete_add(
     *,
     telemetry: dict[str, Any] | None = None,
 ) -> BotResponse:
+    dom = str(payload.get("domain") or "")
+    existing_site, authorized = _existing_site_authorized(conn, user, dom)
+    if existing_site and not authorized:
+        repo.delete_onboarding_state(chat_id, conn=conn)
+        return _reply(request_id, _EXISTING_SITE_DENY, telemetry=telemetry)
+    payload = dict(payload)
+    if existing_site:
+        payload["site_existed"] = True
+        payload["existing_site_id"] = str(existing_site.get("site_id") or "")
+    else:
+        payload["site_existed"] = False
+        payload.pop("existing_site_id", None)
     action = _provision_action(payload, platform, creds, chat_id, user, request_id)
     repo.delete_onboarding_state(chat_id, conn=conn)
-    dom = payload.get("domain") or ""
     note = "with encrypted credentials" if creds else "public crawl without credentials"
     return _reply(
         request_id,
@@ -318,7 +350,16 @@ def handle_text(conn, user: dict, chat_id: int, telegram_user_id: int, state_row
         dom = normalize_domain(value)
         if not dom or not DOMAIN_RE.match(dom):
             return _reply(request_id, "⚠️ Please send a valid bare domain (e.g. <code>example.com</code>), or <code>/cancel</code>.")
+        existing_site, authorized = _existing_site_authorized(conn, user, dom)
+        if existing_site and not authorized:
+            return _reply(request_id, _EXISTING_SITE_DENY)
         payload["domain"] = dom
+        if existing_site:
+            payload["site_existed"] = True
+            payload["existing_site_id"] = str(existing_site.get("site_id") or "")
+        else:
+            payload["site_existed"] = False
+            payload.pop("existing_site_id", None)
         repo.upsert_onboarding_state(chat_id, mode, "niche", payload, conn=conn)
         return _reply(request_id, f"✅ Domain: {code_chip(dom)}\n\n<b>Step 2/7 — Niche &amp; Seed Keywords</b>\nDescribe the site's niche and core seed keywords.")
     if step == "subdomains_select":

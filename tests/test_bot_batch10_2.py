@@ -98,7 +98,6 @@ class BotBatch102Tests(unittest.TestCase):
             cls.sparse_id = add_site(cls.tenant_a, cls.sparse_domain, {"pricing_path": "/pricing", "aliases": ["ألفا", "alphaalias"]})
             cls.other_id = add_site(cls.tenant_a, cls.other_domain, {"pricing_path": "/plans", "aliases": ["otherbrand"]})
             cls.cross_id = add_site(cls.tenant_b, cls.cross_domain, {"aliases": ["crossalias"]})
-            cls.prov_id = add_site(cls.tenant_a, cls.prov_domain, {"pricing_path": "/pricing"})
 
             def add_user(tenant_id, tg_id, chat_id, email, role="admin"):
                 cur.execute(
@@ -533,14 +532,24 @@ class BotBatch102Tests(unittest.TestCase):
         with self.conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM telegram_onboarding_state WHERE chat_id=%s", (self.chat_a,))
             self.assertEqual(cur.fetchone()[0], 0)
-        cont = self._post_action(action=done["actions"][0], response={"site_id": self.prov_id, "domain": self.prov_domain})
+        with self.conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO sites (tenant_id, domain, platform_adapter, telegram_approval_chat_id, niche, market_json, is_active)
+                VALUES (%s, %s, 'custom', %s, 'fixture niche', %s::jsonb, true)
+                RETURNING site_id
+                """,
+                (self.tenant_a, self.prov_domain, self.chat_a, json.dumps({"pricing_path": "/pricing"})),
+            )
+            prov_id = str(cur.fetchone()[0])
+        cont = self._post_action(action=done["actions"][0], response={"site_id": prov_id, "domain": self.prov_domain})
         self.assertEqual(len(cont["actions"]), 1)
         self.assertEqual(cont["actions"][0]["path"], "/webhook/sync-site-brain")
         self.assertEqual(cont["actions"][0]["body"], {"domain": self.prov_domain})
         with self.conn.cursor() as cur:
-            cur.execute("SELECT market_json FROM sites WHERE site_id=%s::uuid", (self.prov_id,))
+            cur.execute("SELECT market_json FROM sites WHERE site_id=%s::uuid", (prov_id,))
             market = cur.fetchone()[0]
-            cur.execute("SELECT count(*) FROM user_site_access WHERE user_id=%s::uuid AND site_id=%s::uuid", (self.user_a, self.prov_id))
+            cur.execute("SELECT count(*) FROM user_site_access WHERE user_id=%s::uuid AND site_id=%s::uuid", (self.user_a, prov_id))
             access = cur.fetchone()[0]
         self.assertEqual(market.get("pricing_path"), "/pricing")
         self.assertEqual(market.get("aliases"), ["alias-one", "alias-two"])
