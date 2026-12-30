@@ -214,34 +214,125 @@ class GlobalFallbackTests(unittest.TestCase):
 
 
 class OrchestratorGovernanceTests(unittest.TestCase):
+    class _FakeCur:
+        def __init__(self, site_row=None, used=0):
+            self.site_row = site_row
+            self.used = used
+            self._calls = 0
+
+        def execute(self, *a, **k):
+            self._calls += 1
+
+        def fetchone(self):
+            if self._calls == 1:
+                return self.site_row
+            return {"used": self.used}
+
+    class _FakeTx:
+        def __init__(self, cur):
+            self.cur = cur
+
+        def __enter__(self):
+            return self.cur
+
+        def __exit__(self, *a):
+            return False
+
+    class _FakeResponse:
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return {
+                "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            }
+
+    class _FakeClient:
+        calls: list[dict] = []
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            self.__class__.calls.append({"url": url, "json": json})
+            return OrchestratorGovernanceTests._FakeResponse()
+
+    _ENV = {
+        "OPENROUTER_API_KEY": "unit-test-key",
+        "LLM_API_BASE_URL": "https://openrouter.ai/api/v1",
+        "LLM_PROFILES_JSON": "",
+        "LLM_SAFE_DEFAULT_CAP": "777",
+    }
+
+    def setUp(self):
+        self._FakeClient.calls = []
+
     def test_db_error_fails_closed_with_cap(self):
-        with mock.patch.object(store, "transaction", side_effect=RuntimeError("db down")):
+        with mock.patch.dict(os.environ, self._ENV, clear=False), \
+             mock.patch.object(store, "transaction", side_effect=RuntimeError("db down")):
             tier, cap, used = llm_orchestrator._get_site_llm_governance("site-1")
         self.assertEqual(tier, "free")
-        self.assertIsNotNone(cap)
-        self.assertGreater(cap, 0)
-        self.assertEqual(used, 0)
+        self.assertEqual(cap, 777)
+        self.assertEqual(used, cap)
 
     def test_unknown_site_fails_closed_with_cap(self):
-        class FakeCur:
-            def execute(self, *a, **k):
-                pass
-
-            def fetchone(self):
-                return None
-
-        class FakeTx:
-            def __enter__(self):
-                return FakeCur()
-
-            def __exit__(self, *a):
-                return False
-
-        with mock.patch.object(store, "transaction", return_value=FakeTx()):
+        with mock.patch.dict(os.environ, self._ENV, clear=False), \
+             mock.patch.object(store, "transaction", return_value=self._FakeTx(self._FakeCur(site_row=None))):
             tier, cap, used = llm_orchestrator._get_site_llm_governance("missing-site")
         self.assertEqual(tier, "free")
-        self.assertIsNotNone(cap)
-        self.assertGreater(cap, 0)
+        self.assertEqual(cap, 777)
+        self.assertEqual(used, cap)
+
+    def test_unknown_site_blocks_before_provider_request(self):
+        with mock.patch.dict(os.environ, self._ENV, clear=False), \
+             mock.patch.object(store, "transaction", return_value=self._FakeTx(self._FakeCur(site_row=None))), \
+             mock.patch.object(llm_orchestrator.httpx, "Client", self._FakeClient), \
+             mock.patch.object(llm_orchestrator, "_log_usage"), \
+             mock.patch("worker.provenance.upsert_data_gap"):
+            with self.assertRaises(llm_orchestrator.TokenCapExceededError):
+                llm_orchestrator.complete(
+                    messages=[{"role": "user", "content": "hi"}],
+                    site_id="missing-site",
+                )
+        self.assertEqual(self._FakeClient.calls, [])
+
+    def test_db_error_blocks_before_provider_request(self):
+        with mock.patch.dict(os.environ, self._ENV, clear=False), \
+             mock.patch.object(store, "transaction", side_effect=RuntimeError("db down")), \
+             mock.patch.object(llm_orchestrator.httpx, "Client", self._FakeClient), \
+             mock.patch.object(llm_orchestrator, "_log_usage"), \
+             mock.patch("worker.provenance.upsert_data_gap"):
+            with self.assertRaises(llm_orchestrator.TokenCapExceededError):
+                llm_orchestrator.complete(
+                    messages=[{"role": "user", "content": "hi"}],
+                    site_id=UID,
+                )
+        self.assertEqual(self._FakeClient.calls, [])
+
+    def test_normal_site_call_reaches_provider_under_cap(self):
+        site_row = {"llm_tier": "free", "monthly_token_cap": 1000}
+        cur = self._FakeCur(site_row=site_row, used=5)
+        with mock.patch.dict(os.environ, self._ENV, clear=False), \
+             mock.patch.object(store, "transaction", return_value=self._FakeTx(cur)), \
+             mock.patch.object(llm_orchestrator.httpx, "Client", self._FakeClient), \
+             mock.patch.object(llm_orchestrator, "_log_usage") as log_u, \
+             mock.patch("worker.provenance.resolve_data_gap"):
+            result = llm_orchestrator.complete(
+                messages=[{"role": "user", "content": "hi"}],
+                site_id=UID,
+            )
+        self.assertEqual(result["content"], "ok")
+        self.assertEqual(len(self._FakeClient.calls), 1)
+        self.assertTrue(self._FakeClient.calls[0]["url"].endswith("/chat/completions"))
+        self.assertEqual(log_u.call_args.kwargs["status"], "ok")
 
 
 class WorkflowSQLTests(unittest.TestCase):

@@ -204,7 +204,8 @@ def _get_site_llm_governance(
             site_row = cur.fetchone()
             if not site_row:
                 log.error("LLM governance: unknown site %s — failing closed with safe default cap", site_id)
-                return "free", _safe_default_token_cap(), 0
+                safe_cap = _safe_default_token_cap()
+                return "free", safe_cap, safe_cap
             cur.execute(
                 "SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS used "
                 "FROM llm_usage_logs "
@@ -220,7 +221,8 @@ def _get_site_llm_governance(
             )
     except Exception as exc:
         log.error("Could not check site LLM budget for %s: %s — failing closed with safe default cap", site_id, type(exc).__name__)
-        return "free", _safe_default_token_cap(), 0
+        safe_cap = _safe_default_token_cap()
+        return "free", safe_cap, safe_cap
 
 
 def _log_usage(
